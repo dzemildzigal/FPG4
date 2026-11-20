@@ -110,13 +110,42 @@ assert FWD in ("float", "1d", "tile16"), f"unknown forward {FWD}, choose float, 
 # mux and the random source can be gated off at inference.
 FWD_PAYLOAD = os.environ.get("FPG4_FWD_PAYLOAD", "sr")
 assert FWD_PAYLOAD in ("sr", "rtn"), f"unknown forward payload {FWD_PAYLOAD}, choose sr or rtn"
+# The master weight. Rungs L3, L4 and L5 keep a float32 copy of every weight and Adam moves that copy; the
+# FP4 store is rebuilt from it every step. That copy is the master, and the whole point of the engine is that
+# it does not exist: the fabric owns the weights and they live only as FP4 codes.
+#
+#   float   the float32 master of L3, L4 and L5. The default, and bit-identical to every stored run
+#   none    L6a. No master. Adam's m and v stay float32, but the weight it moves IS the decoded store, so an
+#           update smaller than one grid step is lost
+#   f32     L6b. A float32 rounding residual per weight. The update is added to the residual, the residual is
+#           added to the stored weight, and whatever the store cannot hold stays in the residual for next step
+#   fp4     L6c. The same residual, stored itself on the FP4 grid with one 8-bit scale per block of 16
+#   srfp4   L6e. The residual of L6c and the drawn code of L6d at the same time. The store draws its code, so
+#           the update keeps its mean, and the residual keeps the leftover on the FP4 grid, so the leftover
+#           survives the next step. Both projections draw, because a residual rounded to nearest rounds the
+#           small leftovers to zero and carries nothing. Two draws, one encoder, one extra 4-bit word per weight
+#   sr      L6d. No residual. The store encoder draws the payload code instead of taking the nearest one, so
+#           an update the grid cannot hold is kept in expectation and nothing is stored. This is the arm that
+#           costs nothing: the scale is chosen by the same path (quantize_blocks_sr calls quantize_blocks for
+#           the scale and draws only the payload index), the adder and the comparator tree are the same, and
+#           the only extra part is the addend mux that ADR-034 already put in front of the truncation
+#
+# The store is one 1D block per 16 weights along axis 0, one scale per block, and the scale is rounded to the
+# nearest table entry. That is the forward configuration (ADR-032, ADR-034), so the store the optimizer writes
+# is exactly the store the forward GEMMs read. The backward pass still re-encodes the weights into 16 by 16
+# tiles with the rounded-up scale, as it does in L5, so the arms stay comparable with L5.
+MASTER = os.environ.get("FPG4_MASTER", "float")
+assert MASTER in ("float", "none", "f32", "fp4", "sr", "srfp4", "rtnsr", "srf32"), (
+    f"unknown master {MASTER}, choose float, none, f32, fp4, sr, srfp4, rtnsr or srf32")
+assert MASTER == "float" or FWD != "float", "a run without a float master needs a forward pass that reads the store"
 # A run of a different length is a probe, not a rung, so it gets its own directory and its own figure.
 # MNIST has 4,690 steps in ten epochs and MNIST-1D has 31,250, and the collapse may simply need more
 # steps than MNIST has. This argument measures that.
 EPOCHS = int(sys.argv[6]) if len(sys.argv) > 6 else 10
 TAG = (("" if WIDTH == 16 else f"_w{WIDTH}") + ("" if EPOCHS == 10 else f"_e{EPOCHS}")
        + ("" if TILE == 0 else f"_t{TILE}") + ("" if FWD == "float" else f"_f{FWD}")
-       + ("" if FWD_PAYLOAD == "sr" else f"_p{FWD_PAYLOAD}"))
+       + ("" if FWD_PAYLOAD == "sr" else f"_p{FWD_PAYLOAD}")
+       + ("" if MASTER == "float" else f"_m{MASTER}"))
 OUT = os.path.join(HERE, "..", "out", f"{RUNG.lower()}{TAG}", DATASET)
 
 # The fifth argument runs only the named cells, for example "DAW" or "D,DAW". Without it, all three
@@ -371,6 +400,7 @@ def train_l3(seed, epochs, batch_size, X, y, X_test, y_test, config, cell, verbo
     m = {k: np.zeros_like(v) for k, v in p.items()}
     v = {k: np.zeros_like(v) for k, v in p.items()}
     t = 1
+
     history = {"train_loss": [], "train_acc": [], "test_loss": [], "test_acc": [], "test_acc_q": [],
                "vanished": [], "cos": [], "sqnr": []}
 
@@ -390,6 +420,10 @@ def train_l3(seed, epochs, batch_size, X, y, X_test, y_test, config, cell, verbo
     fwd_rng = srng if FWD_PAYLOAD == "sr" else None
 
     def fwd_weights(P):
+        # Without a float master, P is already the decoded store, so re-encoding it would be a second
+        # rounding of the same numbers. It reads the store directly instead.
+        if MASTER != "float" and FWD == "1d":
+            return P
         out = dict(P)
         for k in WEIGHTS:
             if FWD == "tile16":
@@ -398,11 +432,68 @@ def train_l3(seed, epochs, batch_size, X, y, X_test, y_test, config, cell, verbo
                 out[k] = quantize_axis(P[k], 0, table, rule, fwd_rng, scale_rounding="nearest")[0]
         return out
 
+    def to_store(P, R):
+        """Project the weight onto the FP4 store, and keep what the store could not hold.
+
+        One 1D block per 16 weights along axis 0, one 8-bit scale per block, nearest table entry. The weight
+        the optimizer moved is P; with a residual the true value is P + R, because R holds what earlier steps
+        could not store. The store keeps the nearest representation of that sum, and R becomes the difference
+        between the true value and what the store holds.
+
+        Arm fp4 adds one step: the residual is itself projected onto the FP4 grid, with its own block scale.
+        A residual is a small number, so its block scale is small too, and the projection keeps only the
+        entries that are large enough to reach the first payload code. Most of it becomes zero.
+
+        Two switches, and every arm is one setting of each:
+          the store     nearest code (rng None)   or  drawn code (rng given)
+          the residual  exact float (r == R)      or  projected onto FP4, nearest or drawn
+
+          none   nearest store, no residual          (loses the update)
+          f32    nearest store, exact residual        (a float master under a new name)
+          fp4    nearest store, nearest FP4 residual
+          sr     drawn store,   no residual
+          srfp4  drawn store,   drawn FP4 residual
+          rtnsr  nearest store, drawn FP4 residual    new: no store dither, keeps the leftover
+          srf32  drawn store,   exact residual        new: mechanism probe, needs a float unit
+        """
+        out = {}
+        for k in WEIGHTS:
+            target = P[k] if R is None else P[k] + R[k]
+            stored = quantize_axis_n(target, 0, table, rule, k, rng=store_draw_rng,
+                                     scale_rounding="nearest")[0]
+            out[k] = stored
+            if R is not None:
+                r = target - stored
+                R[k] = r if MASTER in ("f32", "srf32") else quantize_axis_n(
+                    r, 0, table, rule, k, rng=res_draw_rng, scale_rounding="nearest")[0]
+        P.update(out)
+        return P, R
+
     def fwd_quant(A):
         # model.forward calls this three times per batch: X, then A1, then A2.
         if FWD == "tile16":
             return quantize_tile(A, table, rule, fwd_rng, scale_rounding="nearest")[0], {}
         return quantize_axis(A, 1, table, rule, fwd_rng, scale_rounding="nearest")[0], {}
+    # Rung L6 only: the weight store is the only copy. `p` holds the decoded store, so every GEMM reads
+    # exactly what the fabric holds, and Adam's step is applied to it through to_store. `res` is the rounding
+    # residual, the part of an update the grid could not hold. None means there is no residual, arm none.
+    #
+    # The projection runs once before the first step, so training starts from the store and not from the float
+    # initialisation. That is a real difference from L5 and it belongs to L6: if the weights live only in the
+    # store, the first weight the model ever has is the stored one.
+    # Arm sr draws its code instead of taking the nearest one. One generator per seed, with a stream tag of
+    # 9 so it can never collide with the shuffle stream (tag 0) or the backward rounding stream (tag 1).
+    # One generator serves every drawn role, and each role asks for it only when that role is drawn. The call
+    # order fixes the stream: for each weight in W1, W2, W3, the store is drawn first, then the residual.
+    # Arm rtnsr keeps the store deterministic, so its first draw goes to the W1 residual.
+    store_rng = np.random.default_rng([seed, 9]) if MASTER in ("sr", "srfp4", "srf32", "rtnsr") else None
+    store_draw_rng = store_rng if MASTER in ("sr", "srfp4", "srf32") else None   # None = nearest code
+    res_draw_rng = store_rng if MASTER in ("srfp4", "rtnsr") else None           # None = nearest code
+    res = None
+    if MASTER != "float":
+        res = None if MASTER in ("none", "sr") else {k: np.zeros_like(p[k]) for k in WEIGHTS}
+        p, res = to_store(p, res)
+
     for epoch in range(epochs):
         ep = {"vanished": {}, "cos": {}, "sqnr": {}}
         indices = np.arange(X.shape[0])
@@ -426,6 +517,10 @@ def train_l3(seed, epochs, batch_size, X, y, X_test, y_test, config, cell, verbo
                 for k in rec["cos"]:
                     ep["cos"].setdefault(k, []).append(rec["cos"][k])
             p, m, v = adam(p, grads, m, v, t)
+            if MASTER != "float":
+                # Adam moved the decoded store. Put it back on the grid before the next step, and keep the
+                # part that did not fit. This is the whole of L6: the weight has no copy outside the store.
+                p, res = to_store(p, res)
             t += 1
         train_loss, train_acc = evaluate(p, X, y)
         test_loss, test_acc = evaluate(p, X_test, y_test)
@@ -462,7 +557,7 @@ def run_cell(cell, config, seed, data, X_test, y_test):
     print(f"  {cell} {config} seed {seed}: training", flush=True)
     p, history = train_l3(seed, EPOCHS, BATCH, data[0], data[1], X_test, y_test, config, cell)
     obj = {"cell": cell, "config": config, "seed": seed, "width": WIDTH, "tile": TILE, "fwd": FWD,
-           "fwd_payload": FWD_PAYLOAD, "scale_rounding": q.SCALE_ROUNDING, **history}
+           "fwd_payload": FWD_PAYLOAD, "scale_rounding": q.SCALE_ROUNDING, "master": MASTER, **history}
     os.makedirs(OUT, exist_ok=True)
     with open(path, "w", encoding="utf-8") as f:
         json.dump(obj, f, indent=1)
