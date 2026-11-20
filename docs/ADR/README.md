@@ -52,6 +52,8 @@ the option set and the reason for waiting are not lost. It is not a decision.
 | 032 | `ADR-032-block-scale-never-clips.md` | L4 | format | **Decided** | 2026-11-18 | amends: the rule is per use |
 | 033 | `ADR-033-what-goes-into-L5.md` | L5 | configuration | **Decided, amended** | 2026-11-19 | the closed L5 configuration, amended by 034 |
 | 034 | `ADR-034-payload-rule-is-per-pass.md` | L5 | format | **Decided** | 2026-11-19 | nearest forward, stochastic backward |
+| 035 | `ADR-035-the-store-draw-is-the-mechanism.md` | L6 | format, storage | **Decided** | 2026-11-20 | `03920ba` |
+| 036 | `ADR-036-l7-error-compensation.md` | L7 | protocol, datapath | **L7a Decided, L7b Pending** | 2026-11-20 | `03920ba` |
 
 ## What is not recorded here
 
@@ -62,5 +64,6 @@ it. A decision record says what was decided and why, and it points at the artifa
 
 If you read nothing else, read 001 (what the engine is for), 007 (the block), 014 (the accumulator), 032
 (the block scale must never clip the block maximum, which corrects the scale rule of 009 and 010 and
-supersedes 031), 033 (what goes into L5, which closes 026's tile and the three open dials) and 034 (the
-payload rule is per pass, which corrects 033's payload row).
+supersedes 031), 033 (what goes into L5, which closes 026's tile and the three open dials), 034 (the
+payload rule is per pass, which corrects 033's payload row) and 035 (what rung L6 settled: the store draw is
+the mechanism, and an FP4 residual is worse than no residual at all). Then 036, which is the open rung.

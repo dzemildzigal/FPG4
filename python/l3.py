@@ -35,6 +35,7 @@ The third argument picks the rounding rule, and it names the rung:
 
 The two rungs share this file on purpose: L4 is L3 with one change, and one file makes that checkable.
 """
+import inspect
 import json
 import os
 import sys
@@ -135,8 +136,15 @@ assert FWD_PAYLOAD in ("sr", "rtn"), f"unknown forward payload {FWD_PAYLOAD}, ch
 # is exactly the store the forward GEMMs read. The backward pass still re-encodes the weights into 16 by 16
 # tiles with the rounded-up scale, as it does in L5, so the arms stay comparable with L5.
 MASTER = os.environ.get("FPG4_MASTER", "float")
-assert MASTER in ("float", "none", "f32", "fp4", "sr", "srfp4", "rtnsr", "srf32"), (
-    f"unknown master {MASTER}, choose float, none, f32, fp4, sr, srfp4, rtnsr or srf32")
+assert MASTER in ("float", "none", "f32", "fp4", "sr", "srfp4", "rtnsr", "srf32", "eco", "ecosr"), (
+    f"unknown master {MASTER}, choose float, none, f32, fp4, sr, srfp4, rtnsr, srf32, eco or ecosr")
+# L7. Error compensation carries the part of a step that the grid could not hold, and it carries it inside the
+# momentum, so it needs no extra tensor. ADR-036, and arXiv 2601.22101v1 Algorithm 3 line 7.
+ECO = MASTER in ("eco", "ecosr")
+# The injection must use the same four constants that model.adam uses. Reading them from its signature means a
+# change there cannot silently desynchronise the rule.
+_ADAM = inspect.signature(adam).parameters
+ADAM_LR, ADAM_B1, ADAM_B2, ADAM_EPS = (_ADAM[k].default for k in ("lr", "beta1", "beta2", "eps"))
 assert MASTER == "float" or FWD != "float", "a run without a float master needs a forward pass that reads the store"
 # A run of a different length is a probe, not a rung, so it gets its own directory and its own figure.
 # MNIST has 4,690 steps in ten epochs and MNIST-1D has 31,250, and the collapse may simply need more
@@ -453,8 +461,10 @@ def train_l3(seed, epochs, batch_size, X, y, X_test, y_test, config, cell, verbo
           fp4    nearest store, nearest FP4 residual
           sr     drawn store,   no residual
           srfp4  drawn store,   drawn FP4 residual
-          rtnsr  nearest store, drawn FP4 residual    new: no store dither, keeps the leftover
-          srf32  drawn store,   exact residual        new: mechanism probe, needs a float unit
+          rtnsr  nearest store, drawn FP4 residual    no store dither, keeps the leftover
+          srf32  drawn store,   exact residual        mechanism probe, needs a float unit
+          eco    nearest store, error into momentum   L7: no residual tensor, no extra memory
+          ecosr  drawn store,   error into momentum   L7 with the draw kept
         """
         out = {}
         for k in WEIGHTS:
@@ -462,6 +472,9 @@ def train_l3(seed, epochs, batch_size, X, y, X_test, y_test, config, cell, verbo
             stored = quantize_axis_n(target, 0, table, rule, k, rng=store_draw_rng,
                                      scale_rounding="nearest")[0]
             out[k] = stored
+            if R is None and ECO:
+                # The store lost this much. It is not stored anywhere: the caller adds it to the momentum.
+                eco_err[k] = target - stored
             if R is not None:
                 r = target - stored
                 R[k] = r if MASTER in ("f32", "srf32") else quantize_axis_n(
@@ -486,12 +499,13 @@ def train_l3(seed, epochs, batch_size, X, y, X_test, y_test, config, cell, verbo
     # One generator serves every drawn role, and each role asks for it only when that role is drawn. The call
     # order fixes the stream: for each weight in W1, W2, W3, the store is drawn first, then the residual.
     # Arm rtnsr keeps the store deterministic, so its first draw goes to the W1 residual.
-    store_rng = np.random.default_rng([seed, 9]) if MASTER in ("sr", "srfp4", "srf32", "rtnsr") else None
-    store_draw_rng = store_rng if MASTER in ("sr", "srfp4", "srf32") else None   # None = nearest code
-    res_draw_rng = store_rng if MASTER in ("srfp4", "rtnsr") else None           # None = nearest code
+    store_rng = np.random.default_rng([seed, 9]) if MASTER in ("sr", "srfp4", "srf32", "rtnsr", "ecosr") else None
+    store_draw_rng = store_rng if MASTER in ("sr", "srfp4", "srf32", "ecosr") else None   # None = nearest code
+    res_draw_rng = store_rng if MASTER in ("srfp4", "rtnsr") else None                    # None = nearest code
+    eco_err = {}                       # filled by to_store when ECO is on, consumed by the injection below
     res = None
     if MASTER != "float":
-        res = None if MASTER in ("none", "sr") else {k: np.zeros_like(p[k]) for k in WEIGHTS}
+        res = None if MASTER in ("none", "sr", "eco", "ecosr") else {k: np.zeros_like(p[k]) for k in WEIGHTS}
         p, res = to_store(p, res)
 
     for epoch in range(epochs):
@@ -521,6 +535,16 @@ def train_l3(seed, epochs, batch_size, X, y, X_test, y_test, config, cell, verbo
                 # Adam moved the decoded store. Put it back on the grid before the next step, and keep the
                 # part that did not fit. This is the whole of L6: the weight has no copy outside the store.
                 p, res = to_store(p, res)
+            if ECO:
+                # L7, arXiv 2601.22101v1 Algorithm 3 line 7:
+                #   m += ((1 - beta1**t) / lr) * (1 - 1/beta1) * (sqrt(v / (1 - beta2**t)) + eps) * e
+                # `t` is the step counter that model.adam just used, so the bias correction matches.
+                # (1 - 1/beta1) is negative because beta1 is below one, and that sign belongs to the rule.
+                # The scale is one over Adam's elementwise step size, so the error arrives in the momentum at
+                # the size that the next update can apply. No new tensor: m and v already exist.
+                alpha = (1.0 - ADAM_B1 ** t) / ADAM_LR * (1.0 - 1.0 / ADAM_B1)
+                for k in WEIGHTS:
+                    m[k] = m[k] + alpha * (np.sqrt(v[k] / (1.0 - ADAM_B2 ** t)) + ADAM_EPS) * eco_err[k]
             t += 1
         train_loss, train_acc = evaluate(p, X, y)
         test_loss, test_acc = evaluate(p, X_test, y_test)

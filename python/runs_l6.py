@@ -31,7 +31,7 @@ CELLS = sys.argv[5].split(",")
 CONFIGS = sys.argv[6].split(",")
 SEEDS = [int(s) for s in sys.argv[7].split(",")]
 EPOCHS = int(sys.argv[8]) if len(sys.argv) > 8 else 10
-assert MASTER in ("none", "f32", "fp4", "sr", "srfp4", "rtnsr", "srf32"), f"unknown master {MASTER}"
+assert MASTER in ("none", "f32", "fp4", "sr", "srfp4", "rtnsr", "srf32", "eco", "ecosr"), f"unknown master {MASTER}"
 
 # Every switch is read at import time by l3, so they are set before the import.
 os.environ["FPG4_MASTER"] = MASTER
