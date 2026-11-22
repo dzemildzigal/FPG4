@@ -53,7 +53,7 @@ the option set and the reason for waiting are not lost. It is not a decision.
 | 033 | `ADR-033-what-goes-into-L5.md` | L5 | configuration | **Decided, amended** | 2026-11-19 | the closed L5 configuration, amended by 034 |
 | 034 | `ADR-034-payload-rule-is-per-pass.md` | L5 | format | **Decided** | 2026-11-19 | nearest forward, stochastic backward |
 | 035 | `ADR-035-the-store-draw-is-the-mechanism.md` | L6 | format, storage | **Decided** | 2026-11-20 | `03920ba` |
-| 036 | `ADR-036-l7-error-compensation.md` | L7 | protocol, datapath | **L7a Decided, L7b Pending** | 2026-11-20 | `03920ba` |
+| 036 | `ADR-036-l7-error-compensation.md` | L7 | protocol, datapath | **L7a measured, guidance only, float32 state. L7b Decided** | 2026-11-22 | `03920ba`, amended |
 
 ## What is not recorded here
 

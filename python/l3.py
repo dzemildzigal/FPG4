@@ -145,6 +145,14 @@ ECO = MASTER in ("eco", "ecosr")
 # change there cannot silently desynchronise the rule.
 _ADAM = inspect.signature(adam).parameters
 ADAM_LR, ADAM_B1, ADAM_B2, ADAM_EPS = (_ADAM[k].default for k in ("lr", "beta1", "beta2", "eps"))
+# L7b. The optimizer state is stored, so it has a width. 0 means float32 and is the L7a control.
+M_BITS = int(os.environ.get("FPG4_M_BITS", "0"))
+V_BITS = int(os.environ.get("FPG4_V_BITS", "0"))
+assert M_BITS in (0, 4, 8, 16) and V_BITS in (0, 4, 8, 16), f"bits must be 0, 4, 8 or 16, got {M_BITS}, {V_BITS}"
+STATE_Q = M_BITS > 0 or V_BITS > 0
+# The probe of docs/experiment_L7b.md section 6 records how big the injected term is against the block maximum
+# of m. It is off unless the caller asks for it, so a normal run pays nothing.
+ECO_TEL = [] if os.environ.get("FPG4_ECO_TEL") else None
 assert MASTER == "float" or FWD != "float", "a run without a float master needs a forward pass that reads the store"
 # A run of a different length is a probe, not a rung, so it gets its own directory and its own figure.
 # MNIST has 4,690 steps in ten epochs and MNIST-1D has 31,250, and the collapse may simply need more
@@ -153,7 +161,8 @@ EPOCHS = int(sys.argv[6]) if len(sys.argv) > 6 else 10
 TAG = (("" if WIDTH == 16 else f"_w{WIDTH}") + ("" if EPOCHS == 10 else f"_e{EPOCHS}")
        + ("" if TILE == 0 else f"_t{TILE}") + ("" if FWD == "float" else f"_f{FWD}")
        + ("" if FWD_PAYLOAD == "sr" else f"_p{FWD_PAYLOAD}")
-       + ("" if MASTER == "float" else f"_m{MASTER}"))
+       + ("" if MASTER == "float" else f"_m{MASTER}")
+       + (f"_mb{M_BITS}_vb{V_BITS}" if STATE_Q else ""))
 OUT = os.path.join(HERE, "..", "out", f"{RUNG.lower()}{TAG}", DATASET)
 
 # The fifth argument runs only the named cells, for example "DAW" or "D,DAW". Without it, all three
@@ -396,6 +405,30 @@ def backward_l3(p, y, cache, table, rule, round_acts, round_weights, telemetry=F
     return grads, rec
 
 
+def quant_state(T, bits):
+    """Store an optimizer tensor at `bits` per value: blocks of 16 along axis 0, one scale per block.
+
+    `levels = 2**(bits-1)` positive levels, and the step is `amax/(levels-1)`, so the largest magnitude in a
+    block maps exactly onto the top code and nothing can clip. Resolution is `amax/(levels-1)`: 1/7 of the
+    block maximum at 4 bits, 1/127 at 8, 1/32767 at 16. Rounding is half to even. A block whose maximum is
+    zero stays zero. `bits = 0` returns the tensor untouched, which is float32.
+
+    The block is 16 rows of one column, the same blocking the weight store uses, so the encoder is the same
+    shape of thing. The payload grid is uniform rather than E2M1 because optimizer values are near Gaussian.
+    """
+    if not bits:
+        return T
+    rows, cols = T.shape
+    assert rows % 16 == 0, f"a block of 16 along axis 0 needs rows divisible by 16, got {rows}"
+    levels = 2 ** (bits - 1)
+    B = T.reshape(rows // 16, 16, cols)
+    amax = np.abs(B).max(axis=1, keepdims=True)                      # (rows/16, 1, cols)
+    step = np.where(amax > 0, amax / (levels - 1), 1.0)               # 1.0 is a dummy, masked out below
+    q = np.clip(np.rint(B / step), -(levels - 1), levels - 1)
+    out = np.where(amax > 0, q * step, 0.0)
+    return out.reshape(rows, cols).astype(T.dtype, copy=False)
+
+
 def train_l3(seed, epochs, batch_size, X, y, X_test, y_test, config, cell, verbose=False):
     table, rule = CONFIGS[config]
     round_acts, round_weights = CELLS[cell]
@@ -544,7 +577,29 @@ def train_l3(seed, epochs, batch_size, X, y, X_test, y_test, config, cell, verbo
                 # the size that the next update can apply. No new tensor: m and v already exist.
                 alpha = (1.0 - ADAM_B1 ** t) / ADAM_LR * (1.0 - 1.0 / ADAM_B1)
                 for k in WEIGHTS:
-                    m[k] = m[k] + alpha * (np.sqrt(v[k] / (1.0 - ADAM_B2 ** t)) + ADAM_EPS) * eco_err[k]
+                    dm = alpha * (np.sqrt(v[k] / (1.0 - ADAM_B2 ** t)) + ADAM_EPS) * eco_err[k]
+                    m[k] = m[k] + dm
+                    if ECO_TEL is not None:
+                        # The ratio the format cares about is against the block maximum, not the tensor
+                        # maximum, because the scale is per block of 16 rows.
+                        # An entry with no error has nothing to inject: its gradient is zero, so m and v are
+                        # zero and the step is zero. That is 14% of W1, because the border pixels of MNIST are
+                        # always zero. Such an entry cannot be "destroyed by the quantizer", so it is left out
+                        # as NaN, together with every entry in a block whose m is identically zero.
+                        A = np.abs(m[k]).reshape(-1, 16, m[k].shape[1]).max(axis=1, keepdims=True)
+                        live = (A > 0) & (eco_err[k].reshape(A.shape[0], 16, -1) != 0)
+                        with np.errstate(divide="ignore", invalid="ignore"):
+                            r = np.where(live, np.abs(dm).reshape(A.shape[0], 16, -1) / A, np.nan)
+                        ECO_TEL.append((k, float(np.nanmedian(r)), float(np.nanpercentile(r, 5)),
+                                        int(np.isnan(r).sum()), r.size))
+            if STATE_Q:
+                # L7b: the state is stored, so every write goes through its quantizer. This runs after the
+                # injection, so the injected term is subject to the same width as everything else in m.
+                for k in WEIGHTS:
+                    if M_BITS:
+                        m[k] = quant_state(m[k], M_BITS)
+                    if V_BITS:
+                        v[k] = quant_state(v[k], V_BITS)
             t += 1
         train_loss, train_acc = evaluate(p, X, y)
         test_loss, test_acc = evaluate(p, X_test, y_test)
@@ -581,7 +636,8 @@ def run_cell(cell, config, seed, data, X_test, y_test):
     print(f"  {cell} {config} seed {seed}: training", flush=True)
     p, history = train_l3(seed, EPOCHS, BATCH, data[0], data[1], X_test, y_test, config, cell)
     obj = {"cell": cell, "config": config, "seed": seed, "width": WIDTH, "tile": TILE, "fwd": FWD,
-           "fwd_payload": FWD_PAYLOAD, "scale_rounding": q.SCALE_ROUNDING, "master": MASTER, **history}
+           "fwd_payload": FWD_PAYLOAD, "scale_rounding": q.SCALE_ROUNDING, "master": MASTER,
+           "m_bits": M_BITS, "v_bits": V_BITS, **history}
     os.makedirs(OUT, exist_ok=True)
     with open(path, "w", encoding="utf-8") as f:
         json.dump(obj, f, indent=1)

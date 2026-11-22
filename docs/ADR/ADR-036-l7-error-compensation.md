@@ -39,12 +39,108 @@ between `sr` and `f32` on the ruler:
 77.20 + 0.80 * (87.92 - 77.20) = 85.77
 ```
 
+## L7a, measured 2026-11-21, and why every number here is GUIDANCE
+
+Width 64, cell DAW, configuration `a6-e6m2`, 10 epochs, 10 seeds, drawn store and nearest store, error
+injected into the momentum. **`m` and `v` are float32 in this run.** `store` reads the FP4 store with float
+activations. `deployed` runs the FP4 forward pass on that store.
+
+| Arm | Store rule | MNIST-1D store | MNIST-1D deployed | MNIST store | MNIST deployed |
+|-|-|-:|-:|-:|-:|
+| `ecosr` | drawn | 85.94 (0.51) | 84.89 (0.52) | 97.20 (0.17) | 97.03 (0.22) |
+| `eco` | nearest | 45.88 (11.02) | 45.13 (10.58) | 96.03 (0.21) | 95.40 (0.24) |
+| `sr`, control, no error carried | drawn | 77.20 (0.71) | 75.83 (0.70) | 96.56 (0.15) | 96.32 (0.15) |
+| `f32`, control, exact float residual | nearest | 87.92 (0.61) | 86.77 (0.60) | 97.30 (0.12) | 97.05 (0.12) |
+
+| Comparison | Dataset | Delta | se | Agree | 2 se | Fires |
+|-|-|-:|-:|-:|-:|-|
+| `ecosr` against `sr` | MNIST-1D | **+8.74** | 0.33 | 10 of 10 | 0.67 | **YES** |
+| `ecosr` against `sr`, deployed | MNIST-1D | +9.06 | 0.34 | 10 of 10 | 0.68 | YES |
+| `ecosr` against `f32` | MNIST-1D | −1.98 | 0.29 | 10 of 10 | 0.59 | YES |
+| `ecosr` against `f32` | MNIST | −0.10 | 0.06 | 8 of 10 | 0.12 | no |
+| `eco` against `sr` | MNIST-1D | −31.32 | 3.43 | 10 of 10 | 6.85 | YES |
+
+**The mechanism works with a drawn store and fails with a nearest store.** `ecosr` recovers 81.5% of the
+10.72-point gap on the ruler and matches the float residual on MNIST within noise. `eco` peaks at epoch 4 in
+every seed and falls 29.25 points from its peak, which is the signature of a feedback loop that does not
+average out: a nearest store produces a steady offset, and the memory-free rule assumes a changing one.
+
+**The label.** These numbers say the mechanism is worth building. They do **not** say an FP4 pipeline
+reaches 85.94, because `m` and `v` are 32 bits each here. The state is the thing the part cannot hold, and
+that is the whole subject of L7b.
+
+## The L7b protocol, written before the run
+
+### The question
+
+The injected term is `alpha * (sqrt(v/(1-b2**t)) + eps) * e`, and it is added into `m`. If `m` is stored
+with a block scale, the injection is re-quantized on the way in. An injection smaller than the resolution of
+that store is destroyed, and with it the mechanism. **How wide must `m` and `v` be, and does the mechanism
+survive at the cheapest width the part can hold?**
+
+### The format of the state, fixed here
+
+One block of 16 values along axis 0, the same blocking the weight store uses. One scale per block, and the
+scale is the block maximum divided by the number of positive levels, so the payload covers the block maximum
+exactly and **no value can clip**:
+
+```
+levels = 2 ** (bits - 1)                    8 at 4 bits, 128 at 8 bits, 32768 at 16 bits
+step   = amax(block) / (levels - 1)
+value  = clip(round(t / step), -(levels-1), levels-1) * step
+```
+
+Resolution is `amax / (levels - 1)`, which is 1/7 of the block maximum at 4 bits, 1/127 at 8 bits and
+1/32767 at 16 bits. Rounding is half to even. A block whose maximum is zero stays zero. `bits = 0` means
+float32 and is the control.
+
+The payload is **uniform**, not the E2M1 grid of the weights, because optimizer values are near Gaussian and a
+uniform grid spends every bit on resolution. Two costs are not in this simulation and belong to E9: the 8-bit
+scale field of the real encoder, and the fixed-point square root that `sqrt(v)` needs in hardware.
+
+### The matrix
+
+Ruler first, MNIST only as a check. 10 seeds, 10 epochs, width 64, cell DAW, `a6-e6m2`, drawn store, error
+carried in `m`.
+
+| Arm | `m` | `v` | What it answers |
+|-|-|-|-|
+| `m4` | 4 bits | 8 bits | the cheapest state the part could hold. ADR-028's L6b hope |
+| `m8` | 8 bits | 8 bits | the middle option |
+| `m16` | 16 bits | 16 bits | the widest state that is still not float |
+| `m8v0` | 8 bits | float32 | separates a failure of `m` from a failure of `v` |
+| control | float32 | float32 | L7a's 85.94, already measured |
+
+### The bar
+
+**A non-float state must reach 85.77 on the ruler.** That is 80% of the gap between `sr` and `f32`, the same
+bar L7a used, and it keeps the comparison honest: the mechanism must earn its place with state the part can
+hold.
+
+### Step 1, the resolution probe, before the matrix
+
+Run one seed of `ecosr` for one epoch and record, per step and per layer, the ratio
+
+```
+r = abs(injected term) / amax(m of that block)
+```
+
+The payload width that keeps 95% of injections is `1 + ceil(log2(1/r5))`, where `r5` is the 5th percentile of
+`r`. **This is measured, not estimated.** The step exists so the matrix tests widths the measurement supports,
+and so a failure at 4 bits is explained by a number instead of by an opinion.
+
+Prediction, on the record: `r` sits between 1e-3 and 1e-2, so the needed width is 8 to 11 bits, so 4 bits
+fails and 8 bits is marginal. Falsifier: if 4 bits reaches 85.77, the resolution argument above is wrong and
+this record says so.
+
 **L7b is not run until L7a passes.** L7b sweeps the width of `m` at float32, 16-bit fixed point, 8-bit, and
 FP4 with a finer block scale. L7b answers the only question that decides whether error compensation is
 usable on the part.
 
-**Status**: Decided, 2026-11-20. L7a is run on the same day, commit `03920ba` holds the arm code.
-L7b is **Pending**. It waits for the L7a result and it must not be started on an argument.
+**Status**: L7a **measured** on 2026-11-21, and every L7a number is **guidance, not a result**. L7a holds
+`m` and `v` at float32, so it measures a pipeline the target part cannot hold. L7b is **Decided** in this
+record, with its protocol in the section below, written before the run. Code for L7a is in commit `03920ba`.
+Code for L7b is in the commit that adds this section.
 
 **Group**: experiment protocol, format, storage, datapath.
 
