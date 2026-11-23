@@ -54,6 +54,7 @@ the option set and the reason for waiting are not lost. It is not a decision.
 | 034 | `ADR-034-payload-rule-is-per-pass.md` | L5 | format | **Decided** | 2026-11-19 | nearest forward, stochastic backward |
 | 035 | `ADR-035-the-store-draw-is-the-mechanism.md` | L6 | format, storage | **Decided** | 2026-11-20 | `03920ba` |
 | 036 | `ADR-036-l7-error-compensation.md` | L7 | protocol, datapath | **L7a measured, guidance only, float32 state. L7b Decided** | 2026-11-22 | `03920ba`, amended |
+| 037 | `ADR-037-the-second-moment-carries-an-exponent.md` | L7c | format, datapath | **Decided. Two candidates go to L7c** | 2026-11-23 | this commit |
 
 ## What is not recorded here
 

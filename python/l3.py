@@ -149,7 +149,16 @@ ADAM_LR, ADAM_B1, ADAM_B2, ADAM_EPS = (_ADAM[k].default for k in ("lr", "beta1",
 M_BITS = int(os.environ.get("FPG4_M_BITS", "0"))
 V_BITS = int(os.environ.get("FPG4_V_BITS", "0"))
 assert M_BITS in (0, 4, 8, 16) and V_BITS in (0, 4, 8, 16), f"bits must be 0, 4, 8 or 16, got {M_BITS}, {V_BITS}"
-STATE_Q = M_BITS > 0 or V_BITS > 0
+# L7c, ADR-037: the second moment on a logarithmic grid. V_LOG is "code_bits:step_in_octaves", for example
+# "7:0.5" means 7 bits of offset at half an octave per code below a shared block exponent. Empty means the
+# linear grid of L7b, which is kept so the two formats can be compared on the same code.
+V_LOG = os.environ.get("FPG4_V_LOG", "") or None
+if V_LOG:
+    _cd, _st = V_LOG.split(":")
+    V_LOG = (int(_cd), float(_st))
+    assert 0 == V_BITS, "FPG4_V_LOG replaces FPG4_V_BITS, set V_BITS to 0"
+    assert 2 <= V_LOG[0] <= 8, f"code bits out of range: {V_LOG[0]}"
+STATE_Q = M_BITS > 0 or V_BITS > 0 or V_LOG is not None
 # The probe of docs/experiment_L7b.md section 6 records how big the injected term is against the block maximum
 # of m. It is off unless the caller asks for it, so a normal run pays nothing.
 ECO_TEL = [] if os.environ.get("FPG4_ECO_TEL") else None
@@ -162,7 +171,8 @@ TAG = (("" if WIDTH == 16 else f"_w{WIDTH}") + ("" if EPOCHS == 10 else f"_e{EPO
        + ("" if TILE == 0 else f"_t{TILE}") + ("" if FWD == "float" else f"_f{FWD}")
        + ("" if FWD_PAYLOAD == "sr" else f"_p{FWD_PAYLOAD}")
        + ("" if MASTER == "float" else f"_m{MASTER}")
-       + (f"_mb{M_BITS}_vb{V_BITS}" if STATE_Q else ""))
+       + ((f"_mb{M_BITS}_vlog{V_LOG[0]}s{str(V_LOG[1]).replace('.', '')}" if V_LOG
+           else f"_mb{M_BITS}_vb{V_BITS}") if STATE_Q else ""))
 OUT = os.path.join(HERE, "..", "out", f"{RUNG.lower()}{TAG}", DATASET)
 
 # The fifth argument runs only the named cells, for example "DAW" or "D,DAW". Without it, all three
@@ -405,6 +415,46 @@ def backward_l3(p, y, cache, table, rule, round_acts, round_weights, telemetry=F
     return grads, rec
 
 
+def quant_state_log(T, codes_bits, step):
+    """Store a NON-NEGATIVE optimizer tensor on a logarithmic grid: one shared exponent per block of 16.
+
+    Why this exists (ADR-037). The second moment v of Adam is a squared gradient, so inside one block of 16
+    it spans up to 41 octaves, measured. A linear grid anchored at the block maximum needs 41 bits to resolve
+    that, and at 16 bits 57.6% of W1 rounds to zero. When v is zero, Adam divides by eps alone and the step
+    becomes 1e8 times too large, which is the cliff that killed L7b.
+
+    The format. Per block of 16 the base exponent `E = ceil(log2(amax))` is stored as an 8-bit exponent, which
+    is a power of two and needs no mantissa. Per value a `code_bits` offset counts DOWN from E in steps of
+    `step` octaves, so the value decodes to `2**(E - (c-1)*step)`. Code 0 is reserved for v exactly zero, and
+    no other code can decode to zero, so the hazard is structurally impossible.
+
+    Rounding. The nearest code, so the relative error on v is at most `2**(step/2) - 1`, which is 18.9% at a
+    half octave and 9.1% at a quarter. On the step size, which goes as 1/sqrt(v), the error is half of that,
+    so 9.1% and 4.4%. That is the price of the format and it is a deviation from Adam: the effective learning
+    rate per weight moves on a multiplicative grid instead of a continuum.
+
+    Datapath. `1/sqrt(v)` becomes `2**(-(E-(c-1)step)/2)`, which is a shift of the exponent field plus at most
+    one multiply by 1/sqrt(2) when the shifted exponent is odd. The square root leaves the datapath.
+    """
+    if not codes_bits:
+        return T
+    rows, cols = T.shape
+    assert rows % 16 == 0, f"a block of 16 along axis 0 needs rows divisible by 16, got {rows}"
+    assert np.all(T >= 0), "the second moment is never negative"
+    B = T.reshape(rows // 16, 16, cols).astype(np.float64)
+    amax = B.max(axis=1, keepdims=True)
+    pos = B > 0                                                 # the exact zeros keep code 0
+    top = 2 ** codes_bits - 1                                   # code 0 belongs to v = 0
+    E = np.zeros_like(amax)
+    nz = amax > 0
+    E[nz] = np.ceil(np.log2(amax[nz]))                          # the grid top sits at or above the maximum
+    with np.errstate(divide="ignore", invalid="ignore"):
+        c = np.rint((E - np.log2(np.where(pos, B, 1.0))) / step) + 1
+    c = np.where(pos, np.clip(c, 1, top), 0)                    # clipping only ever rounds v UP, never down
+    out = np.where(c > 0, np.exp2(E - (c - 1) * step), 0.0)
+    return out.reshape(rows, cols).astype(T.dtype, copy=False)
+
+
 def quant_state(T, bits):
     """Store an optimizer tensor at `bits` per value: blocks of 16 along axis 0, one scale per block.
 
@@ -598,7 +648,9 @@ def train_l3(seed, epochs, batch_size, X, y, X_test, y_test, config, cell, verbo
                 for k in WEIGHTS:
                     if M_BITS:
                         m[k] = quant_state(m[k], M_BITS)
-                    if V_BITS:
+                    if V_LOG:
+                        v[k] = quant_state_log(v[k], V_LOG[0], V_LOG[1])
+                    elif V_BITS:
                         v[k] = quant_state(v[k], V_BITS)
             t += 1
         train_loss, train_acc = evaluate(p, X, y)
@@ -637,7 +689,8 @@ def run_cell(cell, config, seed, data, X_test, y_test):
     p, history = train_l3(seed, EPOCHS, BATCH, data[0], data[1], X_test, y_test, config, cell)
     obj = {"cell": cell, "config": config, "seed": seed, "width": WIDTH, "tile": TILE, "fwd": FWD,
            "fwd_payload": FWD_PAYLOAD, "scale_rounding": q.SCALE_ROUNDING, "master": MASTER,
-           "m_bits": M_BITS, "v_bits": V_BITS, **history}
+           "m_bits": M_BITS, "v_bits": V_BITS,
+           "v_log": (f"{V_LOG[0]}bits:{V_LOG[1]}oct" if V_LOG else None), **history}
     os.makedirs(OUT, exist_ok=True)
     with open(path, "w", encoding="utf-8") as f:
         json.dump(obj, f, indent=1)
