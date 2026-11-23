@@ -158,7 +158,17 @@ if V_LOG:
     V_LOG = (int(_cd), float(_st))
     assert 0 == V_BITS, "FPG4_V_LOG replaces FPG4_V_BITS, set V_BITS to 0"
     assert 2 <= V_LOG[0] <= 8, f"code bits out of range: {V_LOG[0]}"
-STATE_Q = M_BITS > 0 or V_BITS > 0 or V_LOG is not None
+# L7d, decision 2 of 24 November: store 1/sqrt(v) on the logarithmic grid instead of v. The span halves, so the
+# same coverage needs one bit less, and the decode becomes a pure barrel shift with no multiply by 1/sqrt(2) on
+# odd exponents. "5:1.0" means 5 offset bits at one octave per code, so 5.5 bits per weight against 7.5 for log7.
+# This is INERT unless the caller sets FPG4_V_LOG_R, so every earlier rung reads the same code path it did.
+V_LOG_R = os.environ.get("FPG4_V_LOG_R", "") or None
+if V_LOG_R:
+    _cd, _st = V_LOG_R.split(":")
+    V_LOG_R = (int(_cd), float(_st))
+    assert V_BITS == 0 and V_LOG is None, "FPG4_V_LOG_R replaces the other two v formats, set them to 0"
+    assert 2 <= V_LOG_R[0] <= 8, f"code bits out of range: {V_LOG_R[0]}"
+STATE_Q = M_BITS > 0 or V_BITS > 0 or V_LOG is not None or V_LOG_R is not None
 # L9, docs/experiment_L9.md: the optimizer rule. "adam" is the L7c path and must stay bit identical, so a rule
 # is built only when the caller asks for a different one. FPG4_LR overrides the learning rate, and the value per
 # rule is measured, never assumed: see LR in python/runs_l9.py.
@@ -179,6 +189,7 @@ TAG = (("" if WIDTH == 16 else f"_w{WIDTH}") + ("" if EPOCHS == 10 else f"_e{EPO
        + ("" if MASTER == "float" else f"_m{MASTER}")
        + ("" if OPT == "adam" else f"_opt{OPT}")
        + ((f"_mb{M_BITS}_vlog{V_LOG[0]}s{str(V_LOG[1]).replace('.', '')}" if V_LOG
+           else f"_mb{M_BITS}_vlogr{V_LOG_R[0]}s{str(V_LOG_R[1]).replace('.', '')}" if V_LOG_R
            else f"_mb{M_BITS}_vb{V_BITS}") if STATE_Q else ""))
 OUT = os.path.join(HERE, "..", "out", f"{RUNG.lower()}{TAG}", DATASET)
 
@@ -420,6 +431,34 @@ def backward_l3(p, y, cache, table, rule, round_acts, round_weights, telemetry=F
             rec["cos"]["dA2"] = _cos(dA2, dZ3 @ p["W3"].T)
             rec["cos"]["dA1"] = _cos(dA1, dZ2 @ p["W2"].T)
     return grads, rec
+
+
+def quant_state_log_r(T, codes_bits, step):
+    """Store the RECIPROCAL SQUARE ROOT of the second moment on the same logarithmic grid (L7d, decision 2).
+
+    Why. The Adam step multiplies by `1/sqrt(v)`. Storing `v` means the datapath computes `2 ** (-e/2)`, and a
+    half exponent cannot be a plain shift, so it needs one multiply by 1/sqrt(2) whenever `e` is odd. Storing
+    `r = 1/sqrt(v)` makes `e` itself the shift amount, so the multiplier leaves the datapath entirely.
+
+    The span halves, because log2(r) = -log2(v)/2. Measured on real `v` inside blocks of 16, W1 spans 41.23
+    octaves and its reciprocal root spans 20.6, so 5 offset bits at ONE octave cover it with 9 octaves to spare.
+    That is 5 bits per weight instead of 7 at half an octave.
+
+    Fidelity is the thing being tested, not the coverage. A step of `s` octaves on `r` puts the step size on a
+    grid of relative width `2 ** (s/2)`, so one octave is 41%, half an octave is 19%, a quarter is 9.1%. The last
+    of those is the 9.1% of `log7`, which measured 87.08 on the ruler, so `r7` is the control that proves this
+    rewrite is faithful.
+
+    Implementation note. This reuses `quant_state_log` on `r` rather than copying it, because that function is
+    already tested to 14 checks. An entry whose `v` is exactly zero is held out and put back as zero, because
+    `1/sqrt(0)` is infinite and would poison the block maximum.
+    """
+    z = T == 0
+    safe = np.where(z, 1.0, T)
+    r = 1.0 / np.sqrt(safe)
+    rq = quant_state_log(r, codes_bits, step)
+    out = np.where(z, 0.0, 1.0 / (rq * rq))
+    return out.astype(T.dtype, copy=False)
 
 
 def quant_state_log(T, codes_bits, step):
@@ -678,7 +717,9 @@ def train_l3(seed, epochs, batch_size, X, y, X_test, y_test, config, cell, verbo
                     for k in WEIGHTS:
                         if M_BITS:
                             m[k] = quant_state(m[k], M_BITS)
-                        if V_LOG:
+                        if V_LOG_R:
+                            v[k] = quant_state_log_r(v[k], V_LOG_R[0], V_LOG_R[1])
+                        elif V_LOG:
                             v[k] = quant_state_log(v[k], V_LOG[0], V_LOG[1])
                         elif V_BITS:
                             v[k] = quant_state(v[k], V_BITS)
@@ -720,7 +761,8 @@ def run_cell(cell, config, seed, data, X_test, y_test):
     obj = {"cell": cell, "config": config, "seed": seed, "width": WIDTH, "tile": TILE, "fwd": FWD,
            "fwd_payload": FWD_PAYLOAD, "scale_rounding": q.SCALE_ROUNDING, "master": MASTER,
            "m_bits": M_BITS, "v_bits": V_BITS,
-           "v_log": (f"{V_LOG[0]}bits:{V_LOG[1]}oct" if V_LOG else None), "opt": OPT,
+           "v_log": (f"{V_LOG[0]}bits:{V_LOG[1]}oct" if V_LOG else None),
+           "v_log_r": (f"{V_LOG_R[0]}bits:{V_LOG_R[1]}oct" if V_LOG_R else None), "opt": OPT,
            "lr": LR_OVERRIDE, "eco_live": (opt.has_momentum if opt is not None else True), **history}
     os.makedirs(OUT, exist_ok=True)
     with open(path, "w", encoding="utf-8") as f:
