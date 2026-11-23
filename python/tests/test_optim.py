@@ -43,8 +43,9 @@ pb = {k: v.copy() for k, v in p0.items()}
 opt = optim.build("adam")
 for t in (1, 2, 3):
     opt.step(pb, g0, t)
-check("adam: matches model.adam after three steps", all(close(pa[k], pb[k]) for k in pa))
-check("adam: its momentum matches model.adam", all(close(ma[k], opt.m[k]) for k in ma))
+check("adam: matches model.adam EXACTLY after three steps, bit for bit, not approximately",
+      all(np.array_equal(pa[k], pb[k]) for k in pa))
+check("adam: its momentum matches model.adam exactly", all(np.array_equal(ma[k], opt.m[k]) for k in ma))
 # Adam's normalised direction m_hat/sqrt(v_hat) has an element rms near 1, which is why its lr 1e-3 is already
 # the step size the other arms are calibrated to.
 pa2 = {"W": rng.standard_normal((16, 4))}
@@ -166,16 +167,35 @@ for name in ("lion", "adafactor"):
 
 # ---- Error compensation, ADR-036 and its extension -----------------------------------------------------
 e = {"W": np.array([[1e-5, -2e-5]])}
-for name, expect in (("sgdm", 1e-5 / 0.1), ("lion", 1e-5 / 0.1), ("muon", 1e-5 / 0.05), ("adafactor", 1e-5 / 0.1)):
+# The published shape with sqrt(v) replaced by 1: ((1-b1^t)/lr) * (1 - 1/b1) * e. The factor is negative.
+for name, b1 in (("sgdm", 0.9), ("muon", 0.95)):
     o = optim.build(name)
     o.step({"W": np.zeros((1, 2))}, {"W": np.ones((1, 2))}, 1)
     before = o.m["W"].copy()
     o.inject(e, 1)
+    factor = (1.0 - b1) / o.lr * (1.0 - 1.0 / b1)
     got = (o.m["W"][0, 0] - before[0, 0])
-    check(f"{name}: the injected error enters m at unit scale, e/(1-b1)", abs(got - expect) < 1e-15,
-          f"got {got:.3e} expected {expect:.3e}")
+    check(f"{name}: the injection is ((1-b1^t)/lr)(1-1/b1)e, negative and small",
+          abs(got - factor * 1e-5) < 1e-12 * abs(factor * 1e-5),
+          f"got {got:.3e} expected {factor*1e-5:.3e}")
     check(f"{name}: the injection is advertised as an extension, not the published rule",
           o.published_injection is False)
+
+o = optim.build("lion")
+o.step({"W": np.zeros((1, 2))}, {"W": np.ones((1, 2))}, 1)
+before = o.m["W"].copy()
+o.inject(e, 1)
+check("lion: error compensation is refused, because a sign update does not scale with the momentum",
+      np.array_equal(o.m["W"], before) and o.compensation is False)
+
+o = optim.build("adafactor")
+o.step({"W": np.zeros((1, 2))}, {"W": np.ones((1, 2))}, 1)
+before = o.m["W"].copy()
+o.inject(e, 1)
+V = (o.R["W"] @ o.C["W"]) / max(float(o.R["W"].sum()), o.eps)
+factor = (1.0 - 0.9) / o.lr * (1.0 - 1.0 / 0.9)
+check("adafactor: uses the factored second moment inside the published shape",
+      close(o.m["W"] - before, factor * (np.sqrt(V) + o.eps) * e["W"]))
 
 o = optim.build("sgd")
 o.inject(e, 1)

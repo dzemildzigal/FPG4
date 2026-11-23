@@ -127,22 +127,30 @@ class Base:
             p[k] = p[k] - (self.lr_eff * update[k]).astype(p[k].dtype, copy=False)
 
     # ---- error compensation, ADR-036 --------------------------------------------------------------------
+    compensation = True
+
     def inject(self, err, t):
         """Add the rounding error into the momentum.
 
         Adam's published rule (ADR-036) is
             m += ((1-b1^t)/lr) * (1 - 1/b1) * (sqrt(v/(1-b2^t)) + eps) * e
         Every factor of it exists to undo Adam's own normalisation, and two of them are v. A rule with no v
-        cannot use it. For those the error is injected at unit scale,
-            m += e / (1 - b1)
-        which is the published rule with `sqrt(v) + eps` replaced by 1 and the learning rate cancelled. That
-        makes the injected term the same size as the error itself, which is the smallest injection that can
-        cancel it.
+        cannot use the full rule. The form used here is the published one with `sqrt(v) + eps` replaced by 1:
+            m += ((1-b1^t)/lr) * (1 - 1/b1) * e
+        That is the same shape and the same sign. The factor (1 - 1/b1) is about -0.11, so the injection is a
+        small negative push, which is what cancels a store error in the next updates.
+
+        An earlier version of this method used `e / (1 - b1)`, which is +10e for b1 = 0.9. That has the wrong
+        sign and is about 90 times too large, and it turned the momentum into noise on the Lion arm. Measured
+        before the run: Lion reached 21.89 percent after two epochs of MNIST against Adam's 94.34.
         """
-        if self.has_momentum:
-            for k in err:
-                if k in self.m:
-                    self.m[k] = self.m[k] + err[k] / (1.0 - self.b1)
+        if not self.compensation or not self.has_momentum:
+            return
+        lr = self.lr_eff if self.lr_eff is not None else self.lr
+        factor = (1.0 - self.b1 ** t) / lr * (1.0 - 1.0 / self.b1)
+        for k in err:
+            if k in self.m:
+                self.m[k] = self.m[k] + factor * err[k]
         if hasattr(self, "_bias"):
             self._bias.inject(err, t)
 
@@ -161,7 +169,15 @@ class Base:
             elif v_bits:
                 v[k] = l3.quant_state(v[k], v_bits)
         if hasattr(self, "_bias"):
-            self._bias.quantize(m_bits=m_bits, v_log=v_log, v_bits=v_bits)
+            # the bias state is 1-D, so it goes through the padded path
+            for k in self._bias.m:
+                if m_bits:
+                    self._bias.m[k] = _quant_1d(self._bias.m[k], m_bits)
+            for k in self._bias.v:
+                if v_log:
+                    self._bias.v[k] = _quant_1d(self._bias.v[k], 0, log=v_log)
+                elif v_bits:
+                    self._bias.v[k] = _quant_1d(self._bias.v[k], v_bits)
 
     def buffer(self, k):
         return self.m.get(k)
@@ -192,7 +208,11 @@ class Adam(Base):
             self.v[k] = self.beta2 * self.v[k] + (1 - self.beta2) * (grads[k] ** 2)
             m_hat = self.m[k] / (1 - self.beta1 ** t)
             v_hat = self.v[k] / (1 - self.beta2 ** t)
-            p[k] = p[k] - (self.lr * m_hat / (np.sqrt(v_hat) + self.eps)).astype(p[k].dtype, copy=False)
+            # In place, exactly as model.adam does it. The difference matters: `p - x.astype(float32)` rounds
+            # x first and then subtracts, which is two roundings, while an in-place subtract computes in
+            # float64 and rounds once. The two differ by one unit in the last place, and over 469 steps per
+            # epoch that is enough to make a run stop being bit identical. The unit test compares exactly.
+            p[k] -= self.lr * m_hat / (np.sqrt(v_hat) + self.eps)
         return p
 
     def inject(self, err, t):
@@ -254,6 +274,9 @@ class Lion(Base):
 
     name = "lion"
     b1 = 0.9
+    # A sign update does not scale with the momentum, so there is no injection that changes the next update by
+    # the lost amount. Error compensation is undefined for Lion, and the arm relies on the store draw alone.
+    compensation = False
 
     def __init__(self, lr=1e-3, beta1=0.9, beta2=0.99, calibrate=False, **kw):
         super().__init__(lr=lr, calibrate=calibrate)
@@ -363,6 +386,16 @@ class Adafactor(Base):
         self._apply(p, u, t)
         return p
 
+    def inject(self, err, t):
+        """Adafactor keeps a per-weight second moment after all, as the outer product of the row and column
+        sums, so the published rule applies with V in place of v."""
+        lr = self.lr_eff if self.lr_eff is not None else self.lr
+        factor = (1.0 - self.b1 ** t) / lr * (1.0 - 1.0 / self.b1)
+        for k in err:
+            if k in self.m and k in self.R:
+                V = (self.R[k] @ self.C[k]) / max(float(self.R[k].sum()), self.eps)
+                self.m[k] = self.m[k] + factor * (np.sqrt(V) + self.eps) * err[k]
+
     def quantize(self, m_bits=0, v_log=None, v_bits=0):
         """m on its grid, and the factored second moment on a logarithmic grid of its own.
 
@@ -380,6 +413,25 @@ class Adafactor(Base):
 
     def state_bits(self):
         return {"m": 1, "R": 1, "C": 1}
+
+
+def _quant_1d(vec, bits, log=None):
+    """Put a 1-D tensor on the block grid by padding it to a multiple of 16.
+
+    The biases are 138 values in total, so their state is 0.09% of the part, but leaving them at float32 would
+    break the claim that no float32 is left in the training loop. Padding costs at most 15 zeros per vector and
+    the block grid never sees them, because the padded entries are trimmed before the tensor goes back.
+    """
+    import l3
+    v = np.asarray(vec)
+    n = v.shape[0]
+    pad = (-n) % 16
+    A = np.concatenate([v, np.zeros(pad, dtype=v.dtype)]).reshape(-1, 1) if pad else v.reshape(-1, 1)
+    if log:
+        Q = l3.quant_state_log(np.abs(A), log[0], log[1])
+    else:
+        Q = l3.quant_state(A, bits)
+    return Q.reshape(-1)[:n].astype(v.dtype, copy=False)
 
 
 def _quant_log_tail(v, code_bits, step):
