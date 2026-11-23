@@ -155,6 +155,70 @@ It must not change the datapath of the forward or backward pass. Every arm above
 from the same FP4 backward pass and writes the same FP4 store. If an arm needs a different gradient, it is not
 an optimizer arm, it is a different rung.
 
+## What the smoke tests found, 23 November 2026, before any matrix
+
+Two faults in my own code, both caught by running the rules before launching 160 of them.
+
+**Test 1, the rule in isolation.** One epoch of MNIST on a 12,800-sample slice, random initialisation, plain
+float weights, no store. 100 steps of batch 128.
+
+| Rule | Store accuracy after one epoch | Element rms of one step |
+|-|-:|-:|
+| `muon` | **87.7** | 2.50e-3 |
+| `lion` | 87.3 | 7.83e-4 |
+| `sgdm` | 86.4 | 5.18e-3 |
+| `adafactor` | 85.9 | 9.40e-4 |
+| `adam` | 85.6 | 7.83e-4 |
+| `sgd` | 84.2 | 5.04e-3 |
+
+Every rule learns. None diverges. The two unnormalised rules move five times further per step, so their learning
+rate was set to 0.1 after sweeping 0.01, 0.03 and 0.1 on this test.
+
+**Test 2, the whole pipeline.** Two epochs of MNIST with the FP4 store, the drawn store draw and error
+compensation on, which is how the matrix will run.
+
+| Arm | Store accuracy before the fix | After the fix |
+|-|-:|-:|
+| `sgdm` | not run | **95.85** |
+| `lion` | **21.89** | **95.39** |
+| `adafactor` | 51.87 | 93.76 |
+| `muon` | 34.23 | 89.18 |
+| `adam` | 94.34 | 94.34 |
+
+**Fault 1, the injection had the wrong sign and was ninety times too large.** I wrote it as `e/(1-b1)`, which is
+`+10e` for `b1` of 0.9. The rule I had written in this document is the published shape with `sqrt(v)` replaced by
+1, which is `((1-b1^t)/lr)(1-1/b1)e`, and that is about `-0.111e` per step. The sign is what cancels the error
+and the magnitude is what makes it a push rather than a shove. On the Lion arm the wrong version replaced the
+momentum with noise.
+
+**Fault 2, and it is architectural: error compensation is undefined for Lion.** A sign update does not scale
+with the momentum, so there is no injection that changes the next update by the lost amount. The Lion arm now
+refuses the injection explicitly and relies on the store draw alone. This is a property of the rule, not of the
+format, and it belongs in the answer: a rule whose update is a sign cannot be error compensated.
+
+## The arms, with the compensation rule each one uses
+
+| Arm | Rule | State | Compensation | Why that answer |
+|-|-|-|-|-|
+| `sgd` | SGD | none | none | there is no buffer to inject into |
+| `sgdm` | SGD with Nesterov momentum | `m` 16 | the published shape with 1 for `sqrt(v)` | the update is linear in `m` |
+| `lion8` | Lion | `m` 8 | **refused** | a sign update does not scale with `m` |
+| `lion4` | Lion | `m` 4 | **refused** | as above |
+| `muon16` | Muon | `m` 16 | the published shape with 1 for `sqrt(v)` | the update scales with `m` through its direction |
+| `muon8` | Muon | `m` 8 | the same | as above |
+| `adaf` | Adafactor | `m` 16 plus `R` and `C` | the **full** published shape, with the factored `V` | `V` is available per weight after all |
+| `adam7` | Adam | `m` 16 and `v` `log7` | the **full** published shape | the rule was written for Adam |
+
+The learning rate of each arm, each one measured on the smoke test rather than assumed:
+
+| Rule | lr | Element rms of one step |
+|-|-:|-:|
+| `adam` | 1e-3 | 7.8e-4 |
+| `lion` | 1e-3 | 7.8e-4, because the update is exactly a sign |
+| `adafactor` | 1e-3 | 9.4e-4 |
+| `muon` | 0.044 | 1.0e-3, which is the reference default 0.02 rescaled by the measured element rms |
+| `sgd`, `sgdm` | 0.1 | 5.0e-3 and 5.2e-3, the best of a sweep |
+
 ## The work before the run
 
 | Task | Why it is needed |
