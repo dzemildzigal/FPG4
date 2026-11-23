@@ -130,6 +130,25 @@ launch, and the bar is set at the same moment, because both depend on the L7c re
 the cheaper of the arms within one standard error of the best. That prevents a 2-point gain being bought with
 10% of the chip.
 
+## The one design point that must be settled before the code, and it is not small
+
+**Error compensation was published for optimizers that have a `v`.** ADR-036 injects the rounding error into the
+momentum as `m += ((1-b1^t)/lr) * (1 - 1/b1) * (sqrt(v/(1-b2^t)) + eps) * e`. Every factor of that expression
+exists to undo Adam's own normalisation, and **two of them are `v`**.
+
+Three of the eight arms have no `v` at all: `sgdm`, `lion8`, `lion4`, `muon16`, `muon8`. Their injection cannot
+use the published formula, so it needs a rule of its own, and the rule must be written down before the run.
+
+The rule that will be used, and its justification in one line: with no `v`, the optimizer's step is not
+normalised per weight, so the error is injected at unit scale, `m += e / (1 - b1)`, which is the published
+formula with `sqrt(v) + eps` replaced by 1 and the learning rate cancelled. That makes the injected term the
+same size as the error itself, which is the smallest injection that can cancel it.
+
+**Consequence for the reading of the result.** The `sgdm`, `lion` and `muon` arms with error compensation on are
+**an extension of the published method, not the published method**. If one of them wins, the win is real but the
+mechanism needs its own confirmation before it is trusted. If one of them loses, the loss may belong to the
+injection rule and not to the optimizer.
+
 ## What this rung must not do
 
 It must not change the datapath of the forward or backward pass. Every arm above consumes the same gradients
