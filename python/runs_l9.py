@@ -45,7 +45,7 @@ assert OPT in optim.RULES, f"OPT must be one of {sorted(optim.RULES)}, got {OPT}
 # The learning rate per rule. The four normalised rules use the rate that makes their update about 1e-3 per
 # weight, which is Adam's own step size. The two unnormalised rules were swept on one epoch of a 12,800-sample
 # MNIST slice and 0.1 was the best of 0.01, 0.03 and 0.1. Every value here is measured, none is a default.
-LR = {"adam": 1e-3, "lion": 1e-3, "muon": 0.02, "adafactor": 1e-3, "sgd": 0.1, "sgdm": 0.1}
+LR = {"adam": 1e-3, "lion": 1e-3, "muon": 0.044, "adafactor": 1e-3, "sgd": 0.1, "sgdm": 0.1}
 
 # Every switch is read at import time by l3, so they are set before the import.
 os.environ["FPG4_MASTER"] = ARM

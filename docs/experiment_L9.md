@@ -219,6 +219,60 @@ The learning rate of each arm, each one measured on the smoke test rather than a
 | `muon` | 0.044 | 1.0e-3, which is the reference default 0.02 rescaled by the measured element rms |
 | `sgd`, `sgdm` | 0.1 | 5.0e-3 and 5.2e-3, the best of a sweep |
 
+## The predictions and the bar, on the record before the run
+
+Written 23 November 2026 at 12:00, before the first L9 run was launched.
+
+**The anchors come from L7c, which is done on MNIST and part done on the ruler.** MNIST-1D is the ruler.
+
+| Anchor | Store accuracy | What it means |
+|-|-:|-|
+| `f32`, an exact float residual | 87.92 | the ceiling of the whole ladder |
+| the float32-state control `ecosr` | 85.94 | what L7a reached with a float state |
+| **the bar** | **85.77** | 80% of the gap from `sr` to `f32` |
+| `sr`, the drawn store with no compensation | 77.20 | the floor that compensation has to lift |
+| `m16` with `v` at `log7`, L7c, 5 seeds so far | **87.13** | the anchor for the Adam arm |
+
+The L7c result is the important fact of the day: on the ruler, `m` 16 with `v` on the logarithmic grid reaches
+**87.13**, which is above the float32-state control at 85.94 and above the bar. Quantising `v` did not cost
+accuracy, it added some.
+
+## The predicted result on 24 November
+
+Ten seeds per arm, ten epochs, width 64, the ruler.
+
+| Arm | State bits per weight | Predicted store accuracy | The reasoning in one line |
+|-|-:|-|-|
+| `adam7` | 28.0 | **86.5 to 87.3** | L7c measured 87.13 on five seeds. This is the anchor |
+| `adaf` | 20.8 | **84.5 to 87.5** | Adam's `m` plus a rank-1 `v` per matrix. The whole question is whether the rank-1 approximation costs less than a point |
+| `sgdm` | 20.5 | 80 to 87 | the update is not normalised per weight, so the step varies with the gradient scale |
+| `muon16` | 20.5 | 81 to 87 | the orthogonalised update needs more steps than ten epochs to show its advantage, and it is 89% more arithmetic |
+| `muon8` | 12.5 | 79 to 86 | as above, with the momentum at 8 bits |
+| `lion8` | 12.5 | **65 to 78** | error compensation is impossible for a sign update, so the ceiling is the `sr` floor of 77.20 |
+| `lion4` | 8.5 | 58 to 74 | as above, with a coarser buffer |
+| `sgd` | 4.5 | 30 to 60 | no state and no compensation at all |
+
+**The winner rule.** Highest accuracy among the arms whose state fits under 25% of the part, then the cheaper of
+the arms within one standard error of the best. `adam7` at 29.8% does not qualify, so the Adam arm can only win
+by being the accuracy that the others must match.
+
+**The single prediction I will stand behind.** `adaf` and `adam7` finish within 1.5 points of each other, and
+`adaf` wins the cost rule at 22.1% of the part against Adam's 29.8%. The state per weight falls from 28 to about
+21, and the ladder moves to the Hadamard rung with a cheaper optimizer than it had this morning.
+
+**The second most likely outcome,** which I put at about one chance in three: every non-Adam arm lands more than
+one standard error below `adam7`. Then Adam's normalisation is load bearing, the state cost is 28 bits per
+weight, and L9 closes on a negative result that still answers the question.
+
+## The four falsifiers
+
+| Number | Claim | Falsified when |
+|-|-|-|
+| 1 | Error compensation is what carries the gap from `sr` to `f32` | any arm with no compensation, that is `sgd`, `lion8` or `lion4`, reaches **85.77** |
+| 2 | A rule other than Adam cannot hold the state at 12.5 bits per weight | `muon8` or `lion8` lands within one standard error of `adam7` |
+| 3 | The full second moment is at least as good as a rank-1 one | `adaf` beats `adam7` by more than **1.0 point** |
+| 4 | The optimizer rule matters at all | every non-Adam arm lands below **80** |
+
 ## The work before the run
 
 | Task | Why it is needed |

@@ -159,6 +159,12 @@ if V_LOG:
     assert 0 == V_BITS, "FPG4_V_LOG replaces FPG4_V_BITS, set V_BITS to 0"
     assert 2 <= V_LOG[0] <= 8, f"code bits out of range: {V_LOG[0]}"
 STATE_Q = M_BITS > 0 or V_BITS > 0 or V_LOG is not None
+# L9, docs/experiment_L9.md: the optimizer rule. "adam" is the L7c path and must stay bit identical, so a rule
+# is built only when the caller asks for a different one. FPG4_LR overrides the learning rate, and the value per
+# rule is measured, never assumed: see LR in python/runs_l9.py.
+OPT = os.environ.get("FPG4_OPT", "adam")
+LR_OVERRIDE = float(os.environ.get("FPG4_LR", "0") or 0) or None
+assert OPT in ("adam", "sgd", "sgdm", "lion", "muon", "adafactor"), f"unknown optimizer {OPT}"
 # The probe of docs/experiment_L7b.md section 6 records how big the injected term is against the block maximum
 # of m. It is off unless the caller asks for it, so a normal run pays nothing.
 ECO_TEL = [] if os.environ.get("FPG4_ECO_TEL") else None
@@ -171,6 +177,7 @@ TAG = (("" if WIDTH == 16 else f"_w{WIDTH}") + ("" if EPOCHS == 10 else f"_e{EPO
        + ("" if TILE == 0 else f"_t{TILE}") + ("" if FWD == "float" else f"_f{FWD}")
        + ("" if FWD_PAYLOAD == "sr" else f"_p{FWD_PAYLOAD}")
        + ("" if MASTER == "float" else f"_m{MASTER}")
+       + ("" if OPT == "adam" else f"_opt{OPT}")
        + ((f"_mb{M_BITS}_vlog{V_LOG[0]}s{str(V_LOG[1]).replace('.', '')}" if V_LOG
            else f"_mb{M_BITS}_vb{V_BITS}") if STATE_Q else ""))
 OUT = os.path.join(HERE, "..", "out", f"{RUNG.lower()}{TAG}", DATASET)
@@ -490,6 +497,12 @@ def train_l3(seed, epochs, batch_size, X, y, X_test, y_test, config, cell, verbo
     p = init_params(seed, dtype=DTYPE, width=WIDTH)
     m = {k: np.zeros_like(v) for k, v in p.items()}
     v = {k: np.zeros_like(v) for k, v in p.items()}
+    # L9: one object owns the state when a rule other than Adam is asked for. With OPT == "adam" and no learning
+    # rate override this stays None, and the L7c line below it runs unchanged.
+    opt = None
+    if OPT != "adam":
+        import optim as _optim
+        opt = _optim.build(OPT, lr=LR_OVERRIDE if LR_OVERRIDE is not None else 1e-3)
     t = 1
 
     history = {"train_loss": [], "train_acc": [], "test_loss": [], "test_acc": [], "test_acc_q": [],
@@ -613,7 +626,10 @@ def train_l3(seed, epochs, batch_size, X, y, X_test, y_test, config, cell, verbo
                     ep["sqnr"].setdefault(name, []).append(rec["sqnr"][name])
                 for k in rec["cos"]:
                     ep["cos"].setdefault(k, []).append(rec["cos"][k])
-            p, m, v = adam(p, grads, m, v, t)
+            if opt is None:
+                p, m, v = adam(p, grads, m, v, t)
+            else:
+                opt.step(p, grads, t)
             if MASTER != "float":
                 # Adam moved the decoded store. Put it back on the grid before the next step, and keep the
                 # part that did not fit. This is the whole of L6: the weight has no copy outside the store.
@@ -625,10 +641,21 @@ def train_l3(seed, epochs, batch_size, X, y, X_test, y_test, config, cell, verbo
                 # (1 - 1/beta1) is negative because beta1 is below one, and that sign belongs to the rule.
                 # The scale is one over Adam's elementwise step size, so the error arrives in the momentum at
                 # the size that the next update can apply. No new tensor: m and v already exist.
-                alpha = (1.0 - ADAM_B1 ** t) / ADAM_LR * (1.0 - 1.0 / ADAM_B1)
+                if opt is not None:
+                    # Every rule that keeps a buffer receives the injection, at the scale that rule needs.
+                    opt.inject(eco_err, t)
+                    alpha = None
+                else:
+                    alpha = (1.0 - ADAM_B1 ** t) / ADAM_LR * (1.0 - 1.0 / ADAM_B1)
                 for k in WEIGHTS:
-                    dm = alpha * (np.sqrt(v[k] / (1.0 - ADAM_B2 ** t)) + ADAM_EPS) * eco_err[k]
-                    m[k] = m[k] + dm
+                    m_now = m[k] if opt is None else opt.buffer(k)
+                    if m_now is None:
+                        continue                      # the rule keeps no buffer, so nothing was injected
+                    if opt is None:
+                        dm = alpha * (np.sqrt(v[k] / (1.0 - ADAM_B2 ** t)) + ADAM_EPS) * eco_err[k]
+                        m[k] = m[k] + dm
+                    else:
+                        dm = eco_err[k] / (1.0 - opt.b1)   # the unit-scale rule, see optim.Base.inject
                     if ECO_TEL is not None:
                         # The ratio the format cares about is against the block maximum, not the tensor
                         # maximum, because the scale is per block of 16 rows.
@@ -636,7 +663,7 @@ def train_l3(seed, epochs, batch_size, X, y, X_test, y_test, config, cell, verbo
                         # zero and the step is zero. That is 14% of W1, because the border pixels of MNIST are
                         # always zero. Such an entry cannot be "destroyed by the quantizer", so it is left out
                         # as NaN, together with every entry in a block whose m is identically zero.
-                        A = np.abs(m[k]).reshape(-1, 16, m[k].shape[1]).max(axis=1, keepdims=True)
+                        A = np.abs(m_now).reshape(-1, 16, m_now.shape[1]).max(axis=1, keepdims=True)
                         live = (A > 0) & (eco_err[k].reshape(A.shape[0], 16, -1) != 0)
                         with np.errstate(divide="ignore", invalid="ignore"):
                             r = np.where(live, np.abs(dm).reshape(A.shape[0], 16, -1) / A, np.nan)
@@ -645,13 +672,16 @@ def train_l3(seed, epochs, batch_size, X, y, X_test, y_test, config, cell, verbo
             if STATE_Q:
                 # L7b: the state is stored, so every write goes through its quantizer. This runs after the
                 # injection, so the injected term is subject to the same width as everything else in m.
-                for k in WEIGHTS:
-                    if M_BITS:
-                        m[k] = quant_state(m[k], M_BITS)
-                    if V_LOG:
-                        v[k] = quant_state_log(v[k], V_LOG[0], V_LOG[1])
-                    elif V_BITS:
-                        v[k] = quant_state(v[k], V_BITS)
+                if opt is not None:
+                    opt.quantize(M_BITS, V_LOG, V_BITS)
+                else:
+                    for k in WEIGHTS:
+                        if M_BITS:
+                            m[k] = quant_state(m[k], M_BITS)
+                        if V_LOG:
+                            v[k] = quant_state_log(v[k], V_LOG[0], V_LOG[1])
+                        elif V_BITS:
+                            v[k] = quant_state(v[k], V_BITS)
             t += 1
         train_loss, train_acc = evaluate(p, X, y)
         test_loss, test_acc = evaluate(p, X_test, y_test)
@@ -690,7 +720,8 @@ def run_cell(cell, config, seed, data, X_test, y_test):
     obj = {"cell": cell, "config": config, "seed": seed, "width": WIDTH, "tile": TILE, "fwd": FWD,
            "fwd_payload": FWD_PAYLOAD, "scale_rounding": q.SCALE_ROUNDING, "master": MASTER,
            "m_bits": M_BITS, "v_bits": V_BITS,
-           "v_log": (f"{V_LOG[0]}bits:{V_LOG[1]}oct" if V_LOG else None), **history}
+           "v_log": (f"{V_LOG[0]}bits:{V_LOG[1]}oct" if V_LOG else None), "opt": OPT,
+           "lr": LR_OVERRIDE, "eco_live": (opt.has_momentum if opt is not None else True), **history}
     os.makedirs(OUT, exist_ok=True)
     with open(path, "w", encoding="utf-8") as f:
         json.dump(obj, f, indent=1)
