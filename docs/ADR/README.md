@@ -55,6 +55,7 @@ the option set and the reason for waiting are not lost. It is not a decision.
 | 035 | `ADR-035-the-store-draw-is-the-mechanism.md` | L6 | format, storage | **Decided** | 2026-11-20 | `03920ba` |
 | 036 | `ADR-036-l7-error-compensation.md` | L7 | protocol, datapath | **L7a measured, guidance only, float32 state. L7b Decided** | 2026-11-22 | `03920ba`, amended |
 | 037 | `ADR-037-the-second-moment-carries-an-exponent.md` | L7c | format, datapath | **Decided. Two candidates go to L7c** | 2026-11-23 | this commit |
+| 038 | `ADR-038-the-optimizer-state-budget.md` | L9 | optimizer, state, area | **Decided. Adam carries the loop at 29.8% of the part, over the 25% target. Adafactor is the fallback at 22.0% and minus 4.90 points** | 2026-11-24 | this commit |
 
 ## What is not recorded here
 
@@ -67,4 +68,7 @@ If you read nothing else, read 001 (what the engine is for), 007 (the block), 01
 (the block scale must never clip the block maximum, which corrects the scale rule of 009 and 010 and
 supersedes 031), 033 (what goes into L5, which closes 026's tile and the three open dials), 034 (the
 payload rule is per pass, which corrects 033's payload row) and 035 (what rung L6 settled: the store draw is
-the mechanism, and an FP4 residual is worse than no residual at all). Then 036, which is the open rung.
+the mechanism, and an FP4 residual is worse than no residual at all). Then 036 and 037, which close the
+optimizer state format, and 038, which compares seven optimizer rules and finds that the one that holds the
+accuracy costs 29.8% of the part, 4.8 points over the 25% target. 038 also names the one number in the
+design that is still Dzemo's to move.
