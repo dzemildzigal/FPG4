@@ -68,8 +68,8 @@ for k in ("r5", "r6", "r7", None):
     if not a:
         L.append(f"| {NAME[k]} | | not run | | | | 0 |")
         continue
-    n, m, s, qm, qs = stats(a)
-    L.append(f"| {NAME[k]} | | {m:6.2f} | {s:4.2f} | {qm:6.2f} | {qs:4.2f} | {n} |")
+    n, m, sd, qm, qs = stats(a)
+    L.append(f"| {NAME[k]} | | {m:6.2f} | {sd:4.2f} | {qm:6.2f} | {qs:4.2f} | {n} |")
 L.append("")
 
 L.append("## Paired against the control, same seeds\n")
@@ -90,12 +90,13 @@ L.append("")
 L.append("## Against the fixed anchors\n")
 L.append("| Anchor | Store accuracy | `r7` | `r6` | `r5` |")
 L.append("|-|-:|-:|-:|-:|")
-for k, v in ANCHORS.items():
+for k, anchor in ANCHORS.items():
     cells = []
     for a in ("r7", "r6", "r5"):
-        cells.append(f"{BY[a][s]['test_acc'][-1] - v:+.2f}" if a in BY else "")
-        # a delta typed from memory is an error, so it is subtracted here from the file
-    L.append(f"| {k} | {v:.2f} | " + " | ".join(c if c else " " for c in cells) + " |")
+        # a delta typed from memory is an error, always subtract, and here it is subtracted from the file
+        cells.append(f"{np.mean([BY[a][sd]['test_acc'][-1] for sd in SEEDS if sd in BY[a]]) - anchor:+.2f}"
+                     if a in BY else " ")
+    L.append(f"| {k} | {anchor:.2f} | " + " | ".join(cells) + " |")
 L.append("")
 
 L.append("## The state budget\n")
