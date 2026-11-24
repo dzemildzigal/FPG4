@@ -142,3 +142,46 @@ the sign agrees in 8 of 10 seeds and the mean beats twice its standard error.
 quantizer, which needs one extra pass over the tensor, or the block scale can be computed on the rotated values
 while the payload is rounded on the original ones, which saves a pass and is not the same arithmetic. Only the
 first is defensible and it is the one proposed.
+
+## 8. The prediction, written 24 November before the run
+
+The headroom is the thing to read first. **The L7c winner sits at 87.08 and the exact-float residual at 87.92, so
+the ruler has 0.84 points of room at the final configuration.** A rotation that buys less than that cannot be
+separated there. That is why the run has two blocks: one where the system ends up, and one where the block
+statistics have room to move.
+
+| Arm | Master | Rotation | Predicted store, ruler | Falsifier |
+|-|-|-|-|-|
+| `had0` | drawn store, compensation | none | **87.08 (se 0.16)** | must land within one standard error of 87.08 or the harness is wrong and no other number counts |
+| `had1` | drawn store, compensation | weight-gradient operands | **87.1 to 87.9** | below 86.8, that is two standard errors under the control, means the rotation does not pay in the final configuration |
+| `had1s` | drawn store, compensation | weight-gradient, plain Hadamard | **within 1.0 of `had1`** | `had1s` above `had1` by more than 1.0 means the random sign hurts rather than helps |
+| `had2` | drawn store, compensation | plus the forward activation | **87.2 to 88.4** | below `had1` by more than 1.0 means the forward placement costs, which is what arXiv 2509.25149v2 reports as transform inconsistency |
+| `sr0` | drawn store, **no** compensation | none | **79 to 81** | it is a control and it has no falsifier of its own |
+| `sr1` | drawn store, **no** compensation | weight-gradient operands | **`sr0` + 1.0 to 4.0** | **if `sr1` minus `sr0` is under 1.0 with ten seeds, the rotation does not pay in FP4 at 4 bits with a UE6M2 scale, and L8 closes negative** |
+
+**The prediction I will stand behind.** The rotation is worth **1.5 to 3.5 points** where compensation is absent
+and **0.3 to 0.8 points** where it is present, because the block maximum is already handled well by the wide
+UE6M2 scale and by drawing the store code. That is a smaller gain than the literature reports and the reason is in
+section 3: UE5M3 scaling already removes the need for the rotation in one published recipe, and FPG4 uses a wider
+scale than UE5M3.
+
+**The most likely way this fails.** `had1` lands inside the noise of `had0` because the ceiling is 0.84 points
+away, and `sr1` beats `sr0` by less than a point. Then the answer is that the rotation is not worth its adder
+array on this format, and the RTL does not carry it. That is a real answer and it would be recorded as one.
+
+## 9. How it runs, and the two faults that were checked before launch
+
+`python/runs_l8.py DATASET WIDTH WORKERS ARM CELLS CONFIGS SEEDS [EPOCHS]`, with the six arms of section 8.
+
+Two checks passed before the run:
+
+1. **The rotation matrix is orthogonal.** `_A @ _A.T = I` to float64, all entries have magnitude `1/4`.
+2. **Both cancellations are exact.** `hadamard_axis0` gives `A^T X · A^T dZ = X · dZ` to 5.7e-14 over 128 rows,
+   and to 2.5e-14 over 104 rows, where the tail of 8 rows is left untransformed. `hadamard_axis1` with the weight
+   rotated back to match gives 1.4e-14, and the length of the vector is preserved to 12 decimals.
+3. **The switch is inert when it is off.** Two seeds, two epochs, all seven history lists bit-identical to the
+   L7c `log7` files: store 94.57 then 95.60 for seed 42 and 93.65 then 95.89 for seed 123, exactly as recorded.
+
+**One error of the assistant, found by the first check.** The Sylvester doubling started from a 16 by 16 block of
+ones and ran four times, which produces a 256 by 256 matrix and fails on the sign vector. It must start from 1 by
+1. Fixed before any run.

@@ -168,6 +168,56 @@ if V_LOG_R:
     V_LOG_R = (int(_cd), float(_st))
     assert V_BITS == 0 and V_LOG is None, "FPG4_V_LOG_R replaces the other two v formats, set them to 0"
     assert 2 <= V_LOG_R[0] <= 8, f"code bits out of range: {V_LOG_R[0]}"
+# L8, docs/experiment_L8.md: the rotation. A rotation of the contraction axis is exact when BOTH operands of a
+# GEMM are rotated by the same orthogonal matrix, because (X A)(A^T W) = X W. What changes is only what the
+# quantizer sees: one large value can no longer sit alone in a block of 16 and raise its scale.
+#   "0"  no rotation, and every earlier rung runs exactly as it did
+#   "w"  the weight-gradient operands, rotated along the BATCH axis, which is the axis that GEMM contracts over.
+#        This is the placement with published evidence: arXiv 2509.25149v2 rotates the weight-gradient operands
+#        only, says fprop and dgrad rotations "enlarge transform inconsistency", and finds d = 16 the best point
+#   "wf" the weight-gradient operands plus the forward activation, rotated along the CONTRACTION axis K
+# FPG4_HAD_SIGN=0 selects a plain Hadamard, so the random sign vector can be measured on its own
+HAD = os.environ.get("FPG4_HAD", "0")
+assert HAD in ("0", "w", "wf"), f"FPG4_HAD must be 0, w or wf, got {HAD}"
+HAD_W = HAD in ("w", "wf")
+HAD_F = HAD == "wf"
+HAD_SIGN = os.environ.get("FPG4_HAD_SIGN", "1") != "0"
+# One fixed matrix per run, so both machines and every arm see the same one. A random sign vector is what makes
+# a single large value impossible to line up with one output, and in hardware it is a sign flip on the first
+# butterfly stage, so it costs nothing.
+_A = np.ones((1, 1))                                 # the Sylvester construction, four doublings of a 1 by 1
+for _i in range(4):
+    _A = np.block([[_A, _A], [_A, -_A]])
+_A = _A / 4.0                                        # 4 = sqrt(16), so _A is orthogonal
+if HAD_SIGN:
+    _A = _A * np.random.default_rng(20261124).choice([-1.0, 1.0], 16)   # one sign per column
+assert np.allclose(_A @ _A.T, np.eye(16)), "the rotation matrix is not orthogonal"
+
+
+def hadamard_axis0(T):
+    """Rotate blocks of 16 ROWS of T. This is the index space that a weight-gradient GEMM contracts over.
+
+    Only whole blocks are rotated. A tail shorter than 16 rows is left alone, and that is exact, because the
+    sum over the batch splits into blocks: transforming a subset of the blocks cannot change the total.
+    """
+    n = (T.shape[0] // 16) * 16
+    out = T.copy()
+    if n:
+        head = T[:n].reshape(n // 16, 16, T.shape[1])
+        out[:n] = np.einsum("ij,bjm->bim", _A, head).reshape(n, T.shape[1])
+    return out
+
+
+def hadamard_axis1(T):
+    """Rotate blocks of 16 COLUMNS of T. This is the index space that a forward GEMM contracts over, K."""
+    m = (T.shape[1] // 16) * 16
+    out = T.copy()
+    if m:
+        head = T[:, :m].reshape(T.shape[0], m // 16, 16)
+        out[:, :m] = np.einsum("bmi,ij->bmj", head, _A).reshape(T.shape[0], m)
+    return out
+
+
 STATE_Q = M_BITS > 0 or V_BITS > 0 or V_LOG is not None or V_LOG_R is not None
 # L9, docs/experiment_L9.md: the optimizer rule. "adam" is the L7c path and must stay bit identical, so a rule
 # is built only when the caller asks for a different one. FPG4_LR overrides the learning rate, and the value per
@@ -188,6 +238,7 @@ TAG = (("" if WIDTH == 16 else f"_w{WIDTH}") + ("" if EPOCHS == 10 else f"_e{EPO
        + ("" if FWD_PAYLOAD == "sr" else f"_p{FWD_PAYLOAD}")
        + ("" if MASTER == "float" else f"_m{MASTER}")
        + ("" if OPT == "adam" else f"_opt{OPT}")
+       + ("" if HAD == "0" else f"_had{HAD}{'' if HAD_SIGN else 'n'}")
        + ((f"_mb{M_BITS}_vlog{V_LOG[0]}s{str(V_LOG[1]).replace('.', '')}" if V_LOG
            else f"_mb{M_BITS}_vlogr{V_LOG_R[0]}s{str(V_LOG_R[1]).replace('.', '')}" if V_LOG_R
            else f"_mb{M_BITS}_vb{V_BITS}") if STATE_Q else ""))
@@ -390,7 +441,13 @@ def backward_l3(p, y, cache, table, rule, round_acts, round_weights, telemetry=F
 
     qd, qa = {}, {}
     for name, T in float_d.items():
-        if name in pre:
+        # L8 stage 1. The weight-gradient GEMM contracts over the batch, so the delta is rotated along the
+        # batch axis here. The tile reuse in `pre` is a copy rounded for the gradient-down GEMM, which contracts
+        # over N, so with the rotation on it can no longer serve both GEMMs: the rotated delta is a second
+        # rounding of the same tensor. That cost is real and it is charged to the encoder, not hidden.
+        if HAD_W:
+            T = hadamard_axis0(T)
+        if name in pre and not HAD_W:
             qd[name], idx, blocks = pre[name]
         elif TILE:
             qd[name], idx, blocks = quantize_tile(T, table, rule, rng)
@@ -401,6 +458,8 @@ def backward_l3(p, y, cache, table, rule, round_acts, round_weights, telemetry=F
             rec["sqnr"][name] = q.sqnr(T, qd[name])
     if round_acts:
         for name, T in float_a.items():
+            if HAD_W:
+                T = hadamard_axis0(T)
             if TILE:
                 qa[name], idx, blocks = quantize_tile(T, table, rule, rng)
             else:
@@ -619,6 +678,12 @@ def train_l3(seed, epochs, batch_size, X, y, X_test, y_test, config, cell, verbo
 
     def fwd_quant(A):
         # model.forward calls this three times per batch: X, then A1, then A2.
+        # L8 stage 2. The rotation goes in BEFORE the quantizer, so the block scale is taken on the rotated
+        # values. The return value becomes the next layer's input, so the whole network runs in the rotated
+        # basis and there is no inverse rotation anywhere. That is what the hardware does, and it is why one
+        # rotation per layer is enough.
+        if HAD_F:
+            A = hadamard_axis1(A)
         if FWD == "tile16":
             return quantize_tile(A, table, rule, fwd_rng, scale_rounding="nearest")[0], {}
         return quantize_axis(A, 1, table, rule, fwd_rng, scale_rounding="nearest")[0], {}
@@ -763,6 +828,7 @@ def run_cell(cell, config, seed, data, X_test, y_test):
            "m_bits": M_BITS, "v_bits": V_BITS,
            "v_log": (f"{V_LOG[0]}bits:{V_LOG[1]}oct" if V_LOG else None),
            "v_log_r": (f"{V_LOG_R[0]}bits:{V_LOG_R[1]}oct" if V_LOG_R else None), "opt": OPT,
+           "had": HAD, "had_sign": HAD_SIGN,
            "lr": LR_OVERRIDE, "eco_live": (opt.has_momentum if opt is not None else True), **history}
     os.makedirs(OUT, exist_ok=True)
     with open(path, "w", encoding="utf-8") as f:
