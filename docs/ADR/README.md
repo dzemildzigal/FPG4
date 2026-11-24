@@ -56,6 +56,7 @@ the option set and the reason for waiting are not lost. It is not a decision.
 | 036 | `ADR-036-l7-error-compensation.md` | L7 | protocol, datapath | **L7a measured, guidance only, float32 state. L7b Decided** | 2026-11-22 | `03920ba`, amended |
 | 037 | `ADR-037-the-second-moment-carries-an-exponent.md` | L7c | format, datapath | **Decided. Two candidates go to L7c** | 2026-11-23 | this commit |
 | 038 | `ADR-038-the-optimizer-state-budget.md` | L9 | optimizer, state, area | **Decided. Adam carries the loop at 29.8% of the part, over the 25% target. Adafactor is the fallback at 22.0% and minus 4.90 points** | 2026-11-24 | this commit |
+| 039 | [Every optimizer rule is built, and the user picks one at run time](ADR-039-all-optimizers-are-built.md) | Decided 2026-11-24 | Adam, Adafactor, Muon, SGDM, Lion, SGD are all in the RTL behind a rule field. The state budget is the maximum of the six, so it stays 28.0 bits per weight. Muon needs 10 extra GEMM passes per step. |
 
 ## What is not recorded here
 
@@ -71,4 +72,5 @@ payload rule is per pass, which corrects 033's payload row) and 035 (what rung L
 the mechanism, and an FP4 residual is worse than no residual at all). Then 036 and 037, which close the
 optimizer state format, and 038, which compares seven optimizer rules and finds that the one that holds the
 accuracy costs 29.8% of the part, 4.8 points over the 25% target. 038 also names the one number in the
-design that is still Dzemo's to move.
+design that is still Dzemo's to move. 039 then says every rule is built and the user chooses one at run
+time, which keeps the engine general but fixes the memory budget at Adam's 29.8%, the worst of the six.
