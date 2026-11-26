@@ -43,7 +43,9 @@ L = [f"# L8, the rotation, {DS}\n",
 # on the unrotated basis, so the number means what it means everywhere else in the ladder. Arm `had2` rotates the
 # forward activation, so its weights live in a basis that the float forward does not enter, and `test_acc` reads
 # chance level. That is not a fault of the run and it is not a result: the store column simply does not apply.
-STORE_OK = {"had2": False}
+# `hadv` has the same defect as `had2`: it trains the weights into the rotated basis while `test_acc` runs a
+# float forward with no rotation, so that column reads chance level. Only `test_acc_q` compares it.
+STORE_OK = {"had2": False, "hadv": False}
 
 L.append("| Arm | What it is | Store | sd | Deployed | sd | Seeds |")
 L.append("|-|-|-:|-:|-:|-:|-:|")
