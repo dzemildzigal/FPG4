@@ -83,13 +83,31 @@ def block_scalar(m_block_max, c_t, r_block, frac, unit):
     return _fixed(g, SCALAR_FRAC)
 
 
+def _fixed_v(x, frac):
+    """`_fixed` over an array, one (integer, shift) pair per element. Zero and non-finite give (0, 0)."""
+    x = np.asarray(x, dtype=np.float64)
+    q = np.zeros(x.shape, dtype=np.int64)
+    sh = np.zeros(x.shape, dtype=np.int64)
+    ok = np.isfinite(x) & (x != 0.0)
+    if ok.any():
+        a = np.abs(x[ok])
+        sgn = np.where(x[ok] < 0, -1, 1)
+        shift = frac + np.maximum(0, -np.floor(np.log2(a)).astype(np.int64))
+        sh[ok] = shift
+        q[ok] = sgn * np.rint(a * np.exp2(shift.astype(np.float64))).astype(np.int64)
+    return q, sh
+
+
 def int_step(p, m, v, t, sw, frac=14, e_max=None, lr=1e-3, b1=0.9, b2=0.999, counters=None):
     """Return the new weight `p` and the counters. The step is integer, the storage stays as it is.
 
-    `sw` is one block scale of the weight per block of 16 rows, which the store already carries. `unit` is
-    half of it, because the payload magnitudes are 0, 0.5, 1, ... and the smallest non-zero payload is 0.5.
-    `e_max` is the exponent clamp of section 7. `frac` is section 8: the fractional bits the step keeps
-    below one payload level.
+    `sw[key]` is the store's block scale, one per (block of 16 rows, column), because a 1D block runs along
+    axis 0 and every column has its own. That is one scale per 16 values, so the count is one multiplier per 16
+    values and it does not grow.
+
+    `unit` is half of the block scale, because the payload magnitudes are 0, 0.5, 1, ... so the smallest
+    non-zero payload is 0.5. `frac` is the fractional bits the step keeps below one payload level (ADR-040).
+    `e_max` is the exponent clamp that replaces `eps`.
     """
     cnt = counters if counters is not None else {}
     for k in ("clamp", "zero_step", "m_clip", "overflow"):
@@ -98,103 +116,100 @@ def int_step(p, m, v, t, sw, frac=14, e_max=None, lr=1e-3, b1=0.9, b2=0.999, cou
     c_t = step_constant(t, lr, b1, b2)
     for key in p:
         w, g_m, g_v = p[key], m[key], v[key]
+        if w.ndim != 2:
+            # A bias vector is not a blocked tensor and it is stored at the accumulator width and point, not
+            # as a payload with a block scale (datapath.md section 4.6). It keeps the float step and it is a
+            # separate piece of the RTL. There are 42 of them on this fixture.
+            continue
         rows, cols = w.shape
         assert rows % 16 == 0, f"blocks of 16 along axis 0, got {rows}"
         blocks = rows // 16
         wb = w.reshape(blocks, 16, cols)
         mb = g_m.reshape(blocks, 16, cols)
         vb = g_v.reshape(blocks, 16, cols)
-        # One block scale of the weight per block, flattened. A block scale of zero means the whole block is
-        # zero, and a zero weight block cannot be moved, so it is skipped rather than divided by.
-        scale_w = np.asarray(sw[key], dtype=np.float64).reshape(-1)
-        assert scale_w.size == blocks, f"{key}: need {blocks} block scales, got {scale_w.size}"
+        scale_w = np.asarray(sw[key], dtype=np.float64)
+        assert scale_w.shape == (blocks, cols), f"{key}: block scales {scale_w.shape}, want {(blocks, cols)}"
         new = np.array(wb, copy=True)
 
         for b in range(blocks):
-            unit = 0.5 * float(scale_w[b])
-            if not np.isfinite(unit) or unit <= 0:
+            unit = 0.5 * scale_w[b]                              # (cols,)
+            m_max = np.abs(mb[b]).max(axis=0)                     # (cols,)
+            v_max = np.abs(vb[b]).max(axis=0)                     # (cols,)
+            live = (unit > 0) & np.isfinite(unit) & (v_max > 0) & (m_max > 0)
+            if not live.any():
                 continue
-            m_max = np.abs(mb[b]).max()
-            # r for this block: the stored v is a decoded power of two on the half-octave grid, so the
-            # exponent comes back out of it exactly.
-            vmax = np.abs(vb[b]).max()
-            if vmax > 0:
-                e = -0.5 * np.log2(vmax)
-                e = np.rint(e / 0.5) * 0.5                       # snap to the r6 grid
-                if e_max is not None and e > e_max:
-                    e = float(e_max)
-                    cnt["clamp"] += 1
-                # r = 1/sqrt(v) and e = -0.5*log2(v), so r IS 2**e. A smaller v is a bigger r and a
-                # bigger step. The injection moves the other way, by 2**-e, and that is the same decoder.
-                r_block = 2.0 ** e
-            else:
-                # Every v in the block is zero. No gradient has ever reached it, so no step can be applied,
-                # and the exponent clamp is not used because there is nothing to clamp.
-                continue
-            g_q, shift = block_scalar(m_max, c_t, r_block, frac, unit)
-            if g_q == 0:
-                continue
-            m_int = np.rint(mb[b] / (m_max / M_CLIP)) if m_max > 0 else np.zeros_like(mb[b])
-            if m_max > 0:
-                clipped = int((np.abs(m_int) > M_CLIP).sum())
-                cnt["m_clip"] += clipped
-                m_int = np.clip(m_int, -M_CLIP, M_CLIP)
-            m_int = m_int.astype(np.int64)
-            prod = m_int * np.int64(g_q)
-            if int(np.abs(prod).max(initial=0)) >= 2 ** 63:
-                cnt["overflow"] += 1
-            step_int = prod >> int(shift)                        # arithmetic shift, floors the negative side
+            # r = 1/sqrt(v) and e = -0.5*log2(v), so r IS 2**e. A smaller v gives a bigger r and a bigger
+            # step. The injection moves the other way, by 2**-e, and that is the same decoder.
+            e = -0.5 * np.log2(np.where(v_max > 0, v_max, 1.0))
+            e = np.rint(e / 0.5) * 0.5                            # snap to the r6 grid
+            if e_max is not None:
+                hot = live & (e > e_max)
+                cnt["clamp"] += int(hot.sum())
+                e = np.where(hot, float(e_max), e)
+            g = np.where(live, (m_max / M_CLIP) * c_t * np.exp2(e) * (2.0 ** frac) / np.where(live, unit, 1.0), 0.0)
+            g_q, shift = _fixed_v(g, SCALAR_FRAC)
+            m_ref = np.where(live, m_max / M_CLIP, 1.0)
+            m_int = np.rint(mb[b] / m_ref)
+            clipped = live & (np.abs(m_int) > M_CLIP)
+            cnt["m_clip"] += int(clipped.sum())
+            m_int = np.clip(m_int, -M_CLIP, M_CLIP).astype(np.int64)
+            m_int = np.where(live[None, :], m_int, 0)
+            prod = m_int * g_q[None, :]
+            cnt["overflow"] += int((np.abs(prod) >= 2 ** 62).sum())
+            step_int = np.right_shift(prod, shift[None, :].astype(np.int64))
             cnt["zero_step"] += int((step_int == 0).sum() - (m_int == 0).sum())
-            # The step lands in units of `unit / 2**frac`, so back in absolute terms it is this:
-            new[b] = wb[b] + step_int.astype(np.float64) * (unit / (2.0 ** frac))
+            # Adam SUBTRACTS the step: p -= lr*m_hat/(sqrt(v_hat)+eps). The product above is the magnitude
+            # with the sign of m, so it is subtracted and not added. Getting this backwards freezes the net:
+            # the first smoke run of this arm read 11.35, which is chance.
+            new[b] = wb[b] - np.where(live[None, :], step_int, 0).astype(np.float64) * (unit / (2.0 ** frac))
         out[key] = new.reshape(rows, cols)
     return out, cnt
 
 
 def int_inject(m, v, err, t, sw, frac=14, e_max=None, lr=1e-3, b1=0.9, b2=0.999, counters=None):
-    """`m += err * A_t * 2**e`, with the multiply integer and the power of two a shift.
+    """`m += err * A_t * 2**-e`, with the multiply integer and the power of two a shift.
 
-    `2**e` is the reciprocal of the block's `r`, so it is the same exponent the step shifts down by. One
-    decoder serves both directions.
+    `2**-e` is the block's `r`, so it is the reciprocal of the exponent the step shifts down by. One decoder
+    serves both directions.
     """
     cnt = counters if counters is not None else {}
-    for k in ("inj_clamp",):
-        cnt.setdefault(k, 0)
+    cnt.setdefault("inj_clamp", 0)
     a_t = inject_constant(t, lr, b1, b2)
     out = {}
     for key in m:
+        if key not in sw or key not in err:
+            # The store error exists only for the blocked tensors, so a bias receives no injection here. The
+            # float rule also injects into the three matrices only.
+            continue
         mm, vv, ee = m[key], v[key], err[key]
+        if mm.ndim != 2:
+            continue
         rows, cols = mm.shape
         blocks = rows // 16
         mb = mm.reshape(blocks, 16, cols)
         vb = vv.reshape(blocks, 16, cols)
         eb = ee.reshape(blocks, 16, cols)
-        scale_w = np.asarray(sw[key], dtype=np.float64).reshape(-1)
+        scale_w = np.asarray(sw[key], dtype=np.float64)
         new = np.array(mb, copy=True)
         for b in range(blocks):
-            # The error is measured against the store, so its grid is the payload level divided by 2**frac.
-            # Snapping it to an absolute grid instead would be wrong: a small block scale would then make
-            # the error representable and a large one would not.
-            grid = 0.5 * float(scale_w[b]) / (2.0 ** frac)
-            if not np.isfinite(grid) or grid <= 0:
+            # The error is measured against the store, so its grid is the payload level over 2**frac. An
+            # absolute grid would be wrong: a small block scale would then be representable and a large one not.
+            grid = 0.5 * scale_w[b] / (2.0 ** frac)
+            v_max = np.abs(vb[b]).max(axis=0)
+            live = (grid > 0) & np.isfinite(grid) & (v_max > 0)
+            if not live.any():
                 continue
-            vmax = np.abs(vb[b]).max()
-            if vmax <= 0:
-                continue
-            e = -0.5 * np.log2(vmax)
+            e = -0.5 * np.log2(np.where(v_max > 0, v_max, 1.0))
             e = np.rint(e / 0.5) * 0.5
-            if e_max is not None and e > e_max:
-                e = float(e_max)
-                cnt["inj_clamp"] += 1
-            # sqrt(v_hat) = 2**-e, because e is the exponent of r = 1/sqrt(v). So the injection scales by
-            # 2**-e, the reciprocal of the step's shift.
-            scale = a_t * (2.0 ** (-e))
-            a_q, shift = _fixed(scale, SCALAR_FRAC)
-            if a_q == 0:
-                continue
-            e_q = np.rint(eb[b] / grid).astype(np.int64)
-            dm_int = (e_q * np.int64(a_q)) >> int(shift)
-            new[b] = mb[b] + dm_int.astype(np.float64) * grid
+            if e_max is not None:
+                hot = live & (e > e_max)
+                cnt["inj_clamp"] += int(hot.sum())
+                e = np.where(hot, float(e_max), e)
+            scale = a_t * np.exp2(-e)
+            a_q, shift = _fixed_v(np.where(live, scale, 0.0), SCALAR_FRAC)
+            e_q = np.rint(eb[b] / np.where(live, grid, 1.0)).astype(np.int64)
+            dm_int = np.right_shift(e_q * a_q[None, :], shift[None, :].astype(np.int64))
+            new[b] = mb[b] + np.where(live[None, :], dm_int, 0).astype(np.float64) * grid
         out[key] = new.reshape(rows, cols)
     return out, cnt
 
@@ -212,6 +227,8 @@ def weight_scale(p):
     """
     out = {}
     for k, w in p.items():
+        if w.ndim != 2:
+            continue
         rows, cols = w.shape
         out[k] = (np.abs(w).reshape(rows // 16, 16, cols).max(axis=1) / 6.0).astype(np.float64)
     return out

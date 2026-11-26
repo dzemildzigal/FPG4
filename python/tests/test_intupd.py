@@ -58,10 +58,10 @@ Ct = U.step_constant(1)
 G = Ct * 2.0 ** 14 / (3.0 * 32767.0)
 q, sh = U._fixed(G, 20)
 want_int = (-32767 * q) >> sh                    # arithmetic shift of a negative number floors
-want = want_int * (3.0 / 2.0 ** 14)
+want = -(want_int * (3.0 / 2.0 ** 14))           # Adam subtracts the product, so the weight goes the other way
 ck("step matches the hand product", abs(step - want) < 1e-12, f"{step:.6e} want {want:.6e}")
-ck("step is negative, as m is", step < 0, f"{step:.3e}")
-ck("step floors, so it is at or below C_t", step <= -Ct, f"step {step:.6e} C_t {Ct:.6e}")
+ck("the weight moves against the momentum, so it rises", step > 0, f"{step:.3e}")
+ck("the move is at least C_t, because the floor rounds the magnitude up", step >= Ct, f"step {step:.6e} C_t {Ct:.6e}")
 
 # ---- 7. a block whose v is all zero leaves the weight exactly untouched, and uses no clamp
 p2 = {"W": np.full((16, 1), 0.5)}

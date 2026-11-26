@@ -775,13 +775,21 @@ def train_l3(seed, epochs, batch_size, X, y, X_test, y_test, config, cell, verbo
             if opt is None and INTUPD:
                 # The same three lines `model.adam` runs, then the step in integer arithmetic. The order
                 # matters: Adam computes the step from the UPDATED m and v, and so does this.
-                for k in WEIGHTS:
+                # All six parameters, including the three bias vectors, because `model.adam` updates all six.
+                for k in p:
                     m[k] = ADAM_B1 * m[k] + (1.0 - ADAM_B1) * grads[k]
                     v[k] = ADAM_B2 * v[k] + (1.0 - ADAM_B2) * grads[k] ** 2
                 _sw = _iu.weight_scale(p)
                 _p, _c = _iu.int_step(p, m, v, t, _sw, frac=FRAC, e_max=E_MAX,
                                       lr=ADAM_LR, b1=ADAM_B1, b2=ADAM_B2)
                 p.update(_p)
+                # The three bias vectors, 42 values, are not blocked tensors: they are stored at the
+                # accumulator width and point. They keep the float step and they are a separate RTL piece.
+                for k in list(p.keys()):
+                    if p[k].ndim == 1:
+                        _mh = m[k] / (1.0 - ADAM_B1 ** t)
+                        _vh = v[k] / (1.0 - ADAM_B2 ** t)
+                        p[k] = p[k] - ADAM_LR * _mh / (np.sqrt(_vh) + ADAM_EPS)
                 for _kk, _vv in _c.items():
                     IU_CNT[_kk] = IU_CNT.get(_kk, 0) + _vv
             elif opt is None:
@@ -818,7 +826,7 @@ def train_l3(seed, epochs, batch_size, X, y, X_test, y_test, config, cell, verbo
                     if m_now is None:
                         continue                      # the rule keeps no buffer, so nothing was injected
                     if opt is None:
-                        if _iu_m is not None:
+                        if _iu_m is not None and k in _iu_m:
                             m[k] = _iu_m[k]
                         else:
                             dm = alpha * (np.sqrt(v[k] / (1.0 - ADAM_B2 ** t)) + ADAM_EPS) * eco_err[k]
