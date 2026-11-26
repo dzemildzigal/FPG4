@@ -18,10 +18,15 @@ ARMS = {"flt": "the float rule, the control", "int": "the integer rule of the sp
 DESC = {"flt": "the float rule. The control", "int": "the integer rule, FRAC 14, E_MAX 24"}
 
 
-def load(patterns):
+def load(patterns, drop=None):
+    """`drop` removes a path that belongs to another arm. The int directory is named `..._intu14_mb16_...`,
+    and it ALSO matches the float glob `l10b_*_mb16_*`, because a star swallows `_intu14`. That made the
+    report compare the int arm against ITSELF and print a delta of exactly 0.00."""
     per = {}
     for pat in patterns:
         for f in glob.glob(pat):
+            if drop and drop in f:
+                continue
             try:
                 d = json.load(open(f, encoding="utf-8"))
             except Exception:
@@ -36,7 +41,7 @@ def main():
     ints = load([os.path.join(ROOT, f"l10b_*intu*/{DS}/*.json"),
                  os.path.join(ROOT, "remote_l10b", f"l10b_*intu*/{DS}/*.json")])
     flts = load([os.path.join(ROOT, f"l10b_*_mb16_vlogr6s05/{DS}/*.json"),
-                 os.path.join(ROOT, "remote_l10b", f"l10b_*_mb16_vlogr6s05/{DS}/*.json")])
+                 os.path.join(ROOT, "remote_l10b", f"l10b_*_mb16_vlogr6s05/{DS}/*.json")], drop="intu")
     # The L7d `r6` control. Only the directory whose name carries vlogr6s05.
     ctrl = load([os.path.join(ROOT, f"l7d_*vlogr6s05/{DS}/*.json"),
                  os.path.join(ROOT, "remote_l7d", f"*vlogr6s05/{DS}/*.json")])

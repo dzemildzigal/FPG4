@@ -15,8 +15,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.join(HERE, "..", "out")
 DS = sys.argv[1] if len(sys.argv) > 1 else "mnist1d"
 SEEDS = [42, 4242, 424242, 123, 456, 789, 1010, 2020, 3030, 4040]
-ARMS = ["pcg", "xs24", "xs53", "lfsr24"]
+ARMS = ["pcg", "xs24", "xs53", "xs24nm", "lfsr24"]
 DESC = {"pcg": "numpy PCG64, 53 bits, the control", "xs24": "xorshift64*, high 24 bits",
+            "xs24nm": "xorshift64 with NO multiply, high 24 bits",
         "xs53": "xorshift64*, high 53 bits", "lfsr24": "64-bit Galois LFSR, 24 bits per draw"}
 
 

@@ -36,7 +36,7 @@ CONFIGS = sys.argv[6].split(",")
 SEEDS = [int(s) for s in sys.argv[7].split(",")]
 EPOCHS = int(sys.argv[8]) if len(sys.argv) > 8 else 10
 
-ARMS = ("pcg", "xs24", "xs53", "lfsr24")
+ARMS = ("pcg", "xs24", "xs53", "xs24nm", "lfsr24")
 assert ARM in ARMS, f"unknown L10a arm {ARM}, choose one of {ARMS}"
 MASTER, HAD, SIGN = "ecosr", "0", "1"
 

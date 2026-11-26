@@ -39,7 +39,7 @@ import numpy as np
 M64 = np.uint64(0xFFFFFFFFFFFFFFFF)
 XS_MUL = np.uint64(2685821657736338717)          # the xorshift64* multiplier
 LFSR_TAP = np.uint64(0xD800000000000000)         # x^64 + x^63 + x^61 + x^60, maximal length
-MODES = ("pcg", "xs24", "xs53", "lfsr24")
+MODES = ("pcg", "xs24", "xs53", "xs24nm", "lfsr24")
 
 
 def _splitmix64(state, n):
@@ -69,7 +69,7 @@ class BitsRNG:
     LANES = 65536
 
     def __init__(self, seed, mode, lanes=None):
-        assert mode in ("xs24", "xs53", "lfsr24"), mode
+        assert mode in ("xs24", "xs53", "xs24nm", "lfsr24"), mode
         self.mode = mode
         if isinstance(seed, (list, tuple)):
             # The same mixing the rest of the project uses: [seed, 9] must not collide with [seed, 8].
@@ -85,7 +85,7 @@ class BitsRNG:
 
     # ---- one step of the register, and one block of draws ------------------------------------------------
     def _block(self):
-        if self.mode in ("xs24", "xs53"):
+        if self.mode in ("xs24", "xs53", "xs24nm"):
             x = self.state
             x = x ^ (x >> np.uint64(12))
             x = x ^ ((x << np.uint64(25)) & M64)
@@ -93,6 +93,10 @@ class BitsRNG:
             self.state = x
             with np.errstate(over="ignore"):
                 out = (x * XS_MUL) & M64
+            if self.mode == "xs24nm":
+                # The same three moves, WITHOUT the multiply. A xorshift64 has a period of 2**64-1 on its own.
+                # The high 24 bits are the mixed ones, so they are what the draw takes.
+                return (x >> np.uint64(40)).astype(np.float64) * (2.0 ** -24)
             if self.mode == "xs24":
                 return (out >> np.uint64(40)).astype(np.float64) * (2.0 ** -24)
             return (out >> np.uint64(11)).astype(np.float64) * (2.0 ** -53)
