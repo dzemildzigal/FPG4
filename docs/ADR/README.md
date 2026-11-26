@@ -56,7 +56,10 @@ the option set and the reason for waiting are not lost. It is not a decision.
 | 036 | `ADR-036-l7-error-compensation.md` | L7 | protocol, datapath | **L7a measured, guidance only, float32 state. L7b Decided** | 2026-11-22 | `03920ba`, amended |
 | 037 | `ADR-037-the-second-moment-carries-an-exponent.md` | L7c | format, datapath | **Decided. Two candidates go to L7c** | 2026-11-23 | this commit |
 | 038 | `ADR-038-the-optimizer-state-budget.md` | L9 | optimizer, state, area | **Decided. Adam carries the loop at 29.8% of the part, over the 25% target. Adafactor is the fallback at 22.0% and minus 4.90 points** | 2026-11-24 | this commit |
-| 039 | [Every optimizer rule is built, and the user picks one at run time](ADR-039-all-optimizers-are-built.md) | Decided 2026-11-24 | Adam, Adafactor, Muon, SGDM, Lion, SGD are all in the RTL behind a rule field. The state budget is the maximum of the six, so it stays 28.0 bits per weight. Muon needs 10 extra GEMM passes per step. |
+| 039 | [Every optimizer rule is built, and the user picks one at run time](ADR-039-all-optimizers-are-built.md) | L9 | optimizer, state | **Decided** | 2026-11-24 | six rules, one rule field, the budget is the maximum of the six |
+| 040 | [The datapath format is a package](ADR-040-the-datapath-format-is-a-package.md) | E, engine | format, datapath | **Decided** | 2026-11-26 | the scale format, FRAC 14 and E_MAX 24 are package fields, chosen per architecture |
+| 041 | [The memory streams from DDR](ADR-041-the-memory-streams-from-ddr.md) | E, engine | storage, memory | **Decided** | 2026-11-26 | BRAM holds one tile, DDR holds the store and the state, a bridge moves tiles |
+| 042 | [The PS sets up and leaves](ADR-042-the-ps-sets-up-and-leaves.md) | E, engine | scope, control | **Decided** | 2026-11-26 | the PS writes the descriptor list and stops. softmax moves to the fabric after the first board run |
 
 ## What is not recorded here
 

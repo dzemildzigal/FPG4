@@ -43,6 +43,7 @@ import sys
 import numpy as np
 
 import bitsrng as _bits
+import intupd as _iu
 import quant as q
 from model import adam, evaluate, forward, init_params, onehot, relu_derivative
 from train import DATASETS, DTYPE, load_dataset, load_weights
@@ -189,6 +190,11 @@ HAD_SIGN = os.environ.get("FPG4_HAD_SIGN", "1") != "0"
 # every rung before L10 reads the same numbers. The others are shift registers, see python/bitsrng.py.
 RNG_MODE = os.environ.get("FPG4_RNG", "pcg")
 assert RNG_MODE in _bits.MODES, f"unknown FPG4_RNG {RNG_MODE}, choose one of {_bits.MODES}"
+# L10b: the optimizer update in integer arithmetic. Off by default, so every rung before L10b reads the
+# same float path it did. FRAC and E_MAX are datapath PARAMETERS, see docs/experiment_L10b.md section 10.
+INTUPD = os.environ.get("FPG4_INTUPD", "0") != "0"
+FRAC = int(os.environ.get("FPG4_FRAC", "14"))
+E_MAX = float(os.environ.get("FPG4_EMAX", "24"))
 # One fixed matrix per run, so both machines and every arm see the same one. A random sign vector is what makes
 # a single large value impossible to line up with one output, and in hardware it is a sign flip on the first
 # butterfly stage, so it costs nothing.
@@ -265,6 +271,7 @@ TAG = (("" if WIDTH == 16 else f"_w{WIDTH}") + ("" if EPOCHS == 10 else f"_e{EPO
        + ("" if OPT == "adam" else f"_opt{OPT}")
        + ("" if HAD == "0" else f"_had{HAD}{'' if HAD_SIGN else 'n'}")
        + ("" if RNG_MODE == "pcg" else f"_rng{RNG_MODE}")
+       + ("" if not INTUPD else f"_intu{FRAC}")
        + ((f"_mb{M_BITS}_vlog{V_LOG[0]}s{str(V_LOG[1]).replace('.', '')}" if V_LOG
            else f"_mb{M_BITS}_vlogr{V_LOG_R[0]}s{str(V_LOG_R[1]).replace('.', '')}" if V_LOG_R
            else f"_mb{M_BITS}_vb{V_BITS}") if STATE_Q else ""))
@@ -628,6 +635,9 @@ def train_l3(seed, epochs, batch_size, X, y, X_test, y_test, config, cell, verbo
     # L9: one object owns the state when a rule other than Adam is asked for. With OPT == "adam" and no learning
     # rate override this stays None, and the L7c line below it runs unchanged.
     opt = None
+    # L10b: the four counters of the integer update. A clamp or a lost step that nobody counts is a lie, so
+    # they are summed over the whole run and written into the JSON.
+    IU_CNT = {}
     if OPT != "adam":
         import optim as _optim
         opt = _optim.build(OPT, lr=LR_OVERRIDE if LR_OVERRIDE is not None else 1e-3)
@@ -635,6 +645,8 @@ def train_l3(seed, epochs, batch_size, X, y, X_test, y_test, config, cell, verbo
 
     history = {"train_loss": [], "train_acc": [], "test_loss": [], "test_acc": [], "test_acc_q": [],
                "vanished": [], "cos": [], "sqnr": []}
+    if INTUPD:
+        history["intupd_counters"] = IU_CNT
 
     # Rung L5 only: the forward pass on the FP4 grid. The weight store holds FP4 codes, so every forward
     # GEMM reads a decoded FP4 weight, and every activation enters its GEMM as FP4 as well. Both operands
@@ -760,7 +772,19 @@ def train_l3(seed, epochs, batch_size, X, y, X_test, y_test, config, cell, verbo
                     ep["sqnr"].setdefault(name, []).append(rec["sqnr"][name])
                 for k in rec["cos"]:
                     ep["cos"].setdefault(k, []).append(rec["cos"][k])
-            if opt is None:
+            if opt is None and INTUPD:
+                # The same three lines `model.adam` runs, then the step in integer arithmetic. The order
+                # matters: Adam computes the step from the UPDATED m and v, and so does this.
+                for k in WEIGHTS:
+                    m[k] = ADAM_B1 * m[k] + (1.0 - ADAM_B1) * grads[k]
+                    v[k] = ADAM_B2 * v[k] + (1.0 - ADAM_B2) * grads[k] ** 2
+                _sw = _iu.weight_scale(p)
+                _p, _c = _iu.int_step(p, m, v, t, _sw, frac=FRAC, e_max=E_MAX,
+                                      lr=ADAM_LR, b1=ADAM_B1, b2=ADAM_B2)
+                p.update(_p)
+                for _kk, _vv in _c.items():
+                    IU_CNT[_kk] = IU_CNT.get(_kk, 0) + _vv
+            elif opt is None:
                 p, m, v = adam(p, grads, m, v, t)
             else:
                 opt.step(p, grads, t)
@@ -781,13 +805,24 @@ def train_l3(seed, epochs, batch_size, X, y, X_test, y_test, config, cell, verbo
                     alpha = None
                 else:
                     alpha = (1.0 - ADAM_B1 ** t) / ADAM_LR * (1.0 - 1.0 / ADAM_B1)
+                _iu_m = None
+                if INTUPD and opt is None:
+                    # The injection is a multiply by a per-step constant and a left shift by the same exponent
+                    # the step shifts down by, so one decoder serves both directions.
+                    _iu_m, _c = _iu.int_inject(m, v, eco_err, t, _iu.weight_scale(p), frac=FRAC,
+                                               e_max=E_MAX, lr=ADAM_LR, b1=ADAM_B1, b2=ADAM_B2)
+                    for _kk, _vv in _c.items():
+                        IU_CNT[_kk] = IU_CNT.get(_kk, 0) + _vv
                 for k in WEIGHTS:
                     m_now = m[k] if opt is None else opt.buffer(k)
                     if m_now is None:
                         continue                      # the rule keeps no buffer, so nothing was injected
                     if opt is None:
-                        dm = alpha * (np.sqrt(v[k] / (1.0 - ADAM_B2 ** t)) + ADAM_EPS) * eco_err[k]
-                        m[k] = m[k] + dm
+                        if _iu_m is not None:
+                            m[k] = _iu_m[k]
+                        else:
+                            dm = alpha * (np.sqrt(v[k] / (1.0 - ADAM_B2 ** t)) + ADAM_EPS) * eco_err[k]
+                            m[k] = m[k] + dm
                     else:
                         dm = eco_err[k] / (1.0 - opt.b1)   # the unit-scale rule, see optim.Base.inject
                     if ECO_TEL is not None:
@@ -843,6 +878,8 @@ def train_l3(seed, epochs, batch_size, X, y, X_test, y_test, config, cell, verbo
                   f"cos {c.get('W1', float('nan')):.4f} {c.get('W2', float('nan')):.4f} "
                   f"{c.get('W3', float('nan')):.4f} dA {c.get('dA2', float('nan')):.4f} "
                   f"{c.get('dA1', float('nan')):.4f}", flush=True)
+    if INTUPD:
+        history["intupd_counters"] = dict(IU_CNT)
     return p, history
 
 
@@ -858,7 +895,8 @@ def run_cell(cell, config, seed, data, X_test, y_test):
            "m_bits": M_BITS, "v_bits": V_BITS,
            "v_log": (f"{V_LOG[0]}bits:{V_LOG[1]}oct" if V_LOG else None),
            "v_log_r": (f"{V_LOG_R[0]}bits:{V_LOG_R[1]}oct" if V_LOG_R else None), "opt": OPT,
-           "rng": RNG_MODE,
+           "rng": RNG_MODE, "intupd": INTUPD, "frac": FRAC if INTUPD else None,
+           "e_max": E_MAX if INTUPD else None,
            "had": HAD, "had_sign": HAD_SIGN,
            "lr": LR_OVERRIDE, "eco_live": (opt.has_momentum if opt is not None else True), **history}
     os.makedirs(OUT, exist_ok=True)

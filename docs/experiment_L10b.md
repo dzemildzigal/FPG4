@@ -190,8 +190,9 @@ His words: "this is a decision to be made per network architecture, and looks li
 is E6M2 vs E5M3, i.e. operator dependent, like the optimizer itself."
 
 **He is right, and this document first got it wrong.** It presented `FRAC` and `E_MAX` as decisions for the
-engine. They are parameters of the datapath, in the same class as the scale format, and they are chosen per
-architecture.
+engine. **His second correction of the same day is the sharper one**: they are not per-layer descriptor fields
+either. They belong to the datapath package of ADR-040, in the same class as E6M2 against E5M3, and a network
+that needs different ones gets a different package.
 
 | Item | Per what | Where it lives | Shared by which rules |
 |-|-|-|-|
@@ -202,8 +203,8 @@ architecture.
 | the multiplier, 16 by 20 into 36 | **per build** | an RTL parameter | all six, except that Lion needs no multiply by a second moment |
 | rounding of the step | **per build** | an RTL parameter, a mux to select round to nearest | all six |
 | where the step lands, in payload units | **per build**, fixed by the store format | not a parameter, the store has no other place | all six |
-| **`FRAC`, the bits below one payload level** | **per architecture** | RTL parameter, with a descriptor field so a run can narrow it | all six |
-| **`E_MAX`, the exponent clamp** | **per layer** | descriptor field, next to the accumulator point | Adam and Adafactor. The other four keep no second moment, so the field is unused for them |
+| **`FRAC`, the bits below one payload level** | **per architecture**, a package field (ADR-040) | chosen when the bitstream is built, the same class as E6M2 against E5M3 | all six |
+| **`E_MAX`, the exponent clamp** | **per architecture**, a package field (ADR-040) | the same class as E6M2 against E5M3. **Not a descriptor field and not per layer** | Adam and Adafactor. The other four keep no second moment, so the field is unused for them |
 
 ### What that means for the claim this rung makes
 
