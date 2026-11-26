@@ -6,6 +6,8 @@ usage: python runs_l8.py DATASET WIDTH WORKERS ARM CELLS CONFIGS SEEDS [EPOCHS]
        had1   the rotation on the weight-gradient operands only, along the batch axis (arXiv 2509.25149v2)
        had1s  the same, but a PLAIN Hadamard with no random sign vector
        had2   the weight-gradient operands plus the forward activation along the contraction axis K
+       hadv   the forward activation ALONE, no weight-gradient rotation. This is the arm that says
+              whether the butterfly pays by itself, after `had2` measured the two together at +0.74
        sr0    a control with error compensation switched off, so the block statistics have room to move
        sr1    the same as `sr0`, with the weight-gradient rotation on
 
@@ -41,6 +43,7 @@ ARMS = {"had0": ("ecosr", "0", "1"),
         "had1": ("ecosr", "w", "1"),
         "had1s": ("ecosr", "w", "0"),
         "had2": ("ecosr", "wf", "1"),
+        "hadv": ("ecosr", "f", "1"),
         "sr0": ("sr", "0", "1"),
         "sr1": ("sr", "w", "1")}
 assert ARM in ARMS, f"unknown L8 arm {ARM}, choose one of {sorted(ARMS)}"

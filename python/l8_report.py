@@ -15,7 +15,11 @@ import numpy as np
 DS = sys.argv[1] if len(sys.argv) > 1 else "mnist1d"
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "out")
 SEEDS = [42, 4242, 424242, 123, 456, 789, 1010, 2020, 3030, 4040]
-PAIRS = [("had1", "had0"), ("had1s", "had1"), ("had2", "had1"), ("sr1", "sr0")]
+PAIRS = [("had1", "had0"), ("had1s", "had0"), ("had1s", "had1"), ("had2", "had0"),
+         ("had2", "had1"),
+    ("hadv", "had0"),
+    ("hadv", "had1"),
+    ("hadv", "had2"), ("sr1", "sr0")]
 MEANING = {"had0": "no rotation, the control of the final configuration",
            "had1": "rotation on the weight-gradient operands",
            "had1s": "the same, plain Hadamard, no random sign",
@@ -35,6 +39,12 @@ L = [f"# L8, the rotation, {DS}\n",
      "Written by `python/l8_report.py` from the run files. `had0` is the control. The ruler's exact-float residual\n"
      "is 87.92, so the final configuration has 0.84 points of headroom there and a smaller number is not a fault.\n"]
 
+# `test_acc` is measured with a float forward and no rotation. Arms `had0`, `had1` and `had1s` leave the forward
+# on the unrotated basis, so the number means what it means everywhere else in the ladder. Arm `had2` rotates the
+# forward activation, so its weights live in a basis that the float forward does not enter, and `test_acc` reads
+# chance level. That is not a fault of the run and it is not a result: the store column simply does not apply.
+STORE_OK = {"had2": False}
+
 L.append("| Arm | What it is | Store | sd | Deployed | sd | Seeds |")
 L.append("|-|-|-:|-:|-:|-:|-:|")
 for a in ("had0", "had1", "had1s", "had2", "sr0", "sr1"):
@@ -44,9 +54,13 @@ for a in ("had0", "had1", "had1s", "had2", "sr0", "sr1"):
     d = ARM[a]
     st = np.array([d[s]["test_acc"][-1] for s in sorted(d)])
     q = np.array([d[s]["test_acc_q"][-1] for s in sorted(d)])
-    L.append(f"| `{a}` | {MEANING[a]} | **{st.mean():.2f}** | {st.std(ddof=1):.2f} | {q.mean():.2f} | "
+    sm = (f"**{st.mean():.2f}**", f"{st.std(ddof=1):.2f}") if STORE_OK.get(a, True) else ("not comparable", "see below")
+    L.append(f"| `{a}` | {MEANING[a]} | {sm[0]} | {sm[1]} | {q.mean():.2f} | "
              f"{q.std(ddof=1):.2f} | {len(st)} |")
 L.append("")
+L.append("The store number of `had2` is not printed: the float forward does not apply the rotation "
+         "that `had2` trains into the weights, so that measurement reads chance level. Only the "
+         "deployed column compares `had2` against anything, and the paired table uses it for that arm.")
 
 L.append("## Paired, same seeds\n")
 L.append("A comparison fires when the sign agrees in 8 of 10 seeds and the mean beats twice its standard error.\n")
@@ -60,12 +74,13 @@ for a, b in PAIRS:
     if len(s) < 2:
         L.append(f"| `{a}` minus `{b}` | | | {len(s)} | too few seeds |")
         continue
-    d = np.array([ARM[a][x]["test_acc"][-1] - ARM[b][x]["test_acc"][-1] for x in s])
+    key = "test_acc" if (STORE_OK.get(a, True) and STORE_OK.get(b, True)) else "test_acc_q"
+    d = np.array([ARM[a][x][key][-1] - ARM[b][x][key][-1] for x in s])
     se = d.std(ddof=1) / np.sqrt(len(d))
     agree = int(max((d > 0).sum(), (d < 0).sum()))
     fire = abs(d.mean()) > 2 * se and agree >= 8
     L.append(f"| `{a}` minus `{b}` | {d.mean():+6.2f} | {se:4.2f} | {agree}/{len(d)} | "
-             f"{'FIRES' if fire else 'no fire'} |")
+             f"{'FIRES' if fire else 'no fire'}{'' if key == 'test_acc' else ' (deployed)'} |")
 L.append("")
 
 L.append("## The headroom, so the size of a gain can be read against the room that exists\n")
@@ -79,7 +94,7 @@ else:
                "the L7a control with a float32 state": 97.20, "the bar": 96.09}
 for k, v in anchors.items():
     cells = [f"{np.mean([ARM[a][s]['test_acc'][-1] for s in SEEDS if s in ARM[a]]) - v:+.2f}"
-             for a in ("had0", "had1", "had2") if a in ARM]
+             if STORE_OK.get(a, True) else " " for a in ("had0", "had1", "had2") if a in ARM]
     L.append(f"| {k} | {v:.2f} | " + " | ".join(cells) + " |")
 L.append("")
 

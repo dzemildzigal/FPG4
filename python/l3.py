@@ -42,6 +42,7 @@ import sys
 
 import numpy as np
 
+import bitsrng as _bits
 import quant as q
 from model import adam, evaluate, forward, init_params, onehot, relu_derivative
 from train import DATASETS, DTYPE, load_dataset, load_weights
@@ -178,10 +179,16 @@ if V_LOG_R:
 #   "wf" the weight-gradient operands plus the forward activation, rotated along the CONTRACTION axis K
 # FPG4_HAD_SIGN=0 selects a plain Hadamard, so the random sign vector can be measured on its own
 HAD = os.environ.get("FPG4_HAD", "0")
-assert HAD in ("0", "w", "wf"), f"FPG4_HAD must be 0, w or wf, got {HAD}"
-HAD_W = HAD in ("w", "wf")
-HAD_F = HAD == "wf"
+# "f" is the forward placement on its own, added 2026-11-26. Arm `had2` measured the two placements
+# together and no arm separated them, so `f` is the arm that says whether the butterfly pays by itself.
+assert HAD in ("0", "w", "wf", "f"), f"FPG4_HAD must be 0, w, wf or f, got {HAD}"
+HAD_W = HAD in ("w", "wf")      # stage 1: the weight-gradient operands, along the batch axis
+HAD_F = HAD in ("wf", "f")      # stage 2: the forward activation, along the contraction axis K
 HAD_SIGN = os.environ.get("FPG4_HAD_SIGN", "1") != "0"
+# L10a: the source of every uniform draw that a quantizer consumes. "pcg" is numpy and is inert, so
+# every rung before L10 reads the same numbers. The others are shift registers, see python/bitsrng.py.
+RNG_MODE = os.environ.get("FPG4_RNG", "pcg")
+assert RNG_MODE in _bits.MODES, f"unknown FPG4_RNG {RNG_MODE}, choose one of {_bits.MODES}"
 # One fixed matrix per run, so both machines and every arm see the same one. A random sign vector is what makes
 # a single large value impossible to line up with one output, and in hardware it is a sign flip on the first
 # butterfly stage, so it costs nothing.
@@ -209,12 +216,30 @@ def hadamard_axis0(T):
 
 
 def hadamard_axis1(T):
-    """Rotate blocks of 16 COLUMNS of T. This is the index space that a forward GEMM contracts over, K."""
+    """Rotate blocks of 16 COLUMNS of T. This is the index space that a forward GEMM contracts over, K.
+
+    Each block of 16 is multiplied on the right by the matrix: out = T * _A.
+    """
     m = (T.shape[1] // 16) * 16
     out = T.copy()
     if m:
         head = T[:, :m].reshape(T.shape[0], m // 16, 16)
         out[:, :m] = np.einsum("bmi,ij->bmj", head, _A).reshape(T.shape[0], m)
+    return out
+
+
+def hadamard_axis1_T(T):
+    """The way BACK through the same rotation, for a gradient that arrives in the rotated basis.
+
+    If the forward does out = T * _A, then the gradient with respect to T is g * _A^T. This is not `_A` itself:
+    the matrix is orthogonal but it is not symmetric, because the random sign vector sits on the left of a
+    symmetric Hadamard. Using `_A` here instead of `_A^T` is exactly the fault that L8 arm `had2` shipped with.
+    """
+    m = (T.shape[1] // 16) * 16
+    out = T.copy()
+    if m:
+        head = T[:, :m].reshape(T.shape[0], m // 16, 16)
+        out[:, :m] = np.einsum("bmi,ji->bmj", head, _A).reshape(T.shape[0], m)
     return out
 
 
@@ -239,6 +264,7 @@ TAG = (("" if WIDTH == 16 else f"_w{WIDTH}") + ("" if EPOCHS == 10 else f"_e{EPO
        + ("" if MASTER == "float" else f"_m{MASTER}")
        + ("" if OPT == "adam" else f"_opt{OPT}")
        + ("" if HAD == "0" else f"_had{HAD}{'' if HAD_SIGN else 'n'}")
+       + ("" if RNG_MODE == "pcg" else f"_rng{RNG_MODE}")
        + ((f"_mb{M_BITS}_vlog{V_LOG[0]}s{str(V_LOG[1]).replace('.', '')}" if V_LOG
            else f"_mb{M_BITS}_vlogr{V_LOG_R[0]}s{str(V_LOG_R[1]).replace('.', '')}" if V_LOG_R
            else f"_mb{M_BITS}_vb{V_BITS}") if STATE_Q else ""))
@@ -423,7 +449,11 @@ def backward_l3(p, y, cache, table, rule, round_acts, round_weights, telemetry=F
             rec["sqnr"][k] = q.sqnr(dZ3, q3n)
     else:
         dA2 = dZ3 @ p["W3"].T                  # float, before any rounding
-    dZ2 = dA2 * relu_derivative(Z2)
+    # L8 stage 2, the correction. `dA2` is the gradient with respect to the ROTATED activation, because the
+    # rotated tensor is what entered the next layer. `Z2` is not rotated. Multiplying one against the
+    # derivative of the other mixes two bases, so the rotation is undone first. Without this line the arm
+    # trains against a wrong gradient: measured 102% and 113% error on W2 and W1 against finite differences.
+    dZ2 = (hadamard_axis1_T(dA2) if HAD_F else dA2) * relu_derivative(Z2)
     if round_weights:
         q2n, i2, b2 = rnd(dZ2, 1, "dZ2")
         dA1 = q2n @ rnd(p["W2"], 1, "W2")[0].T
@@ -435,7 +465,7 @@ def backward_l3(p, y, cache, table, rule, round_acts, round_weights, telemetry=F
             rec["sqnr"][k] = q.sqnr(dZ2, q2n)
     else:
         dA1 = dZ2 @ p["W2"].T
-    dZ1 = dA1 * relu_derivative(Z1)
+    dZ1 = (hadamard_axis1_T(dA1) if HAD_F else dA1) * relu_derivative(Z1)
     float_d = {"dZ3": dZ3, "dZ2": dZ2, "dZ1": dZ1}
     float_a = {"A2": A2, "A1": A1, "X": X}
 
@@ -590,7 +620,7 @@ def train_l3(seed, epochs, batch_size, X, y, X_test, y_test, config, cell, verbo
     # srng is the stochastic rounding generator. It is separate from the shuffle generator so that the
     # shuffle order of a seed does not change when the rounding rule changes. That keeps L3 and L4 paired:
     # the same seed sees the same batches in the same order, and only the rounding differs.
-    srng = np.random.default_rng([seed, 1]) if ROUNDING == "sr" else None
+    srng = _bits.make_rng([seed, 1], RNG_MODE) if ROUNDING == "sr" else None
     rng = np.random.default_rng(seed)
     p = init_params(seed, dtype=DTYPE, width=WIDTH)
     m = {k: np.zeros_like(v) for k, v in p.items()}
@@ -699,7 +729,7 @@ def train_l3(seed, epochs, batch_size, X, y, X_test, y_test, config, cell, verbo
     # One generator serves every drawn role, and each role asks for it only when that role is drawn. The call
     # order fixes the stream: for each weight in W1, W2, W3, the store is drawn first, then the residual.
     # Arm rtnsr keeps the store deterministic, so its first draw goes to the W1 residual.
-    store_rng = np.random.default_rng([seed, 9]) if MASTER in ("sr", "srfp4", "srf32", "rtnsr", "ecosr") else None
+    store_rng = _bits.make_rng([seed, 9], RNG_MODE) if MASTER in ("sr", "srfp4", "srf32", "rtnsr", "ecosr") else None
     store_draw_rng = store_rng if MASTER in ("sr", "srfp4", "srf32", "ecosr") else None   # None = nearest code
     res_draw_rng = store_rng if MASTER in ("srfp4", "rtnsr") else None                    # None = nearest code
     eco_err = {}                       # filled by to_store when ECO is on, consumed by the injection below
@@ -828,6 +858,7 @@ def run_cell(cell, config, seed, data, X_test, y_test):
            "m_bits": M_BITS, "v_bits": V_BITS,
            "v_log": (f"{V_LOG[0]}bits:{V_LOG[1]}oct" if V_LOG else None),
            "v_log_r": (f"{V_LOG_R[0]}bits:{V_LOG_R[1]}oct" if V_LOG_R else None), "opt": OPT,
+           "rng": RNG_MODE,
            "had": HAD, "had_sign": HAD_SIGN,
            "lr": LR_OVERRIDE, "eco_live": (opt.has_momentum if opt is not None else True), **history}
     os.makedirs(OUT, exist_ok=True)

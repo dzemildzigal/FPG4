@@ -75,7 +75,10 @@ and **not** optimized for a specific architecture.
 A layer with `K = 4096` has `nb = 256` and needs `20 + 8 = 28` accumulator bits,
 rounded to **32**. A layer with `K = 131072` has `nb = 8192` and needs
 `20 + 13 = 33`, rounded to **40**. The accumulator width is a parameter, not a
-constant of 32. For now we assume 32, but the real width would be configured upon model arch decision and load to the FPGA.
+constant of 32. **The width is 48 bits, one width for the engine**, decided in ADR-014 and in section 4.5 of
+`datapath.md`. It is a SystemVerilog parameter, so a model that needs more is a new bitstream and not a
+run-time change. This paragraph said "for now we assume 32" until 2026-11-26, when the stale line was found
+and corrected.
 
 ---
 
@@ -114,7 +117,7 @@ time. Every number is an **estimate** until rung E9 synthesises the block.
 | 4 | block sum `S` | tree of 15 adders, 9 bits widening to 13 | 161 | 0 | 0, combinational | estimate |
 | 5 | scale product `P` | two small tables, two shifts, one add, one exponent add | 20, shared by all lanes | 0 | 0, combinational | estimate |
 | 6 | term `S * x * 2^y` | 13 bit by 8 bit shift-add multiply, then a shift to the accumulator's binary point | 135 + 105 | 0 | 0, combinational | estimate |
-| 7 | accumulate | 32-bit carry-chain add into the layer accumulator | 32 | 32 | 1 | estimate |
+| 7 | accumulate | 48-bit carry-chain add into the layer accumulator | 48 | 48 | 1 | estimate |
 | 8 | bias and ReLU | bias is the accumulator's initial value, so a wire. ReLU is a mux | 32 | 0 | 0 | decided, section 4.6 of `datapath.md` |
 | 9 | re-encode `C` | the same circuit as step 1 | same | same | same | **open** |
 

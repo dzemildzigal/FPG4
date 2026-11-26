@@ -4,7 +4,9 @@ This is the plan `docs/spec.md` section 9 cites and did not have. It is a review
 plan, the corrections, and the build order. Every number below names the document it comes from or the script
 that produced it.
 
-**Status**: proposed, not signed. Sections 5 and 8 are open for Dzemo's comment.
+**Status**: **sections 5 and 7 approved by Dzemo on 2026-11-26, and the five questions of section 8 are
+answered in section 9.** The plan is signed. What remains open is the accuracy result of rung L10, which
+section 12 defines and which runs before any RTL.
 
 **Date**: 2026-11-26.
 
@@ -140,6 +142,10 @@ The part has 53,200 LUT6, 106,400 FF, 140 BRAM36 and 220 DSP. All logic numbers 
 | 7, optimizer logic | no estimate | | |
 | 8, PS glue | Xilinx IP, no estimate | | |
 
+**This section assumes BRAM holds the whole model. It does not, from 2026-11-26.** Dzemo answered that the
+engine streams from DDR into BRAM, so BRAM holds a tile and not a container. Section 10 states the
+hierarchy. The numbers below stay as the cost of one resident tile.
+
 **BRAM is the limit on this part.** The 784-64-64-10 net has 54,912 weights.
 
 | Memory | BRAM36 tiles | Share of part |
@@ -169,6 +175,8 @@ Adam state is 86% of the weight memory. If all BRAM held only store and state, t
 No constant of 784, 64 or 10 may appear in the RTL.
 
 ## 8. Decisions for you
+
+**All five are answered. The answers are in section 9 and this table is kept as the record of what was asked.**
 
 | # | Question | My recommendation |
 |-:|-|-|
@@ -204,3 +212,91 @@ Two things follow, and the second is not a result.
 2. **No arm isolates the forward rotation.** `had2` turns on stage 1 and stage 2 together. `had1` is stage 1 alone. So the 0.74 is the forward rotation **in the presence of** stage 1, and the arm that would separate them, a forward rotation with no weight-gradient rotation, **has no number**. It is one more arm and about 2.4 hours on the Ryzen.
 
 **On the store column.** `had2`'s store accuracy reads 10.88, which is chance. That column is not comparable and the report says so, because the float forward does not apply the rotation. Only the deployed column compares `had2`.
+
+## 9. The decisions Dzemo took on 2026-11-26
+
+| # | Question of section 8 | The answer, in his words where they are short | What it changes |
+|-:|-|-|-|
+| 1 | Scale format | "**UE6M2, but we are building the same for UE5M3 as well as a package, so people pick and choose from whichever they want or test is better**" | Two packages, one parameter, UE6M2 is the default build. ADR-040 |
+| 2 | Softmax and cross entropy | "**PS first and we will force it to fabric AS SOON AS POSSIBLE**" | PS at step 5, a fabric unit after the first board build. ADR-042 |
+| 3 | Capacity | "**stream from DDR to BRAM after we only do the first MLP build for a PoC**" | Step 5 builds the MLP with everything resident. Step 6 adds the streaming bridge. ADR-041 |
+| 4 | Rung L10 | "**I approve rung L10, enqueue them and do not make mistakes this time**" | Section 12. Both experiments are specified there before they run |
+| 5 | This document, and the two stale lines | "**write `rtl-plan.md` and fix the two stale lines in `engine.md`**" | This file exists, and `engine.md` sections 2 and 4 now say 48 bits, not 32 |
+
+| Item of sections 5 and 6 | His answer | Consequence |
+|-|-|-|
+| Section 5, the build steps | "**I agree with fully**" | The step order 0 to 9 is signed. No step is added or removed |
+| Testbenches | "**we can probably use cocotb for testbenches, to bridge the gap between RTL and Python**" | Section 11. `cocotb` drives the Vivado simulator on the Ryzen |
+| Shift-register draws | "**must be simulated and tested between the two, how different or similar are they**" | L10a. Four arms, ten seeds |
+| The optimizer update | "**the optimizer update MUST NOT BE IN FP, so we have to settle that as well before implementing it in RTL**" | L10b. The integer form is written down before it is built |
+| Section 6, BRAM | "**do not worry about BRAM, we can also introduce streaming from RAM into BRAM so it will need a bridge that does that**" | Section 10. BRAM becomes a cache for one tile |
+| Section 7, the parameters | "**I love the params in SystemVerilog you prepared**" | The parameter list of section 7 is the build interface |
+| Section 7, the PS | "**the software layer on the PS I would like to keep to a minimum, just a friendly way to set the arch and then leave the PS out of it for good**" | ADR-042. The PS writes a descriptor list and stops |
+
+### One consequence of the streaming answer that must be said plainly
+
+`docs/engine.md` section 1 says the fabric owns the weights, and ADR-035 rejected a float copy of them. **Streaming
+keeps that rule and moves the storage.** What lives in DDR is the FP4 store: 4.5 bits per weight, no float copy,
+one copy per weight. What lives in BRAM is one tile of that store, plus the row of activations the lane is
+consuming. So the rule becomes: **the fabric owns the FP4 weights, and DDR holds the same bytes, not a second
+copy.** That is different from the rejected master copy, which was a float32 value the store could not represent.
+
+## 10. The memory hierarchy, after the streaming answer
+
+| Level | Holds | Size on the fixture | Who writes it |
+|-|-|-|-|
+| PS DDR | the FP4 store of the whole model, the optimizer state, the encoded dataset | 247 Kbit of store and 1,538 Kbit of state for 54,912 weights | the PS, once, and the store projection at the end of every step |
+| BRAM, tile A | one operands tile of A, blocks of 16 along the contraction axis | a few KB | the bridge, ahead of the lanes |
+| BRAM, tile B | one operands tile of B, with its scales | a few KB | the bridge |
+| BRAM, state tile | one tile of `m` and one of `r`, 16 bits and 6 bits per weight | a few KB | the optimizer block |
+| Registers | the 48-bit accumulator row | 4 lanes | the lanes |
+
+**The bridge is one new block.** It reads a tile descriptor (address, length, stride), fetches from DDR over the
+AXI master port, and writes BRAM. It must prefetch the next tile while the lanes work on this one, or the lanes
+stall every tile. **The cost is not estimated anywhere in the project and it is a new E9 item.**
+
+| Consequence | Effect on the plan |
+|-|-|
+| Capacity stops being a limit | The 25% state line of ADR-038 becomes a bandwidth line, not a memory line. It is re-read in L10 and later, not here |
+| One more descriptor field | a "resident or streamed" flag, and a prefetch depth. Section 7's descriptor list gains two fields |
+| One more block in step 6 | `dma_bridge`. It is a memory-mapped master, so it is Xilinx IP plus a small controller |
+| The zero-block skip gets cheaper | a skipped tile is never fetched, so a zero tile saves bandwidth as well as power |
+
+## 11. The verification bridge: cocotb drives the Vivado simulator
+
+The gap between the Python model and the RTL is closed by one rule: **the Python model produces the test vectors,
+and the testbench is Python too.** `cocotb` runs a testbench inside the simulator as a Python coroutine, so the
+same file that generates a vector can compare it.
+
+| Item | Value |
+|-|-|
+| Framework | `cocotb`, driven by `make` with `SIM=xsim` |
+| Simulator | Vivado 2024.1 `xsim`, present on the Ryzen at `D:\Xilinx\Vivado\2024.1\bin\xsim.bat` |
+| Where it runs | the Ryzen. The i5 has no SystemVerilog simulator at all |
+| The reference | the integer model of step 0, not the float simulation. A vector is (operand bytes, scale byte, expected `S`, expected term, expected accumulator) |
+| What it replaces | nothing. It is how steps 1 to 7 are checked, and it is the reason step 0 exists |
+
+**Two limits, recorded now.** `cocotb` needs a Python on the machine that runs the simulator, and the Ryzen has
+Python 3.12.1. It also needs the simulator's interface library, so it is pinned to Vivado 2024.1 and a version
+upgrade is a re-test, not a drop-in.
+
+## 12. Rung L10, approved, before any RTL
+
+Two experiments. Both answer a question the RTL cannot avoid, and both run in the float simulation, so neither
+touches the fabric. **The predictions are written in `docs/experiment_L10.md` before the runs.**
+
+| Rung | Question | Arms | Seeds | Falsifier |
+|-|-|-|-|-|
+| **L10a** | Does a shift-register random source cost accuracy against the numpy generator? | `pcg` control, `xs24`, `xs53`, `lfsr24` | 10 | `xs24` minus `pcg` fires, or sits more than 2 standard errors low. Then the source must change again |
+| **L10b** | Can the whole optimizer update run in integer arithmetic with no float step? | `flt` control, `int` | 10 | `int` minus `flt` fires, or sits more than 2 standard errors low. Then the integer form must change |
+
+**Why L10a exists in exactly this form.** The RTL draw is not a float. It is an integer from a shift register,
+converted to `[0, 1)` by taking the high bits. Two things can go wrong and only a run separates them. The draw
+can be too coarse, because 24 bits gives 16.7 million levels and 53 gives 9,000 million. The generator can be
+too regular, because a 32-bit LFSR repeats after 4,000 million states and its neighbouring values are correlated
+by construction. Both are testable with four arms.
+
+**Why L10b exists before the block is written.** ADR-039 says five of the six rules need no arithmetic that the
+engine does not already have. That claim was never checked at bit level. The integer form has to be written down,
+with its formats and its truncations, and then measured. If it costs accuracy, the formats change before the RTL
+exists and not after.

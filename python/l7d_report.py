@@ -20,11 +20,18 @@ ANCHORS = {"f32, an exact float residual": 87.92, "the float32-state control": 8
            "the bar": BAR, "sr, the drawn store with no compensation": 77.20}
 
 
+# The files land in out/ for a run on this machine and in out/remote_l7d/ for a run copied off the Ryzen, so a
+# pattern must be tried in both. A report that reads only one of the two prints "not run" for a finished arm,
+# which is what the first version of this script did.
+TREES = (ROOT, os.path.join(ROOT, "remote_l7d"), os.path.join(ROOT, "remote_l7c"))
+
+
 def load(pattern):
     out = {}
-    for f in glob.glob(pattern):
-        j = json.load(open(f, encoding="utf-8"))
-        out[j["seed"]] = j
+    for tree in TREES:
+        for f in glob.glob(os.path.join(tree, pattern)):
+            j = json.load(open(f, encoding="utf-8"))
+            out[j["seed"]] = j
     return out
 
 
@@ -46,13 +53,20 @@ def paired(a, b):
     return d.mean(), se, agree, len(d), fire
 
 
-ARMS = {vk: load(os.path.join(ROOT, f"l7d_*_vlogr*", DS, "*.json")) for vk in ("r5", "r6", "r7")}
-# the directory name carries the code bits and the step, so identify each arm by the files it wrote
-BY = {}
-for f in glob.glob(os.path.join(ROOT, "l7d_*", DS, "*.json")):
-    j = json.load(open(f, encoding="utf-8"))
-    BY.setdefault(j.get("vk"), {})[j["seed"]] = j
-CTRL = load(os.path.join(ROOT, "l7c_*_vlog7s05", DS, "*.json"))
+# Each run file records its own format in "v_log_r" as "<bits>bits:<step>oct", so the arm is read from the file
+# and never inferred from a directory name. That is the same rule the L8 report uses.
+ARMS = {"r5": {}, "r6": {}, "r7": {}}
+for _tree in TREES:
+    for _f in glob.glob(os.path.join(_tree, "l7d_*", DS, "*.json")):
+        _j = json.load(open(_f, encoding="utf-8"))
+        _v = _j.get("v_log_r")                    # [7, 0.25] as runs_l7d writes it, or "7bits:0.25oct" as l3 does
+        _bits = str(int(_v[0])) if isinstance(_v, list) else (_v or "").split("bits")[0]
+        if _bits in ("5", "6", "7"):
+            ARMS[f"r{_bits}"][_j["seed"]] = _j
+# The control is arm B of L7c: m at 16 bits and v on a 7-bit half-octave log grid. The mb16 part of the name
+# matters, because arm D of the same rung is mb8 and its mean is 77.71, and a glob without it mixes the two.
+CTRL = load(os.path.join("l7c_*_mb16_vlog7s05", DS, "*.json"))
+BY = ARMS                                        # the tables below were written against this name
 
 L = []
 L.append(f"# L7d, the reciprocal-root store, {DS}\n")
