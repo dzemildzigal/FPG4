@@ -5,10 +5,10 @@ I think as well before implementing it in RTL." ADR-039 claims that five of the 
 arithmetic that the engine does not already have. That claim was never checked at bit level. This document is
 the specification, and the rung measures whether the specification costs accuracy.
 
-**Status**: the eight formats below were approved by Dzemo on 2026-11-26. **Two items are new and are waiting
-for his word**: section 7 (the replacement for `eps`) and section 8 (the fractional precision of the step,
-where the first recommendation of 8 bits was wrong and the corrected recommendation is 14).
-Nothing runs until both are settled.
+**Status**: the eight formats below were approved by Dzemo on 2026-11-26. **Two items are new**: section 7 (the replacement for `eps`) and section 8 (the fractional precision of the
+step, where the first recommendation of 8 bits was wrong and the corrected recommendation is 14).
+**Dzemo's correction of 2026-11-26 is recorded in section 10: both of those are parameters of the datapath
+and not constants of the engine.** The defaults below are what this rung measures.
 
 ## 1. What is already decided and is not re-opened here
 
@@ -183,3 +183,48 @@ is never written back.
 | SGD, Lion, Adafactor, Muon | only Adam is measured here. ADR-039 says the other five need no arithmetic the engine lacks, and each one is a later rung |
 | the `b1` and `b2` constants as parameters | fixed at the approved values. A different `b1` is a different Adam and a different measurement |
 | the state memory traffic | this rung measures accuracy, not bandwidth. The streaming bridge of `rtl-plan.md` section 10 is an E9 item |
+
+## 10. Where every number lives, after Dzemo's correction of 2026-11-26
+
+His words: "this is a decision to be made per network architecture, and looks like it is the same decision as
+is E6M2 vs E5M3, i.e. operator dependent, like the optimizer itself."
+
+**He is right, and this document first got it wrong.** It presented `FRAC` and `E_MAX` as decisions for the
+engine. They are parameters of the datapath, in the same class as the scale format, and they are chosen per
+architecture.
+
+| Item | Per what | Where it lives | Shared by which rules |
+|-|-|-|-|
+| width and point of `g` | **per layer** | descriptor, the same field that carries the accumulator point | all six |
+| the `b1` tap | **per rule** | the rule field, with a constant table per rule | Adam, Lion, SGD with momentum |
+| the `b2` tap | **per rule** | the rule field | Adam, Adafactor |
+| `lr` | **per run** | a PS register | all six |
+| the multiplier, 16 by 20 into 36 | **per build** | an RTL parameter | all six, except that Lion needs no multiply by a second moment |
+| rounding of the step | **per build** | an RTL parameter, a mux to select round to nearest | all six |
+| where the step lands, in payload units | **per build**, fixed by the store format | not a parameter, the store has no other place | all six |
+| **`FRAC`, the bits below one payload level** | **per architecture** | RTL parameter, with a descriptor field so a run can narrow it | all six |
+| **`E_MAX`, the exponent clamp** | **per layer** | descriptor field, next to the accumulator point | Adam and Adafactor. The other four keep no second moment, so the field is unused for them |
+
+### What that means for the claim this rung makes
+
+The rung does **not** claim that 14 and 24 are the numbers for every network. It claims one thing:
+
+**The integer form reproduces the float form on this fixture at `FRAC = 14` and `E_MAX = 24`.** The two values
+are the **defaults of a parameter**, shipped with the package that also carries the scale format, and every
+future architecture measures them again the way it measures E6M2 against E5M3.
+
+### It is Adam that is measured here
+
+The eight formats of section 2 are Adam's arithmetic. The other five rules reuse the same machinery:
+
+| Rule | What it needs from this document | What it does not need |
+|-|-|-|
+| Adam | all of sections 2 to 8 | nothing |
+| Adafactor | the step and the injection, with a row and a column second moment instead of a per-value one | `FRAC` on the second moment |
+| SGD with momentum | the `b1` tap, the step, no second moment | `E_MAX`, `b2`, the injection |
+| Lion | the two taps, the sign of `m`, no second moment | `E_MAX`, `b2`, the step's multiply by `1/sqrt(v)` |
+| SGD | `lr` and an add | everything else |
+| Muon | the `b1` tap, plus the Newton-Schulz passes on the GEMM array | `E_MAX`, `b2` |
+
+**No rule needs arithmetic that this document does not contain.** That is the ADR-039 claim, and this is the
+first time it has been checked at bit level for one of the six.
