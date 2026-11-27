@@ -1,6 +1,14 @@
 # FPG4 specification
 
-Version 0.15. Status: draft.
+Version 0.16. Status: draft.
+
+Change from 0.15: the training datapath is added, and four decisions that were open are now closed.
+Section 5.9 states the optimizer state format. Section 5.10 states the optimizer arithmetic. Section 5.11
+states that all six optimizer rules are built and the user chooses one at run time. Section 5.12 states the
+learning rate scalar. Section 4.7 puts the forward activation rotation inside the format, which reverses the
+statement in section 12 of version 0.15. Section 7.1 moves the store and the state to DDR and makes BRAM a
+cache. Section 9.1 states the PS boundary. Section 1.1 records the new status. The records are ADR-037,
+ADR-039, ADR-040, ADR-041, ADR-042 and ADR-043.
 
 Change from 0.13: the scale-selection rule of section 4.4 is now **a setting per use**, not one rule for the
 whole datapath. The backward operands take the smallest stored scale at or above the target, which never
@@ -22,10 +30,22 @@ In this doc we define:
 
 ### 1.1 Decision status
 
-The scale configuration is not decided (UE6M2 vs UE5M3). 
-The reason for the open decision is that we still haven't identified an experiment that would clearly mark one better than the other. 
+The scale configuration and the scale rule are **decided, and both ship as packages.** The engine is built
+twice: UE6M2 is the default build and UE5M3 is a second build, so a user picks the one that measures better
+on their own network. The reason is that no experiment separated them at width 64, and the area difference
+is one adder in the term unit. ADR-040 records the package.
 
-The scale selection rule is not decided either (`four6` vs `amax6`). The two rules are within the seed noise of each other on two datasets, and the encoder area cost of `four6` is not measured yet. No default is taken.
+The encoder rule `four6` stays as a configuration bit. `amax6` is the default, because `four6` needs more
+encoder area and no measurement separates the two rules on accuracy.
+
+The training datapath is decided and it is in this document. The pieces are the optimizer state format
+(section 5.9), the integer step and the injection (section 5.10), the six rules and the user choice
+(section 5.11), the learning rate scalar (section 5.12), the forward rotation (section 4.7), the memory
+hierarchy (section 7.1) and the PS boundary (section 9.1).
+
+Three things are still open. The area of the bridge from DDR is not measured, and it is a new item of
+experiment E9. The continual learning mechanisms listed in `rtl-plan.md` section 13 are not built. The
+novelty claim for five mechanisms is unverified until the literature review named in ADR-043 is done.
 
 ### 1.2 Cross-references
 
@@ -278,6 +298,32 @@ FPG4 has no tensor-level scale and no tensor-level amax. The encoder never reads
 
 Experiment E1 in section 10 must show that the removal is safe. If E1 fails, the specification adds a periodic tensor reference and the claim changes.
 
+### 4.7 The forward activation rotation
+
+The activation of a layer is rotated by a 16-point transform before it is quantized. The transform is a
+Hadamard butterfly with a fixed sign vector, and it is applied to each block of 16 along the contraction
+dimension K. It costs additions only.
+
+| Item | Value |
+| :--- | :--- |
+| where it sits | between the elementwise unit and the encoder, on the activation path only |
+| operation | 4 stages of 8 add or subtract, 32 operations per block of 16 |
+| cycles | 8 at 4 adders, or 4 at 8 adders |
+| area | 300 to 600 LUT6 in estimate. Experiment E9 measures it |
+| extra memory | none, because the factor of one quarter folds into the block scale |
+| inverse rotation | none. The forward pass runs in the rotated basis, and the contraction is invariant |
+| cost in layer 1 of the MLP | 3.1 percent of the GEMM cycles |
+
+The measurement is 0.80 points on MNIST-1D, with the sign correct in 10 of 10 seeds. The rotation of the
+**weight gradient** was measured and rejected: it costs 16.3 percent of the gradient cycles for minus 0.07
+points. The rotation of the forward activation carries the whole gain.
+
+The weight store holds rotated weights. The PS rotates each block of 16 along K while it loads. That is a
+layout rule and not extra arithmetic, because the 16 values of a K block already sit together.
+
+This reverses the statement of section 12 in version 0.15, which put a randomized Hadamard transform out of
+scope. The measurement changed the answer.
+
 ## 5. Exact integer datapath
 
 This section states the integer rules. Sections 1 to 9 of `docs/motivation.md`
@@ -528,6 +574,131 @@ An FP4 bias store was measured and rejected. One shared scale per layer loses up
 to 1.14 points of accuracy, and one scale per value costs 42 extra scale constants
 for at most 0.10 points. The measurements are in section 4.6 of `datapath.md`.
 
+### 5.9 The optimizer state format
+
+The optimizer keeps two state tensors per weight: the first moment `m` and the second moment `v`. Neither
+uses the payload format of the weights. The measurement that forced this is L7b: `v` spans up to 41 octaves
+inside one block, and a linear grid dies at 8 bits and at 16 bits.
+
+**The first moment `m`.** 16 bits per value, signed, relative to the largest value of its own block column.
+The reference is the block maximum, so the 16 bits sit where the momentum is.
+
+**The second moment `v`.** The engine stores the reciprocal, `r = 1/sqrt(v)`, and it stores it on a
+logarithmic grid.
+
+| Field | Value |
+| :--- | :--- |
+| shared exponent | 8 bits, one per block of 16 values, in half octaves |
+| offset code | 6 bits per value, counting down from the block maximum, in half octaves |
+| code 0 | the value `v` is exactly zero. The block is dead and it takes no step |
+| resolution | 0.5 octave |
+| range below the block maximum | 16 octaves |
+| state per weight | 27.0 bits, which is 8 plus 6 plus its part of the block scale |
+| share of the part | 28.7 percent, 40.2 blocks of BRAM36 of the 140 on the device |
+
+The consequence is the reason for the choice. `1/sqrt(v)` becomes an exponent shift, so the square root and
+the division both leave the datapath. The measurements are `experiment_L7c.md` and `experiment_L7d.md`.
+
+**The store error.** The error that the store discards, `err = value - store(value)`, is added into `m` at
+the next step. That is the ECO mechanism. It carries the rounding part only: the injection is clipped at one
+payload level, because a larger error means the store clipped the value and a clipped value has no remainder
+to keep. The measurement: without the clip one block of `W1` reached 2.4576e5 and 14 entries left the
+payload range, and with the clip the largest weight stayed at 0.234.
+
+### 5.10 The optimizer arithmetic
+
+Every operation is an add, a shift, a comparator or one small fixed point multiply. There is no divider and
+no square root.
+
+| Quantity | Format | Note |
+| :--- | :--- | :--- |
+| gradient | 48 bits, fixed point, the point in the descriptor | per layer |
+| `b1` | 58982 / 65536 | the decay of the first moment |
+| `1 - b1` | 6554 / 65536 | the two taps sum to 65536 exactly |
+| `b2` | 65470 / 65536 | the decay of the second moment |
+| `1 - b2` | 66 / 65536 | |
+| `lr` | 1049 / 2^20 by default | one register, written by the PS |
+| the step constant multiply | 16 by 20 into 36 bits | one multiplier, once per step |
+| rounding of the step | arithmetic shift right | truncates toward minus infinity |
+| `FRAC` | 14 | fractional bits below one payload level |
+| `E_MAX` | 24 octaves, 6 bits | the clamp on the block exponent of `r` |
+| `eps` | **removed** | `E_MAX` replaces it. There is no denominator to floor |
+
+**The step.** `step = m * c_t * 2^e`, where `e = -0.5 * log2(v_max)` of the block and `c_t` comes from
+section 5.12. The weight moves by `p - step`, because Adam subtracts. The step lands in the payload's own
+units, so the re-encode after the step is a shift and not a division.
+
+**`E_MAX` replaces `eps`.** `eps` was a floor on the denominator, which is a ceiling on the step. There is no
+denominator, so the same job is done by a clamp on the exponent. The value 24 is one octave above the widest
+span that the data produced, which is 20.6 octaves inside blocks of 16 on `W1`. The clamp is not dead logic:
+it fires where the injection has written into `m` while `v` stays zero, which is the dead border of the
+network.
+
+**The counters.** Six counters are kept per run, because a silent saturation is a wrong answer that looks
+correct.
+
+| Counter | Meaning |
+| :--- | :--- |
+| `clamp` | a block exponent reached `E_MAX` |
+| `zero_step` | the step was smaller than the last bit of the update path |
+| `m_clip` | a momentum value reached its 16-bit rail |
+| `overflow` | the 36-bit product could not be shifted into range |
+| `inj_clamp` | the injection reached `E_MAX` |
+| `inj_err_clip` | the injection carried a saturation and it was clipped |
+
+### 5.11 The optimizer rules, and the user choice
+
+All six rules are built in the fabric, and the user chooses one at run time. The engine does not ship with a
+hard wired rule.
+
+| Rule | Store accuracy on MNIST-1D | State bits per weight | Share of the device | Within the 25 percent line |
+| :--- | ---: | ---: | ---: | :--- |
+| Adam | 87.08 | 28.0 | 29.8 percent | no, by 4.8 points of the device |
+| Adafactor | 82.18 | 20.65 | 22.0 percent | yes |
+| Muon, 16-bit state | 80.80 | 20.5 | 21.8 percent | yes |
+| SGDM | 77.80 | not measured | | |
+| Lion, 8-bit state | 73.29 | 12.5 | | |
+| SGD | 62.27 | 4.5 | | |
+| Muon, 8-bit state | 69.16 | | | |
+| Lion, 4-bit state | 62.08 | | | |
+
+The state budget is the maximum of the six, which is the Adam budget of 28.0 bits. The 25 percent line is
+Dzemo's, and it is his to move. ADR-038 holds the comparison and ADR-039 holds the rule that all six are
+built.
+
+### 5.12 The learning rate scalar
+
+The step is multiplied by one scalar per training step. That scalar is not the learning rate. It is
+
+`c_t = lr * sqrt(1 - b2^t) / (1 - b1^t)`
+
+where `t` is the training step, counted once per weight update and not once per epoch. The second factor is
+the bias correction. It exists because `m` and `v` start at zero, so at step 1 the raw ratio `m/sqrt(v)` is
+3.162 times the sign of the gradient, and the first steps would be 3.162 times too large.
+
+The bias correction is mandatory. Measured against a run without it, at two epochs on MNIST: 95.07 with the
+correction and 14.71 without, and the run without it diverges to a largest weight of 3.44e5.
+
+**The table.** `g(t) = sqrt(1 - b2^t) / (1 - b1^t)` is held in a table that the PS writes once at setup.
+
+| Field | Value |
+| :--- | :--- |
+| entries | 1,280 |
+| width | 16 bits |
+| size | 2.5 KiB, which is 0.40 percent of the 5,160,960 BRAM bits |
+| index | the position of the top bit of `t`, then 6 bits below it |
+| coverage | 31,250 steps, which is ten epochs on MNIST-1D |
+| worst error of `c_t` | 0.52 percent |
+
+**`lr` stays outside the table**, as one register. A continual learning run changes `lr` at a task boundary,
+and that is then one register write instead of a table rewrite. A pretraining run that wants a decay writes a
+second table, or rewrites `lr` once per epoch. Section 13 of `rtl-plan.md` places every mechanism against the
+three training modes, and it records that a decay applies to pretraining and not to continual learning.
+
+**The step counter.** If `t` restarts at a task boundary, then `g(1)` is 0.316, so the step is multiplied by
+3.162 and it falls back to 1 over about 1,000 steps. That is a warm restart from the rule itself, and it is a
+choice that the descriptor carries.
+
 ## 6. Error budget
 
 The datapath has exactly three error sources.
@@ -562,6 +733,25 @@ The table also shows that the extra fraction bit in UE5M3 is cheap. The scale mu
 | Payload | 4 | |
 | Block scale | 8 / 16 = 0.5 | |
 | Total | 4.5 | The same as NVFP4, without the FP32 tensor scalar. |
+| Optimizer state, Adam | 27.0 | section 5.9 |
+
+### 7.1 The memory hierarchy
+
+The weight store and the optimizer state **stream from DDR**. BRAM is a cache and it is not the capacity
+limit.
+
+| Level | Holds | Size on the MLP |
+| :--- | :--- | :--- |
+| PS DDR | the FP4 weight store, 247 Kbit, and the optimizer state, 1,538 Kbit | the whole model |
+| BRAM, tile A | one tile of operand A | one tile |
+| BRAM, tile B | one tile of operand B | one tile |
+| BRAM, state tile | one tile of the optimizer state | one tile |
+| registers | the accumulators, the counters and the pointers | a few hundred bits |
+
+A bridge moves a tile from DDR to BRAM and prefetches the next one. A tile of zeros is skipped. The area of
+the bridge is not estimated in this document, and it is a new item of experiment E9. ADR-041 records the
+decision. The sentence that the fabric owns the FP4 weights stays true: DDR holds the same bytes as the store
+and not a second copy.
 
 ## 8. Reference model
 
@@ -598,6 +788,39 @@ The build plan is `docs/rtl-plan.md`. It holds the architecture, the module list
 | Flip-flops | 106,400 | Device |
 | DSP48E1 slices | 220 | Device |
 | Block RAM | 140 blocks of 36 Kb, or 630 KB | Device |
+
+### 9.1 The PS boundary
+
+The PS sets the engine up and then leaves the inner loop.
+
+| Who | Does | When |
+| :--- | :--- | :--- |
+| PS | writes the descriptor list, the package fields, the `g(t)` table and `lr` | at setup |
+| PS | writes `lr`, and optionally restarts `t` or writes a new table | at a continual learning task boundary |
+| PS | runs softmax and the cross entropy loss | for the first build |
+| fabric | the GEMMs, the quantizers, the optimizer step, the store | every step, without the PS |
+
+Softmax and the cross entropy loss move to the fabric as soon as the first board run is signed off. ADR-042
+records the decision.
+
+### 9.2 The build order
+
+The engine is built from basic blocks, in the order 0 to 9 of `docs/rtl-plan.md`. Each block is gated by
+three things: a bit exact reference in Python, a testbench in cocotb, and an out of context synthesis report.
+The synthesis report must show **0 DSP48E1 slices** in every block. The datapath is pure logic.
+
+| Block | Content |
+| :--- | :--- |
+| 0 | the package, the testbench kit, the bit true integer model |
+| 1 | the six arithmetic parts, each measured alone |
+| 2 | one lane, joined, at a target of 125 MHz |
+| 3 | the encoder, the block maximum, the scale snap, the draw source, the rotation |
+| 4 | four lanes, the tile memories, the GEMM core |
+| 5 | the sequencer and the descriptor list |
+| 6 | the two backward GEMMs, with 16 by 16 blocks and stochastic rounding |
+| 7 | the store, the state, the injection and the six rules |
+| 8 | the PS interface, the block design, the bitstream, the overlay |
+| 9 | the place and route, and the chip area map |
 | PL clock | 125 MHz on board, target 150 to 200 MHz | Board and speed grade |
 | DDR3 | 16-bit at 1050 Mbps, about 2.1 GB/s peak | Board |
 | PS | 2 Cortex-A9 at 650 MHz | Board |
@@ -684,7 +907,14 @@ The three variants to compare are:
 
 Each experiment has a deliverable and a gate. A gate is the hardware decision that depends on the result.
 
-**Two naming series are in use, and they are different plans.** The **E series** below is the format, error and synthesis plan of this document. The **L series** in `experiment_plan.md` is the numerical ladder, L0 to L8, which measures what the format costs in accuracy on MNIST and MNIST-1D. The only name they share is `E9`, which is synthesis in both. Read "rung E9" as this table's E9.
+**Two naming series are in use, and they are different plans.** The **E series** below is the format, error and synthesis plan of this document. The **L series** in `experiment_plan.md` is the numerical ladder, L0 to L10b, which measures what the format costs in accuracy on MNIST and MNIST-1D. The only name they share is `E9`, which is synthesis in both. Read "rung E9" as this table's E9.
+
+The ladder is complete through L10b, and each rung has a document in `docs/`:
+`experiment_L1.md` to `experiment_L5.md`, `experiment_L7.md`, `L7b`, `L7c`, `L7d`, `L8`, `L9`, `L10` and
+`L10b`. The number that the ladder exists to produce is the **deployed accuracy** of the quantized model, and
+each rung document carries it. The float reference of the same architecture is 97.45 on MNIST and 90.50 on
+MNIST-1D. A rung number is quoted in this document only when it decides a format, and the accuracy
+comparisons stay in the rung documents, where the seeds and the standard errors live.
 
 | ID | Experiment | Deliverable | Gate |
 | :--- | :--- | :--- | :--- |
@@ -719,12 +949,13 @@ E1, E3 and E4 come first. Each one costs less than one day of work and each one 
 
 Inference kernels for a deployed model. Weight-only quantization. Sparsity. Non-16 block sizes, except in experiment E2. Attention and normalization kernels. Multi-FPGA systems.
 
-A randomized Hadamard transform is out of scope. It is the answer to one case that no scale rule can repair. A block that holds one value 1000 times larger than its neighbours loses 92 percent of those neighbours to zero. A Hadamard transform spreads such an outlier across many blocks, and it uses additions only. Experiment E2 measured the case. Section 4.2 of `docs/results-e1-e3.md` records the result.
+A randomized Hadamard transform **is in scope**, as of version 0.16. It is the answer to one case that no scale rule can repair. A block that holds one value 1000 times larger than its neighbours loses 92 percent of those neighbours to zero. A Hadamard transform spreads such an outlier across many blocks, and it uses additions only. Experiment E2 measured the case, and section 4.2 of `docs/results-e1-e3.md` records the result. Rung L8 then measured the transform inside the training loop: the forward activation rotation gains 0.80 points on MNIST-1D with the sign correct in 10 of 10 seeds, and the weight gradient rotation does not pay. Section 4.7 carries the rule.
 
 ## 13. Revision history
 
 | Version | Date | Change |
 | :--- | :--- | :--- |
+| 0.16 | 2026-11-27 | The training datapath enters the document. Section 5.9 is the optimizer state format, which stores `r = 1/sqrt(v)` on a logarithmic grid so the square root and the division leave the datapath. Section 5.10 is the optimizer arithmetic, with `FRAC` 14, `E_MAX` 24 in place of `eps`, the 16 by 20 into 36 multiply, the arithmetic shift, and the six counters. Section 5.11 states that all six rules are built and the user chooses one, at the Adam budget. Section 5.12 is the learning rate scalar, which is `c_t` from a 1,280-entry table the PS writes, with `lr` outside the table as one register. Section 4.7 puts the forward activation rotation in the format and reverses section 12 of version 0.15. Section 7.1 streams the store and the state from DDR and makes BRAM a cache. Section 9.1 is the PS boundary. Section 9.2 is the build order. Section 1.1 records the status. The records are ADR-037, ADR-039 to ADR-043. |
 | 0.1 | 2026-10-07 | The format, the exact integer datapath, the error budget, and the experiments. |
 | 0.2 | 2026-10-09 | Experiment E5 sets the guard budget at 12 and the accumulator at T_bits + G + ceil(log2 NB) bits. Experiment E2 sets the rule at `four6` with the absolute-error test. Experiment E8 rejects delayed scaling and keeps the block buffer. The alignment reference is a pre-scan of the group scale codes. The RTL plan is added. |
 | 0.3 | 2026-10-09 | The term unit is stated as two chained scale multiplications, and not as a multiplier. The count of adders comes from the format, and it is 2 for UE6M2 and 4 for UE5M3. The width of T_b is 18 bits for UE6M2 and 20 bits for UE5M3. Section 5.4 gains the bound table, and the width table of section 5.7 is corrected to a count of blocks and not a contraction length. |
