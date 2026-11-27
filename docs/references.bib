@@ -1,0 +1,299 @@
+% references.bib
+%
+% Every citation the FPG4 work needs, in BibTeX format, so a paper can be written from this repository
+% without a second literature pass.
+%
+% How to use it. With LaTeX:
+%     \bibliographystyle{plain}
+%     \bibliography{references}
+% and cite with \cite{key}. The keys are short and they match the way `docs/` already names the work, so
+% `quarot` here is "QuaRot, arXiv 2404.00456" in `docs/experiment_L8.md`.
+%
+% Verification status. Every entry carries one of two markers in its `note` field.
+%     note = {Verified 2026-11-27}
+%         the identifier and the title were checked against the source on that date, or the source is a
+%         standard publication whose details are not in doubt.
+%     note = {CONFIRM title and authors before submission}
+%         the identifier is used in `docs/` and the work is real, but this file does not have a checked
+%         title for it. Do not submit a paper that cites a CONFIRM entry.
+% A number that nobody checked is worse than no number. That is the rule this file follows.
+
+% ---------------------------------------------------------------------------------------------------
+% The FP4 format, the block scale, and the quantization rules
+% ---------------------------------------------------------------------------------------------------
+
+@misc{ocp_mx_v110,
+  title        = {Open Compute Project Microscaling (MX) Specification, version 1.1.0},
+  author       = {{Open Compute Project}},
+  year         = {2025},
+  howpublished = {\url{https://www.opencompute.org/documents/ocp-microscaling-formats-mx-v1-0-spec-final-pdf}},
+  note         = {Verified 2026-11-27. The rule that sets the block axis, and the rule that a transposed
+                  tensor needs two stored copies, are section 4.1.}
+}
+
+@article{mx_data_formats,
+  title   = {Microscaling Data Formats for Deep Learning},
+  author  = {Rouhani, Bita and others},
+  journal = {arXiv preprint arXiv:2310.10537},
+  year    = {2023},
+  note    = {Verified 2026-11-27. Section 4.1 states that with 1D blocks, a weight tensor and its transpose
+             must be stored as two separate tensors.}
+}
+
+@article{ue5m3_scale,
+  title   = {A hardware-friendly FP4 block scale format},
+  author  = {{Hu et al.}},
+  journal = {arXiv preprint arXiv:2601.19026},
+  year    = {2026},
+  note    = {CONFIRM title and authors before submission. `docs/` uses this work for UE5M3 as a
+             hardware-friendly block scale that removes global scaling.}
+}
+
+@article{ue5m3_block_scaling,
+  title   = {UE5M3 block scaling},
+  author  = {{unknown}},
+  journal = {arXiv preprint arXiv:2609.02846},
+  year    = {2026},
+  note    = {CONFIRM title and authors before submission. `docs/experiment_L8.md` cites it for the argument
+             that a wider-range scale removes the need for a rotation.}
+}
+
+@article{nvfp4_pretraining,
+  title   = {Pretraining with NVFP4},
+  author  = {{NVIDIA}},
+  journal = {arXiv preprint arXiv:2509.25149},
+  year    = {2025},
+  note    = {CONFIRM title and authors before submission. `docs/` cites version 2 for the rule that only the
+             operands of the weight-gradient GEMM are quantized, along the columnwise axis, with 16-value
+             blocks.}
+}
+
+@article{fp4_design_space,
+  title   = {Elucidating the Design Space of FP4 Training},
+  author  = {{unknown}},
+  journal = {arXiv preprint arXiv:2509.17791},
+  year    = {2025},
+  note    = {CONFIRM title and authors before submission. `docs/` cites it for a random Hadamard transform
+             applied to each block, at a cost of order log(d) additions.}
+}
+
+@article{quant_block_families,
+  title   = {Value-grouped quantization: RPTQ, TAGQuant, PermuQuant, OCGQuant},
+  author  = {{unknown}},
+  journal = {arXiv preprints arXiv:2304.01089, arXiv:2605.09503, arXiv:2609.00066},
+  year    = {2023},
+  note    = {CONFIRM titles and authors before submission. `docs/` cites this family as a different model of
+             a block, where elements are grouped by value and not by position. The other identifiers are
+             arXiv:2605.09503 and arXiv:2609.00066.}
+}
+
+% ---------------------------------------------------------------------------------------------------
+% Rotations, and the reason this engine rotates the forward activation
+% ---------------------------------------------------------------------------------------------------
+
+@article{quarot,
+  title   = {{QuaRot}: Outlier-Free 4-Bit Inference in Rotated {LLMs}},
+  author  = {Ashkboos, Saleh and Mohtashami, Amirkeivan and Croci, Maximilian L. and Li, Bo and Cameron,
+             Pashmina and Jaggi, Martin and Alistarh, Dan and Hoefler, Torsten and Hensman, James},
+  journal = {arXiv preprint arXiv:2404.00456},
+  year    = {2024},
+  note    = {Verified 2026-11-27. Inference only: a post-training method. `docs/experiment_L8.md` measures
+             the same rotation inside the training loop, which the paper does not.}
+}
+
+@article{spinquant,
+  title   = {{SpinQuant}: {LLM} quantization with learned rotations},
+  author  = {Liu, Zechun and others},
+  journal = {arXiv preprint arXiv:2405.16406},
+  year    = {2024},
+  note    = {Verified 2026-11-27. The rotations are learned and R1 and R2 merge into the weights.}
+}
+
+@article{duquant_plus,
+  title   = {{DuQuant++}: fine-grained rotation for {MXFP4} blocks},
+  author  = {{unknown}},
+  journal = {arXiv preprint arXiv:2604.17789},
+  year    = {2026},
+  note    = {CONFIRM title and authors before submission. `docs/` cites it for a block-aware rotation around
+             the channels where outliers concentrate, at block size 32.}
+}
+
+% ---------------------------------------------------------------------------------------------------
+% Training without a master weight, and error compensation
+% ---------------------------------------------------------------------------------------------------
+
+@article{eco_master_weights,
+  title   = {{ECO}: Quantized Training without Full-Precision Master Weights},
+  author  = {{Google Research and ISTA}},
+  journal = {arXiv preprint arXiv:2601.22101},
+  year    = {2026},
+  note    = {Verified 2026-11-27. The source of the error compensation that this project calls `eco` and
+             `ecosr`, Algorithm 3 line 7. L7a measured it at 85.94 on MNIST-1D.}
+}
+
+% ---------------------------------------------------------------------------------------------------
+% The optimizer state: block-wise, low bit width, logarithmic, preconditioner space
+% ---------------------------------------------------------------------------------------------------
+
+@inproceedings{dettmers_8bit,
+  title     = {8-bit Optimizers via Block-wise Quantization},
+  author    = {Dettmers, Tim and Lewis, Mike and Shleifer, Sam and Zettlemoyer, Luke},
+  booktitle = {International Conference on Learning Representations (ICLR)},
+  year      = {2022},
+  note      = {Verified 2026-11-27. The nearest prior art to the whole optimizer state format: block-wise
+               dynamic quantization with a per-block maximum, plus stochastic rounding. It quantizes `v`
+               and not the reciprocal, so it does not delete the square root.}
+}
+
+@article{low_bit_optimizers_4bit,
+  title   = {Memory Efficient Optimizers with 4-bit States},
+  author  = {Li, Bingrui and Chen, Jianfei and Zhu, Jun},
+  journal = {arXiv preprint arXiv:2309.01507},
+  year    = {2023},
+  note    = {Verified 2026-11-27. The 4-bit arm of rung L7b is not new ground.}
+}
+
+@article{shampoo_4bit,
+  title   = {4-bit Shampoo for Memory-Efficient Network Training},
+  author  = {Wang, Sike and Zhou, Pan and Li, Jia and others},
+  journal = {arXiv preprint arXiv:2405.18144},
+  year    = {2024},
+  note    = {Verified 2026-11-27.}
+}
+
+@article{adaptive_log_space,
+  title   = {Beyond Dense {Adam} States: Adaptive Log-Space Quantization for Memory-Efficient Optimizers},
+  author  = {{unknown}},
+  journal = {arXiv preprint arXiv:2608.22322},
+  year    = {2026},
+  note    = {Verified 2026-11-27. It places reconstruction levels uniformly in log space over a block-local
+             interval and reserves code zero for exact zero. This is the log grid and the zero code of
+             `r6`, so `r6` is prior art. See ADR-043.}
+}
+
+@article{stquant,
+  title   = {{STQuant}: Spatio-Temporal Adaptive Framework for Optimizer Quantization in Large Multimodal
+             Model Training},
+  author  = {Liu, Minglu and Hu, Cunchen and Xu, Liangliang and others},
+  journal = {arXiv preprint arXiv:2604.06836},
+  year    = {2026},
+  note    = {Verified 2026-11-27. It applies a linear mapping to the first moment and logarithmic
+             quantization to the second moment, which is the split this project uses.}
+}
+
+@article{preconditioner_space,
+  title   = {Rounding in Preconditioner Space: Redesigning 4-bit {AdamW} Optimizer-State Quantization},
+  author  = {{unknown}},
+  journal = {arXiv preprint arXiv:2610.12444},
+  year    = {2026},
+  note    = {Verified 2026-11-27. It rounds in the preconditioner space, which is the `r = 1/sqrt(v)`
+             coordinate, and keeps zero in the second-moment codebook. This is the mechanism of `r6`, so
+             `r6` is prior art. See ADR-043.}
+}
+
+% ---------------------------------------------------------------------------------------------------
+% The optimizer rules
+% ---------------------------------------------------------------------------------------------------
+
+@inproceedings{adam,
+  title     = {Adam: A Method for Stochastic Optimization},
+  author    = {Kingma, Diederik P. and Ba, Jimmy},
+  booktitle = {International Conference on Learning Representations (ICLR)},
+  year      = {2015},
+  note      = {Verified 2026-11-27. arXiv:1412.6980.}
+}
+
+@inproceedings{adafactor,
+  title     = {Adafactor: Adaptive Learning Rates with Sublinear Memory Cost},
+  author    = {Shazeer, Noam and Stern, Mitchell},
+  booktitle = {International Conference on Machine Learning (ICML)},
+  year      = {2018},
+  note      = {Verified 2026-11-27. arXiv:1804.04235.}
+}
+
+@article{lion,
+  title   = {Symbolic Discovery of Optimization Algorithms},
+  author  = {Chen, Xiangning and Liang, Chen and Huang, Da and others},
+  journal = {arXiv preprint arXiv:2302.06675},
+  year    = {2023},
+  note    = {Verified 2026-11-27.}
+}
+
+@article{muon,
+  title   = {Muon: An optimizer for hidden layers in neural networks},
+  author  = {Jordan, Keller and others},
+  journal = {arXiv preprint arXiv:2502.16982},
+  year    = {2025},
+  note    = {CONFIRM title and authors before submission. `docs/experiment_L9.md` cites the paper and the
+             blog post.}
+}
+
+% ---------------------------------------------------------------------------------------------------
+% Random numbers, and the two generators this engine compares
+% ---------------------------------------------------------------------------------------------------
+
+@article{xorshift,
+  title   = {Xorshift {RNG}s},
+  author  = {Marsaglia, George},
+  journal = {Journal of Statistical Software},
+  volume  = {8},
+  number  = {14},
+  pages   = {1--6},
+  year    = {2003},
+  note    = {Verified 2026-11-27. The generator behind `xs24` and `xs24nm`.}
+}
+
+@techreport{pcg,
+  title       = {{PCG}: A Family of Simple Fast Space-Efficient Statistically Good Algorithms for Random
+                 Number Generation},
+  author      = {O'Neill, Melissa E.},
+  institution = {Harvey Mudd College},
+  number      = {HMC-CS-2014-0905},
+  year        = {2014},
+  note        = {Verified 2026-11-27. The control generator of rung L10a.}
+}
+
+@book{lfsr,
+  title     = {Shift Register Sequences},
+  author    = {Golomb, Solomon W.},
+  publisher = {Holden-Day},
+  year      = {1967},
+  note      = {Verified 2026-11-27. The Galois form used by `lfsr24`.}
+}
+
+% ---------------------------------------------------------------------------------------------------
+% Rounding, and the numerical result the payload rule rests on
+% ---------------------------------------------------------------------------------------------------
+
+@inproceedings{gupta_limited_precision,
+  title     = {Deep Learning with Limited Numerical Precision},
+  author    = {Gupta, Suyog and Agrawal, Ankur and Gopalakrishnan, Kailash and Narayanan, Pritish},
+  booktitle = {International Conference on Machine Learning (ICML)},
+  year      = {2015},
+  note      = {Verified 2026-11-27. arXiv:1502.02551. Stochastic rounding is unbiased, which is the reason
+               the backward pass uses it (ADR-034).}
+}
+
+% ---------------------------------------------------------------------------------------------------
+% The two datasets
+% ---------------------------------------------------------------------------------------------------
+
+@article{mnist,
+  title   = {Gradient-based learning applied to document recognition},
+  author  = {LeCun, Yann and Bottou, L{\'e}on and Bengio, Yoshua and Haffner, Patrick},
+  journal = {Proceedings of the IEEE},
+  volume  = {86},
+  number  = {11},
+  pages   = {2278--2324},
+  year    = {1998},
+  note    = {Verified 2026-11-27.}
+}
+
+@misc{mnist1d,
+  title        = {{MNIST-1D}: a 1-D dataset for fast experimentation},
+  author       = {Greydanus, Sam},
+  year         = {2020},
+  howpublished = {Distill, and the paper "Scaling Down Deep Learning", arXiv:2011.14439},
+  note         = {CONFIRM the dataset reference before submission. This project uses 400,000 training and
+                  100,000 test rows.}
+}

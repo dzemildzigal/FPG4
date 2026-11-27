@@ -592,7 +592,7 @@ logarithmic grid.
 | offset code | 6 bits per value, counting down from the block maximum, in half octaves |
 | code 0 | the value `v` is exactly zero. The block is dead and it takes no step |
 | resolution | 0.5 octave |
-| range below the block maximum | 16 octaves |
+| range below the block maximum | 31 octaves, which is 62 steps of half an octave. The measured span of `r` inside blocks of 16 is 20.6 octaves |
 | state per weight | 27.0 bits, which is 8 plus 6 plus its part of the block scale |
 | share of the part | 28.7 percent, 40.2 blocks of BRAM36 of the 140 on the device |
 

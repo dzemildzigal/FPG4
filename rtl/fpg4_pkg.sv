@@ -1,0 +1,140 @@
+// fpg4_pkg.sv
+//
+// Step 0 of docs/rtl-plan.md. This file holds TYPES and CONSTANTS only. It has no logic and no behaviour,
+// because behaviour belongs in a module where it can be read, tested and synthesized on its own.
+//
+// Every constant names the document that fixed it. If a number here disagrees with docs/spec.md v0.16, this
+// file is wrong and the document wins.
+//
+// How to use it in another file:
+//     import fpg4_pkg::*;
+`timescale 1ns/1ps
+
+package fpg4_pkg;
+
+  // ===============================================================================================
+  // 1. The block. The block size is the format itself and it is not a package field (ADR-040).
+  // ===============================================================================================
+  localparam int unsigned BLOCK = 16;                 // spec section 2
+
+  // ===============================================================================================
+  // 2. The payload. E2M1: 1 sign bit and 3 magnitude bits. All 16 codes are legal, so the payload has
+  //    no reserved code. The magnitude is carried in HALVES, because the smallest non-zero payload is
+  //    0.5 of the block scale, and halves keep the value an integer.
+  //
+  //        code   000   001   010   011   100   101   110   111
+  //        value  0.0   0.5   1.0   1.5   2.0   3.0   4.0   6.0
+  //        halves   0     1     2     3     4     6     8    12
+  // ===============================================================================================
+  localparam int unsigned PAYLOAD_W     = 4;
+  localparam int unsigned PAYLOAD_MAG_W = PAYLOAD_W - 1;      // 3 bits
+
+  typedef logic [PAYLOAD_W-1:0]     payload_t;                // a wire that carries one payload code
+  typedef logic [PAYLOAD_MAG_W-1:0] payload_mag_t;            // the magnitude field alone
+
+  // The decoded form of one payload. A packed struct is a bundle of wires with names, so a decoder can
+  // return all three facts at once and the reader does not have to remember bit positions.
+  typedef struct packed {
+    logic         sign;                                       // 1 means the value is negative
+    logic         is_zero;                                    // 1 means the value is zero, either sign
+    logic [3:0]   mag_half;                                   // the magnitude in halves, 0 to 12
+  } payload_dec_t;
+
+  // ===============================================================================================
+  // 3. The block scale. 8 bits, two packages. Code 255 is NaN in both. Neither format has a subnormal
+  //    band and neither has a zero scale (spec section 4.3, amendment of 2026-10-18).
+  // ===============================================================================================
+  localparam int unsigned SCALE_W  = 8;
+  localparam logic [SCALE_W-1:0] SCALE_NAN = 8'hFF;
+
+  typedef logic [SCALE_W-1:0] scale_t;
+
+  typedef enum logic {
+    SCALE_UE6M2 = 1'b0,                                       // 6 exponent bits, 2 mantissa bits, bias 31
+    SCALE_UE5M3 = 1'b1                                        // 5 exponent bits, 3 mantissa bits, bias 15
+  } scale_fmt_e;
+
+  // The field layout of each package. The decoder in scale_dec.sv reads them by name, so no file carries a
+  // bit position that another file does not agree with.
+  localparam int unsigned UE6M2_EXP_W = 6;
+  localparam int unsigned UE6M2_MAN_W = 2;
+  localparam int unsigned UE6M2_BIAS  = 31;
+  localparam int unsigned UE5M3_EXP_W = 5;
+  localparam int unsigned UE5M3_MAN_W = 3;
+  localparam int unsigned UE5M3_BIAS  = 15;
+
+  // ===============================================================================================
+  // 4. The exact integer datapath (spec sections 5.1 to 5.5).
+  // ===============================================================================================
+  localparam int unsigned S_W   = 13;                         // the scale product, exact, |S| <= 2304
+  localparam int unsigned P_W   = 14;                         // the payload product
+  localparam int unsigned TERM_W = 21;                        // one term's significand
+  localparam int unsigned ACC_W = 48;                         // the layer accumulator (ADR-014)
+  localparam int         K0_UE6M2 = -66;                      // the 1/4 of the payload grid, no hardware
+  localparam int         K0_UE5M3 = -36;
+
+  // ===============================================================================================
+  // 5. The optimizer state (spec section 5.9, ADR-037, ADR-040).
+  // ===============================================================================================
+  localparam int unsigned M_BITS      = 16;                   // the first moment, signed
+  localparam int unsigned V_EXP_W     = 8;                    // the shared exponent, one per block
+  localparam int unsigned V_CODE_W    = 6;                    // the offset code, one per value
+  localparam logic [V_CODE_W-1:0] V_CODE_ZERO = '0;           // code 0 means v is exactly zero
+  localparam int unsigned V_CODE_MAX  = (1 << V_CODE_W) - 1;  // 63, the last legal offset code
+  localparam int unsigned V_RANGE_HALF_OCT = V_CODE_MAX - 1;  // 62 steps, so 31 octaves below the maximum
+  localparam int unsigned V_HALF_OCT  = 1;                    // the grid steps in half octaves
+  localparam int unsigned E_MAX       = 24;                   // the clamp on the block exponent of r
+
+  // ===============================================================================================
+  // 6. The optimizer arithmetic (spec section 5.10, ADR-040).
+  // ===============================================================================================
+  localparam logic [15:0] B1_Q  = 16'd58982;                  // 0.900024, the decay of the first moment
+  localparam logic [15:0] B1C_Q = 16'd6554;                   // 0.100006, and B1_Q + B1C_Q is 65536
+  localparam logic [15:0] B2_Q  = 16'd65470;                  // 0.998993, the decay of the second moment
+  localparam logic [15:0] B2C_Q = 16'd66;                     // 0.001007, and B2_Q + B2C_Q is 65536
+  localparam logic [19:0] LR_Q  = 20'd1049;                   // the default lr, 1049 / 2**20
+  localparam int unsigned LR_SHIFT    = 20;
+  localparam int unsigned SCALAR_FRAC = 20;
+  localparam int unsigned MUL_A_W     = 16;                   // the multiplier is 16 by 20 into 36
+  localparam int unsigned MUL_B_W     = 20;
+  localparam int unsigned MUL_W       = 36;
+  localparam int unsigned FRAC        = 14;                   // fractional bits below one payload level
+  localparam int unsigned STEP_RND    = 0;                    // 0 is an arithmetic shift right, down
+  localparam logic [15:0] M_CLIP      = 16'd32767;            // the 16-bit momentum rail
+
+  // ===============================================================================================
+  // 7. The per step scalar (spec section 5.12).
+  //    c_t = lr * g(t), with g(t) = sqrt(1 - b2**t) / (1 - b1**t) held in a table the PS writes.
+  // ===============================================================================================
+  localparam int unsigned CT_IDX_FRAC = 6;
+  localparam int unsigned CT_OCTAVES   = 20;
+  localparam int unsigned CT_ENTRIES   = CT_OCTAVES * (1 << CT_IDX_FRAC);   // 1,280
+  localparam int unsigned CT_IDX_W     = 11;
+  localparam int unsigned CT_W         = 16;
+  localparam int unsigned CT_DEPTH     = 1 << CT_IDX_W;                     // 2,048, and 1,280 are used
+
+  // ===============================================================================================
+  // 8. The six counters (spec section 5.10). A saturation that nobody counts is a wrong answer that
+  //    looks correct.
+  // ===============================================================================================
+  localparam int unsigned N_COUNTERS = 6;
+
+  typedef enum logic [2:0] {
+    CNT_CLAMP        = 3'd0,                                  // a block exponent reached E_MAX
+    CNT_ZERO_STEP    = 3'd1,                                  // the step was below the last bit
+    CNT_M_CLIP       = 3'd2,                                  // a momentum value reached its rail
+    CNT_OVERFLOW     = 3'd3,                                  // the product did not fit
+    CNT_INJ_CLAMP    = 3'd4,                                  // the injection reached E_MAX
+    CNT_INJ_ERR_CLIP = 3'd5                                   // the injection carried a saturation
+  } counter_e;
+
+  // ===============================================================================================
+  // 9. The three training modes (rtl-plan section 13).
+  // ===============================================================================================
+  typedef enum logic [1:0] {
+    MODE_PRE   = 2'd0,                                        // pretraining
+    MODE_CONT  = 2'd1,                                        // continual learning
+    MODE_INFER = 2'd2                                         // inference
+  } mode_e;
+
+endpackage
