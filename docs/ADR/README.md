@@ -60,6 +60,7 @@ the option set and the reason for waiting are not lost. It is not a decision.
 | 040 | [The datapath format is a package](ADR-040-the-datapath-format-is-a-package.md) | E, engine | format, datapath | **Decided** | 2026-11-26 | the scale format, FRAC 14 and E_MAX 24 are package fields, chosen per architecture |
 | 041 | [The memory streams from DDR](ADR-041-the-memory-streams-from-ddr.md) | E, engine | storage, memory | **Decided** | 2026-11-26 | BRAM holds one tile, DDR holds the store and the state, a bridge moves tiles |
 | 042 | [The PS sets up and leaves](ADR-042-the-ps-sets-up-and-leaves.md) | E, engine | scope, control | **Decided** | 2026-11-26 | the PS writes the descriptor list and stops. softmax moves to the fabric after the first board run |
+| 043 | [What is ours and what is not](ADR-043-what-is-ours-and-what-is-not.md) | E, record | claims, literature | **Accepted** | 2026-11-27 | three classes: ours, not ours, and unverified. No novelty claim is made for an unverified item |
 
 ## What is not recorded here
 

@@ -174,6 +174,7 @@ def int_inject(m, v, err, t, sw, frac=14, e_max=None, lr=1e-3, b1=0.9, b2=0.999,
     """
     cnt = counters if counters is not None else {}
     cnt.setdefault("inj_clamp", 0)
+    cnt.setdefault("inj_err_clip", 0)
     a_t = inject_constant(t, lr, b1, b2)
     out = {}
     for key in m:
@@ -194,7 +195,8 @@ def int_inject(m, v, err, t, sw, frac=14, e_max=None, lr=1e-3, b1=0.9, b2=0.999,
         for b in range(blocks):
             # The error is measured against the store, so its grid is the payload level over 2**frac. An
             # absolute grid would be wrong: a small block scale would then be representable and a large one not.
-            grid = 0.5 * scale_w[b] / (2.0 ** frac)
+            unit = np.atleast_1d(0.5 * scale_w[b])           # one payload level, per column
+            grid = unit / (2.0 ** frac)
             v_max = np.abs(vb[b]).max(axis=0)
             live = (grid > 0) & np.isfinite(grid) & (v_max > 0)
             if not live.any():
@@ -207,7 +209,14 @@ def int_inject(m, v, err, t, sw, frac=14, e_max=None, lr=1e-3, b1=0.9, b2=0.999,
                 e = np.where(hot, float(e_max), e)
             scale = a_t * np.exp2(-e)
             a_q, shift = _fixed_v(np.where(live, scale, 0.0), SCALAR_FRAC)
-            e_q = np.rint(eb[b] / np.where(live, grid, 1.0)).astype(np.int64)
+            # THE INJECTION CARRIES ROUNDING, NEVER A SATURATION. Rounding to the payload grid leaves an
+            # error of at most one payload level, `unit`. Anything bigger means the store CLIPPED the weight,
+            # because the weight was outside the payload range. A clipped weight has no remainder to keep, so
+            # feeding that number into the momentum is a runaway: measured on 2026-11-27, one dead block of
+            # W1 took `err` = 21149 into `m` and the weight grew to 2.4576e5 in 469 steps.
+            ec = np.clip(eb[b], -unit[None, :], unit[None, :])
+            cnt["inj_err_clip"] += int((ec != eb[b]).sum())
+            e_q = np.rint(ec / np.where(live, grid, 1.0)).astype(np.int64)
             dm_int = np.right_shift(e_q * a_q[None, :], shift[None, :].astype(np.int64))
             new[b] = mb[b] + np.where(live[None, :], dm_int, 0).astype(np.float64) * grid
         out[key] = new.reshape(rows, cols)

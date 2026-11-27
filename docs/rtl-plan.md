@@ -300,3 +300,86 @@ by construction. Both are testable with four arms.
 engine does not already have. That claim was never checked at bit level. The integer form has to be written down,
 with its formats and its truncations, and then measured. If it costs accuracy, the formats change before the RTL
 exists and not after.
+
+# 13. Which mechanism applies to which training mode
+
+Dzemo's rule, 2026-11-27: *"i am fine with covering foundational model training and continual learning as a
+general engine, so going forward we just need to note all our mechanisms to which are they actually applicable
+and that's it."*
+
+Three modes, and every mechanism from L0 to L10b is placed in one of them.
+
+| Short name | Mode | What it is |
+|-|-|-|
+| **pre** | pretraining | one long run on one large dataset. The aim is the best final accuracy |
+| **cont** | continual learning | the task changes during the life of the model. The aim is to learn the new task without destroying the old one |
+| **infer** | inference | no weight update at all |
+
+| Mechanism | pre | cont | infer | Note |
+|-|-|-|-|-|
+| UE6M2 block scale, the default | yes | yes | yes | ADR-040 |
+| UE5M3 block scale, the package | yes | yes | yes | ADR-040, alternate build |
+| E2M1 payload, 8 codes | yes | yes | yes | the format itself, not a field |
+| forward scale to nearest | yes | yes | yes | ADR-032 |
+| backward scale rounded up | yes | yes | n/a | ADR-032 |
+| forward payload round to nearest | yes | yes | yes | ADR-034 |
+| backward payload stochastic | yes | yes | n/a | ADR-034 |
+| 16 by 16 backward block | yes | yes | n/a | ADR-033 |
+| error compensation into `m`, `ecosr` | yes | yes | n/a | ADR-035, ADR-036 |
+| `r6`, the log grid on `r = 1/sqrt(v)` | yes | yes | n/a | ADR-037, L7d |
+| `rot16`, the forward activation rotation | yes | yes | yes | L8, `hadv` +0.80 |
+| `xs24nm`, the draw without a multiplier | yes | yes | n/a | L10a, no fire on either fixture |
+| integer Adam step, `FRAC` 14, `E_MAX` 24 | yes | yes | n/a | L10b |
+| **bias correction** | **required** | **required** | n/a | without it the run diverges at 2 epochs: 14.71 store against 95.07 |
+| **`c_t` table**, 1,280 entries, 0.40% of BRAM | yes | yes | n/a | the home of the bias correction |
+| **learning rate decay** | yes | **no** | n/a | it is the wrong direction when the task changes |
+| **learning rate warmup** | yes | no | n/a | |
+| **learning rate re-warm at a task boundary** | no | **yes** | n/a | the same table, rewritten |
+| softmax and cross entropy on the PS | yes | yes | yes | first build only, ADR-042 |
+| streaming from DDR through the bridge | yes | yes | yes | ADR-041 |
+| all six optimizer rules, user picks one | yes | yes | n/a | ADR-039 |
+| Muon | not carried | not carried | n/a | L9, 6.28 points for 11.2 tiles |
+| Adafactor | yes, under the 25% line | untested | n/a | L9, 22.0% and -4.90 points |
+
+## The gaps a continual-learning mode needs and the engine does not have
+
+| Gap | What it is | Why it is not free |
+|-|-|-|
+| a task boundary signal | the event that says "a new task starts here" | needs one PS write and one descriptor field. The `c_t` table already covers the re-warm |
+| a freeze mask | a per-block bit that stops the update | one bit per block in the descriptor, and `int_step` already has a `live` mask to extend |
+| a rehearsal buffer | old samples kept to protect the old task | **this is the expensive one.** It is memory, and it is not in any budget in this document |
+| forgetting measurement | an accuracy number on the old task after the new one | a measurement, not a mechanism. It needs a rung |
+
+**None of the four is in the RTL plan.** The engine as planned trains one task per load. That is enough for the
+first board run and it is stated here so that nobody reads "general engine" as "continual learning works".
+
+## 13.1 The learning rate register and the `c_t` table, separated
+
+Dzemo's question, 2026-11-27: *"for continual learning everything goes out the window and do you need the
+multiplier then?"*
+
+The answer is no, and it changes the table. The table must **not** hold the learning rate.
+
+| What | Where it lives | Cost |
+|-|-|-|
+| `g(t) = sqrt(1 - b2^t) / (1 - b1^t)`, the bias correction alone | the 1,280-entry table. It depends on `t` and the two taps, and on nothing else | 2.5 KiB, 0.40% of the BRAM bits |
+| `lr`, the learning rate | **one 16-bit register the PS writes** | one register |
+| `c_t = lr * g(t)` | one 16 by 16 multiply, once per training STEP | one multiplier at 1 step rate, not at 1 value rate |
+
+**Why the split matters.** `g(t)` depends on nothing but the step counter and two constants, so the PS computes
+it once at compile time and never touches it again. `lr` is the number a continual-learning run has to change at
+a task boundary, and it is now one register write instead of a table rewrite.
+
+| Mode | What the PS writes | When |
+|-|-|-|
+| pretraining | the `g(t)` table once, and `lr` | at setup. A decay is a second small table or a rewrite of `lr` |
+| continual learning | `lr` alone, at every task boundary | mid run. One register, no table |
+| inference | nothing. the table is unused | never |
+
+**And it removes the last square root.** `g(t)` needs `sqrt(1 - b2^t)`. With the table that square root is
+computed by the PS, which has a floating point unit, 1,280 times at compile time. It is never in the fabric, in
+any mode.
+
+**The one multiply that stays** is `c_t = lr * g(t)`. It runs once per step, 469 times per epoch on MNIST and
+3,125 times on the ruler. Against 54,912 weight updates per step it is free, and it is what keeps `lr` a live
+register.
