@@ -212,6 +212,38 @@ term below the point, and such a term "adds zero", for either sign. An offset ab
 accumulator at all, and section 5.6 leaves overflow undefined, so this block clamps the shift and raises an
 `ovf` flag instead of wrapping silently.
 
+
+### 5.5 The layer accumulator and the LUT counter bug, 2026-11-28
+
+`acc48` adds one aligned term into a 48-bit register every cycle. It is the first block with a clock.
+
+| shape | LUT6 | FF | path | levels | gate |
+|-|-:|-:|-:|-:|-|
+| **plain sum, wraps, exports `ovf`** | **98** | 48 | **3.186 ns** | 13 | 20,058 checks, 0 failures, shipped |
+| saturating, rails on overflow | **74** | 48 | 4.468 ns | 14 | 20,058 checks, 0 failures, kept for a decision |
+
+Spec section 5.6 leaves overflow undefined and section 11 lists saturate-and-count as the recommendation.
+So the shipped block does not decide: it wraps and raises a flag on every overflowing add. The saturating form
+is **24 LUT6 smaller**, so the area-first ranking points at the side the spec already recommends, and the
+decision is Dzemo's to take.
+
+**THE COUNTER BUG, and it matters.** Until this run the synthesis script counted LUT primitives instead of
+reading Vivado's own utilization report. Counting primitives over-counts every block that contains a carry
+chain, because the sum logic of a CARRY4 is counted twice. The corrected numbers:
+
+| block | old primitive count | Vivado Slice LUTs |
+|-|-:|-:|
+| `block_sum16` | 126 | **121** |
+| `scale_prod` | 34 | **24** |
+| `term_mul` | 136 | **124** |
+| `acc48` | 146 | **98** |
+| `payload_dec`, `payload_mul`, `payload_mul16` | 5, 8, 128 | unchanged |
+
+The comparisons in 5.1 to 5.4 used the old counter. The `align_shift` margin (119 against 183) and the
+`acc48` margin (98 against 74) are larger than the distortion, so those conclusions stand. **The block_sum16
+shape comparison is the fragile one: its margin was 5 LUT6, which is inside the counting distortion, so the
+four-addend win must be re-measured with the corrected counter before it is quoted again.**
+
 ## 6. Area on the PYNQ-Z2, step by step
 
 The part has 53,200 LUT6, 106,400 FF, 140 BRAM36 and 220 DSP. All logic numbers are **estimates** from the docs, and the script is `/tmp/hunt/rtl_budget.py`.

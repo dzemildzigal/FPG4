@@ -30,8 +30,24 @@ if {[llength $clk_port] > 0} {
 }
 report_utilization -file $OUT/util_$TOP.rpt
 report_timing_summary -file $OUT/timing_$TOP.rpt -delay_type max
-set lut  [llength [get_cells -hier -filter {PRIMITIVE_GROUP == LUT}]]
-set ff   [llength [get_cells -hier -filter {PRIMITIVE_GROUP == FLOP_LATCH}]]
+# THE COUNTS COME FROM VIVADO'S OWN UTILIZATION REPORT, not from counting primitives. Counting LUT
+# primitives over-counts any block that contains a carry chain, because the sum logic of a CARRY4 is counted
+# twice. Measured on acc48: the primitive count said 146 and this report says 98. The report is the truth.
+proc util_num {file key} {
+    set fh [open $file r]
+    while {[gets $fh line] >= 0} {
+        if {[string first $key $line] >= 0} {
+            set field [string trim [lindex [split $line "|"] 2]]
+            regsub -all {[^0-9]} $field "" field
+            close $fh
+            return $field
+        }
+    }
+    close $fh
+    return -1
+}
+set lut  [util_num $OUT/util_$TOP.rpt "Slice LUTs"]
+set ff   [util_num $OUT/util_$TOP.rpt "Register as Flip Flop"]
 set dsp  [llength [get_cells -hier -filter {REF_NAME =~ DSP48*}]]
 set bram [llength [get_cells -hier -filter {REF_NAME =~ RAMB*}]]
 set fh [open $OUT/area_$TOP.txt w]
