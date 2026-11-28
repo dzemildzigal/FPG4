@@ -22,23 +22,26 @@
 module payload_mul
   import fpg4_pkg::*;
 (
-  input  payload_mag_t a,      // the magnitude field of the first payload
-  input  payload_mag_t b,      // the magnitude field of the second payload
-  output prod_t        p       // a times b, in halves squared, 0 to 144
+  input  payload_mag_t a,      // the magnitude field of the first payload, 3-bit value
+  input  payload_mag_t b,      // the magnitude field of the second payload, 3-bit value
+  output prod_t        p       // a times b, in halves squared, 0 to 144, 8-bit value
 );
 
-  // Index is {a, b}, so index = a * 8 + b.
-  localparam prod_t PROD[64] = '{
-    8'd0, 8'd0, 8'd0, 8'd0, 8'd0, 8'd0, 8'd0, 8'd0,   // a = 0.0
-    8'd0, 8'd1, 8'd2, 8'd3, 8'd4, 8'd6, 8'd8, 8'd12,   // a = 0.5
-    8'd0, 8'd2, 8'd4, 8'd6, 8'd8, 8'd12, 8'd16, 8'd24,   // a = 1.0
-    8'd0, 8'd3, 8'd6, 8'd9, 8'd12, 8'd18, 8'd24, 8'd36,   // a = 1.5
-    8'd0, 8'd4, 8'd8, 8'd12, 8'd16, 8'd24, 8'd32, 8'd48,   // a = 2.0
-    8'd0, 8'd6, 8'd12, 8'd18, 8'd24, 8'd36, 8'd48, 8'd72,   // a = 3.0
-    8'd0, 8'd8, 8'd16, 8'd24, 8'd32, 8'd48, 8'd64, 8'd96,   // a = 4.0
-    8'd0, 8'd12, 8'd24, 8'd36, 8'd48, 8'd72, 8'd96, 8'd144    // a = 6.0
-  };
+    // Index is {a, b}, so index = a * 8 + b.
+    localparam prod_t PROD[64] = '{
+        8'd0, 8'd0, 8'd0, 8'd0, 8'd0, 8'd0, 8'd0, 8'd0,   // a = 0.0
+        8'd0, 8'd1, 8'd2, 8'd3, 8'd4, 8'd6, 8'd8, 8'd12,   // a = 0.5
+        8'd0, 8'd2, 8'd4, 8'd6, 8'd8, 8'd12, 8'd16, 8'd24,   // a = 1.0
+        8'd0, 8'd3, 8'd6, 8'd9, 8'd12, 8'd18, 8'd24, 8'd36,   // a = 1.5
+        8'd0, 8'd4, 8'd8, 8'd12, 8'd16, 8'd24, 8'd32, 8'd48,   // a = 2.0
+        8'd0, 8'd6, 8'd12, 8'd18, 8'd24, 8'd36, 8'd48, 8'd72,   // a = 3.0
+        8'd0, 8'd8, 8'd16, 8'd24, 8'd32, 8'd48, 8'd64, 8'd96,   // a = 4.0
+        8'd0, 8'd12, 8'd24, 8'd36, 8'd48, 8'd72, 8'd96, 8'd144    // a = 6.0
+    };
 
-  assign p = PROD[{a, b}];
+    always_comb begin : multiplication
+        p = PROD[{a, b}];
+    end
+
 
 endmodule
