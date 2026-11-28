@@ -273,6 +273,7 @@ assert MASTER == "float" or FWD != "float", "a run without a float master needs 
 EPOCHS = int(sys.argv[6]) if len(sys.argv) > 6 else 10
 TAG = (("" if WIDTH == 16 else f"_w{WIDTH}") + ("" if EPOCHS == 10 else f"_e{EPOCHS}")
        + ("" if not STORE_SCALE_UP else "_sup")
+       + ("" if os.environ.get("FPG4_INJ_BOUND", "2.0") == "2.0" else "_b" + os.environ["FPG4_INJ_BOUND"])
        + ("" if TILE == 0 else f"_t{TILE}") + ("" if FWD == "float" else f"_f{FWD}")
        + ("" if FWD_PAYLOAD == "sr" else f"_p{FWD_PAYLOAD}")
        + ("" if MASTER == "float" else f"_m{MASTER}")
@@ -787,7 +788,7 @@ def train_l3(seed, epochs, batch_size, X, y, X_test, y_test, config, cell, verbo
                 for k in p:
                     m[k] = ADAM_B1 * m[k] + (1.0 - ADAM_B1) * grads[k]
                     v[k] = ADAM_B2 * v[k] + (1.0 - ADAM_B2) * grads[k] ** 2
-                _sw = _iu.weight_scale(p)
+                _sw = _iu.weight_scale(p, table, STORE_SCALE_RULE)
                 _p, _c = _iu.int_step(p, m, v, t, _sw, frac=FRAC, e_max=E_MAX,
                                       lr=ADAM_LR, b1=ADAM_B1, b2=ADAM_B2)
                 p.update(_p)
@@ -825,7 +826,8 @@ def train_l3(seed, epochs, batch_size, X, y, X_test, y_test, config, cell, verbo
                 if INTUPD and opt is None:
                     # The injection is a multiply by a per-step constant and a left shift by the same exponent
                     # the step shifts down by, so one decoder serves both directions.
-                    _iu_m, _c = _iu.int_inject(m, v, eco_err, t, _iu.weight_scale(p), frac=FRAC,
+                    _iu_m, _c = _iu.int_inject(m, v, eco_err, t,
+                                               _iu.weight_scale(p, table, STORE_SCALE_RULE), frac=FRAC,
                                                e_max=E_MAX, lr=ADAM_LR, b1=ADAM_B1, b2=ADAM_B2)
                     for _kk, _vv in _c.items():
                         IU_CNT[_kk] = IU_CNT.get(_kk, 0) + _vv

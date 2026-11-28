@@ -44,6 +44,11 @@ package fpg4_pkg;
   // largest product is 12 times 12 = 144, which is 8 bits. The factor of 1/4 that turns halves squared back
   // into payload units is NOT here: it lives in the exponent K0, so there is no divider anywhere.
   localparam int unsigned PROD_W = 8;
+
+  // The sum of one block of sixteen products. The largest single product is 144, so the largest block sum
+  // is 16 times 144 = 2304. That needs 12 bits, and 2304 is the same number as the S_W bound in section 5.5.
+  localparam int unsigned SUM_W = 12;
+  typedef logic [SUM_W-1:0] sum_t;
   typedef logic [PROD_W-1:0] prod_t;
 
   // ===============================================================================================
