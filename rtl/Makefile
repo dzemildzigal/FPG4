@@ -1,7 +1,6 @@
 # rtl/Makefile
 #
-# One building block, one testbench, one synthesis report. The simulation and the synthesis both run on the
-# machine that holds Vivado, which is the Ryzen. This machine has no SystemVerilog simulator.
+# One building block, one testbench, one synthesis report.
 #
 #   make sim                 the step 0 gate, both testbenches, in xsim
 #   make syn TOP=payload_dec the out of context synthesis of one block

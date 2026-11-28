@@ -110,7 +110,7 @@ flowchart TD
 | Step | We build | Gate before the next step |
 |-:|-|-|
 | **0** | `fpg4_pkg` (formats, widths, parameters), testbench kit, one integer bit-true Python model. The pieces exist in `quant.py`, `datapath_probe.py` and `l1e_sweep.py` | The integer model equals the float simulation on one layer |
-| **1** | `payload_mul16`, `block_sum16`, `scale_prod`, `term_mul`, `align_shift`, `acc48`, each synthesized alone | Exact match, including all 37 payload products, `S = ±2304`, and the scale code extremes. **DSP = 0 in every report** |
+| **1** | `payload_mul16`, `block_sum16`, `scale_prod`, `term_mul`, `align_shift`, `acc48`, each synthesized alone | Exact match, including all 19 distinct payload products, which come from 64 ordered pairs, `S = ±2304`, and the scale code extremes. **DSP = 0 in every report** |
 | **2** | `lane`: the six parts joined, bias as the accumulator start value | One layer-1 output element over 49 block pairs matches. Measure LUT6, FF and Fmax against 725 LUT6 and 125 MHz |
 | **3** | `amax16`, `scale_snap`, `payload_quant`, `rng`, `encoder` with mode bits and a cycles-per-block parameter | The 500,000-`amax` check shows zero disagreements. Codes match in all three modes. All four cycle counts 8, 4, 2, 1 are measured (ADR-018) |
 | **4** | `lane_array` (4 lanes), `tile_mem`, the GEMM core | A GEMM of shape 37×200×50 matches Python. This proves the core knows nothing about the MLP |

@@ -111,6 +111,13 @@ assert FWD in ("float", "1d", "tile16"), f"unknown forward {FWD}, choose float, 
 # random draw costs 5.2 points there and 0.5 on MNIST. Arm L5c measures whether a trained model keeps
 # that ordering. On silicon the two rules share one adder and differ in one addend, so the switch is a
 # mux and the random source can be gated off at inference.
+# The probe of 2026-11-28: does the store's BLOCK SCALE rule decide whether the injection ever has to clip?
+# ADR-032 says the scale rule is a setting per use. The store uses "nearest" today, and a scale rounded down
+# puts the block maximum above the payload rail, so the weight is clipped and the lost amount is unbounded.
+# With "up" no weight can sit above the rail. Default off, so every earlier rung is unchanged.
+STORE_SCALE_UP = os.environ.get("FPG4_STORE_SCALE_UP", "0") == "1"
+STORE_SCALE_RULE = "up" if STORE_SCALE_UP else "nearest"
+
 FWD_PAYLOAD = os.environ.get("FPG4_FWD_PAYLOAD", "sr")
 assert FWD_PAYLOAD in ("sr", "rtn"), f"unknown forward payload {FWD_PAYLOAD}, choose sr or rtn"
 # The master weight. Rungs L3, L4 and L5 keep a float32 copy of every weight and Adam moves that copy; the
@@ -265,6 +272,7 @@ assert MASTER == "float" or FWD != "float", "a run without a float master needs 
 # steps than MNIST has. This argument measures that.
 EPOCHS = int(sys.argv[6]) if len(sys.argv) > 6 else 10
 TAG = (("" if WIDTH == 16 else f"_w{WIDTH}") + ("" if EPOCHS == 10 else f"_e{EPOCHS}")
+       + ("" if not STORE_SCALE_UP else "_sup")
        + ("" if TILE == 0 else f"_t{TILE}") + ("" if FWD == "float" else f"_f{FWD}")
        + ("" if FWD_PAYLOAD == "sr" else f"_p{FWD_PAYLOAD}")
        + ("" if MASTER == "float" else f"_m{MASTER}")
@@ -706,7 +714,7 @@ def train_l3(seed, epochs, batch_size, X, y, X_test, y_test, config, cell, verbo
         for k in WEIGHTS:
             target = P[k] if R is None else P[k] + R[k]
             stored = quantize_axis_n(target, 0, table, rule, k, rng=store_draw_rng,
-                                     scale_rounding="nearest")[0]
+                                     scale_rounding=STORE_SCALE_RULE)[0]
             out[k] = stored
             if R is None and ECO:
                 # The store lost this much. It is not stored anywhere: the caller adds it to the momentum.

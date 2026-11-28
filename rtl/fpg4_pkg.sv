@@ -40,6 +40,12 @@ package fpg4_pkg;
     logic [3:0]   mag_half;                                   // the magnitude in halves, 0 to 12
   } payload_dec_t;
 
+  // One payload magnitude times one payload magnitude. The magnitudes are halves from 0 to 12, so the
+  // largest product is 12 times 12 = 144, which is 8 bits. The factor of 1/4 that turns halves squared back
+  // into payload units is NOT here: it lives in the exponent K0, so there is no divider anywhere.
+  localparam int unsigned PROD_W = 8;
+  typedef logic [PROD_W-1:0] prod_t;
+
   // ===============================================================================================
   // 3. The block scale. 8 bits, two packages. Code 255 is NaN in both. Neither format has a subnormal
   //    band and neither has a zero scale (spec section 4.3, amendment of 2026-10-18).

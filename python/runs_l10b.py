@@ -59,7 +59,10 @@ def init():
     import l3 as _l3
     from train import load_dataset
     l3 = _l3
-    OUTDIR = l3.OUT
+    # The epoch count is part of the path. Without it a short probe lands in the directory of the ten epoch
+    # run, finds the JSON of the same seed and skips. Worse, it can overwrite a ten epoch result with a short
+    # one. Found 2026-11-28: a two epoch control returned "done" in zero seconds because of exactly this.
+    OUTDIR = l3.OUT if EPOCHS == 10 else l3.OUT + f"_e{EPOCHS}"
     os.makedirs(OUTDIR, exist_ok=True)
     X, y, Xt, yt = load_dataset(DS)
 

@@ -214,7 +214,15 @@ def int_inject(m, v, err, t, sw, frac=14, e_max=None, lr=1e-3, b1=0.9, b2=0.999,
             # because the weight was outside the payload range. A clipped weight has no remainder to keep, so
             # feeding that number into the momentum is a runaway: measured on 2026-11-27, one dead block of
             # W1 took `err` = 21149 into `m` and the weight grew to 2.4576e5 in 469 steps.
-            ec = np.clip(eb[b], -unit[None, :], unit[None, :])
+            # THE BOUND IS TWO PAYLOAD LEVELS, WHICH IS ONE BLOCK SCALE. The store rounds to the nearest
+            # payload code, so the loss is at most HALF THE GAP the weight sits in. The grid's gaps are
+            # 0.5, 0.5, 0.5, 0.5, 1, 1 and 2 block scales, so the worst real loss is 1.0 block scale, which
+            # is TWO payload levels. A bound of one level cut every loss above half of the top gap. Measured
+            # on 2026-11-27: it fired on 24.0% of updates on MNIST and 41.9% on MNIST-1D, and it cost 0.19
+            # and 3.16 points. The bound stays finite only to stop the runaway: the measured runaway error
+            # was 21,149 against a unit of 0.03125, which is 676,768 levels.
+            bound = 2.0 * unit
+            ec = np.clip(eb[b], -bound[None, :], bound[None, :])
             cnt["inj_err_clip"] += int((ec != eb[b]).sum())
             e_q = np.rint(ec / np.where(live, grid, 1.0)).astype(np.int64)
             dm_int = np.right_shift(e_q * a_q[None, :], shift[None, :].astype(np.int64))

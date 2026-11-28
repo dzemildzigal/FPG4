@@ -623,6 +623,7 @@ no square root.
 | `FRAC` | 14 | fractional bits below one payload level |
 | `E_MAX` | 24 octaves, 6 bits | the clamp on the block exponent of `r` |
 | `eps` | **removed** | `E_MAX` replaces it. There is no denominator to floor |
+| the bound on the injection error | plus or minus 2 payload levels, which is plus or minus 1.0 block scale | the largest gap in the payload grid is 2 block scales, and a store that rounds to nearest cannot lose more than half of the gap it sits in, so no weight inside the range can lose more than one block scale. The bound only stops a runaway caused by a clipped weight, and a counter counts every hit |
 
 **The step.** `step = m * c_t * 2^e`, where `e = -0.5 * log2(v_max)` of the block and `c_t` comes from
 section 5.12. The weight moves by `p - step`, because Adam subtracts. The step lands in the payload's own

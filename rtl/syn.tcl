@@ -12,7 +12,7 @@ set PART xc7z020clg400-1
 set OUT [file normalize "./out_syn"]
 
 file mkdir $OUT
-read_verilog -sv fpg4_pkg.sv payload_dec.sv
+read_verilog -sv fpg4_pkg.sv payload_dec.sv payload_mul.sv payload_mul16.sv
 synth_design -top $TOP -part $PART -mode out_of_context -flatten_hierarchy full
 # A block with no clock has no clock port. Create one only if the port exists.
 set clk_port [get_ports -quiet clk]

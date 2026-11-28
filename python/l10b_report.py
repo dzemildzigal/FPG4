@@ -103,7 +103,8 @@ def main():
                     f"| zero steps | {tot.get('zero_step', 0)} | a step smaller than the last bit. The store draw cannot carry it |",
                     f"| `m` clipped | {tot.get('m_clip', 0)} | a momentum value hit the 16-bit rail |",
                     f"| product overflow | {tot.get('overflow', 0)} | the 37-bit product could not be shifted into range |",
-                    f"| injection clamp hits | {tot.get('inj_clamp', 0)} | the injection reached `E_MAX` |"]
+                    f"| injection clamp hits | {tot.get('inj_clamp', 0)} | the injection reached `E_MAX` |",
+                    f"| `err` clipped at one payload level | {tot.get('inj_err_clip', 0)} | the injection carried a saturation and not a rounding error. Added 2026-11-27 |"]
         else:
             out.append("No counters in the files.")
     else:
