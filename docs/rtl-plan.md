@@ -152,6 +152,66 @@ THE LESSON FOR THE REST OF THE DATAPATH. Group four addends per statement, not t
 21 bits, so the same measurement applies there. The width extension for four addends is 2 bits, for sixteen
 it is 4 bits.
 
+
+### 5.2 The term multiply, measured 2026-11-28
+
+`term = S * n_w * n_x` is exact. Spec section 5.4 builds it as two chained stages. A one-stage form that
+multiplies the two significands into `P` first (`0..225`) was built and measured against it, then deleted
+because the two-stage form is smaller and both forms miss one 8 ns cycle anyway.
+
+| form | how | LUT6 | path | logic levels | checks |
+|-|-|-:|-:|-:|-:|
+| **two stages, shipped** | `S * n_w`, then `* n_x` | **136** | 7.908 ns | 11 | 737,440, 0 failures |
+| one stage, deleted | `P = n_w * n_x`, then `S * P` | 151 | 7.172 ns | 9 | 1,179,904, 0 failures |
+| the total term path | two stages | **170** | | | `scale_prod` 34 plus `term_mul` 136 |
+| the total term path | one stage | 185 | | | `scale_prod` 34 plus the deleted form |
+
+Section 5.4 of the spec priced the one-stage form as needing a 225-entry table to decode `P`. The measured
+form used a plain shift-add network instead, so the two numbers do not price the same circuit. The measurement
+does not contradict the spec, it measures a different implementation.
+
+WHY NEITHER FORM FITS ONE CYCLE. `scale_prod` and the term multiply sit in series, so their paths add:
+4.534 + 7.908 = 12.44 ns for the shipped form and 4.534 + 7.172 = 11.71 ns for the deleted one. Both miss the
+8 ns period of the 125 MHz target, so a lane needs a register between the scale block and the term block in
+either form.
+
+
+### 5.3 Two more attempts at the term multiply, both rejected, 2026-11-28
+
+| attempt | idea | LUT6 | path | levels | result |
+|-|-|-:|-:|-:|-|
+| shipped, two stages of `S * n` | four conditional copies per stage | **136** | **7.908 ns** | 11 | kept |
+| `term_mul_k`, `S * (K + m)` | take the fixed part `K` out of the variable multiply so one copy disappears per stage, then add `S << log2 K` | 136 | 8.269 ns | 10 | **rejected**, the format mux costs exactly what the copy saves and the path is 0.36 ns worse |
+
+`term_mul_k` needed a format input and two extra shift muxes. Its net area was identical and its path was
+worse, so it was deleted. Its gate passed, 737,440 checks, 0 failures, so the idea was implemented right and
+the idea was simply not better.
+
+One implementation bug was caught by its own gate and is worth recording: the stage-2 copies were taken from
+the value AFTER the fixed shift, so the mantissa was applied to `K*S` instead of `S`. The first stage-2 vector
+failed immediately.
+
+
+### 5.4 The alignment shifter, measured 2026-11-28
+
+`align_shift` moves a term from its own exponent to the one point of the layer accumulator, so it is a
+multiply by a power of two, which is a shift. Two shapes were built and measured out of context, both gated by
+the same 442,464-vector testbench.
+
+| shape | how | LUT6 | path | levels | result |
+|-|-|-:|-:|-:|-|
+| **normalise to the top, then one right shift** | `a = {t, 27'd0} >>> (27 - E)`, 27 is `ACC_W - TERM_W` | **119** | 5.399 ns | 5 | **shipped** |
+| left barrel plus right barrel plus a mux | the obvious way | 183 | **4.616 ns** | 3 | rejected, 54% more area for 0.78 ns |
+
+WHY THE SHIPPED ONE IS SMALLER. A left shift by E is the same as a right shift by `27 - E` when the term is
+already at the top of the 48-bit field, because the term is 21 bits and 48 - 21 = 27. So one shifter does the
+work of two. The placement `{t, 27'd0}` is a rewiring and costs no gates.
+
+THE TWO CLAMPS, both from spec section 5.6 and neither invented here. An offset of -21 or less puts the whole
+term below the point, and such a term "adds zero", for either sign. An offset above 27 cannot fit a 48-bit
+accumulator at all, and section 5.6 leaves overflow undefined, so this block clamps the shift and raises an
+`ovf` flag instead of wrapping silently.
+
 ## 6. Area on the PYNQ-Z2, step by step
 
 The part has 53,200 LUT6, 106,400 FF, 140 BRAM36 and 220 DSP. All logic numbers are **estimates** from the docs, and the script is `/tmp/hunt/rtl_budget.py`.
