@@ -822,9 +822,13 @@ The synthesis report must show **0 DSP48E1 slices** in every block. The datapath
 | 7 | the store, the state, the injection and the six rules |
 | 8 | the PS interface, the block design, the bitstream, the overlay |
 | 9 | the place and route, and the chip area map |
+
+| Board fact | Value | Source |
+|-|-|-|
 | PL clock | 125 MHz on board, target 150 to 200 MHz | Board and speed grade |
 | DDR3 | 16-bit at 1050 Mbps, about 2.1 GB/s peak | Board |
 | PS | 2 Cortex-A9 at 650 MHz | Board |
+
 
 The processing element contains one 64 by 8 product read-only memory, one 13-bit block accumulator, and one boundary unit. The boundary unit contains the table that decodes the N field of each operand, the term unit of section 5.4, the shifter that applies the exponent E, and the layer accumulator of section 5.7. The boundary unit holds no product table.
 
