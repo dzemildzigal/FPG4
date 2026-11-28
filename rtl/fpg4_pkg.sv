@@ -77,8 +77,18 @@ package fpg4_pkg;
   // ===============================================================================================
   // 4. The exact integer datapath (spec sections 5.1 to 5.5).
   // ===============================================================================================
-  localparam int unsigned S_W   = 13;                         // the scale product, exact, |S| <= 2304
-  localparam int unsigned P_W   = 14;                         // the payload product
+  localparam int unsigned S_W   = 13;                         // the block sum of 16 payload products, signed, |S| <= 2304
+  localparam int unsigned P_W   = 14;                         // the scale product P = x * 2^y, never stored
+  // P carries TWO fields and they are not one number: a significand x and an exponent y. The two formats
+  // split the 14 bits differently, so each field is carried at the width of the format that needs it.
+  //   UE6M2: x is 6 bits (2 integer and 4 fractional) and y is 7 bits (e_A + e_W, each 6 bits), 6 + 7 = 13
+  //   UE5M3: x is 8 bits (2 integer and 6 fractional) and y is 6 bits (e_A + e_W, each 5 bits), 8 + 6 = 14
+  localparam int unsigned P_X_W = 8;                          // the wider significand, UE5M3
+  localparam int unsigned P_Y_W = 7;                          // the wider exponent sum, UE6M2
+  typedef struct packed {
+    logic [P_X_W-1:0] x;                                      // the significand product, exact
+    logic [P_Y_W-1:0] y;                                      // e_A + e_W, unsigned, no bias removed yet
+  } p_t;
   localparam int unsigned TERM_W = 21;                        // one term's significand
   localparam int unsigned ACC_W = 48;                         // the layer accumulator (ADR-014)
   localparam int         K0_UE6M2 = -66;                      // the 1/4 of the payload grid, no hardware

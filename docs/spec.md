@@ -1,6 +1,6 @@
 # FPG4 specification
 
-Version 0.16. Status: draft.
+Version 0.16. Status: **signed by Dzemo on 2026-11-28**. It is the normative version.
 
 Change from 0.15: the training datapath is added, and four decisions that were open are now closed.
 Section 5.9 states the optimizer state format. Section 5.10 states the optimizer arithmetic. Section 5.11
