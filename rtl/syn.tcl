@@ -12,13 +12,15 @@ set PART xc7z020clg400-1
 set OUT [file normalize "./out_syn"]
 
 file mkdir $OUT
-read_verilog -sv fpg4_pkg.sv payload_dec.sv payload_mul.sv payload_mul16.sv block_sum16.sv
+read_verilog -sv fpg4_pkg.sv payload_dec.sv payload_mul.sv payload_mul16.sv block_sum16.sv block_sum16_quat.sv block_sum16_oct.sv block_sum16_flat.sv
 synth_design -top $TOP -part $PART -mode out_of_context -flatten_hierarchy full
 # A block with no clock has no clock port. Create one only if the port exists.
 set clk_port [get_ports -quiet clk]
 if {[llength $clk_port] > 0} {
   create_clock -period 8.000 -name clk $clk_port
 } else {
+  # One combinatorial path from every input to every output, held to the 8 ns of the 125 MHz target.
+  set_max_delay 8.000 -from [all_inputs] -to [all_outputs]
   puts "SYN NOTE $TOP has no clock port, so no clock constraint was applied"
 }
 report_utilization -file $OUT/util_$TOP.rpt
@@ -34,5 +36,12 @@ puts $fh "ff   $ff"
 puts $fh "dsp  $dsp"
 puts $fh "bram $bram"
 close $fh
+# A block with no clock still has a path. Ask for it as one combinatorial path from every input to every
+# output, constrained to the 8 ns of the 125 MHz target, then print the delay and the logic levels.
+set _p [get_timing_paths -delay_type max -max_paths 1]
+if {[llength $_p] > 0} {
+    puts "SYN PATH $TOP [format %.3f [get_property DATAPATH_DELAY $_p]] ns levels [get_property LOGIC_LEVELS $_p]"
+}
+
 puts "SYN AREA $TOP lut $lut ff $ff dsp $dsp bram $bram"
 puts "SYN DONE $TOP"

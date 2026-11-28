@@ -127,6 +127,31 @@ flowchart TD
 | Shift-register draws in place of numpy draws | Step 3 | Does accuracy stay inside the seed spread? |
 | Optimizer update in integer arithmetic | Step 7 | Does the ruler stay at 87.08? |
 
+
+### 5.1 The adder shape, measured 2026-11-28
+
+Dzemo claimed a four-addend adder statement is shallower and cheaper than a tree of two-addend statements. I
+argued against it. He was right. Four shapes of the same sixteen-input sum, each out of context on
+`xc7z020clg400-1`, each strictly combinatorial, each through the same 305-check testbench:
+
+| shape | addends per statement | statements | LUT6 | widest path | logic levels | gate |
+|-|-|-|-|-|-|-|
+| binary tree, two addends | 2 | 15 | 131 | 7.664 ns | 10 | 305 checks, 0 failures |
+| **four addends, `block_sum16_quat`** | 4 | 5 | **126** | **7.223 ns** | **9** | 305 checks, 0 failures |
+| eight addends, `block_sum16_oct` | 8 | 3 | 129 | 7.995 ns | 11 | 305 checks, 0 failures |
+| sixteen addends, `block_sum16_flat` | 16 | 1 | 132 | 8.444 ns | 11 | 305 checks, 0 failures |
+
+WHY I WAS WRONG. Adding four numbers does need three binary additions, so the gate count argument holds. But
+the mapping does not follow the gate count. A single sum bit of four addends plus a carry in is a function of
+five inputs, and **a 6-input LUT holds any function of five inputs**. So Vivado computes that bit in ONE LUT6
+and computes the carry into the CARRY4 chain in a second LUT6. The cost per bit is 2 LUT6 at ONE width, not
+1 LUT6 at each of three different widths. My tree pays four separate carry chains. His pays two.
+The absolute path number is inflated by unconstrained input and output pins, so use it as a ratio.
+
+THE LESSON FOR THE REST OF THE DATAPATH. Group four addends per statement, not two. `acc48` adds terms of
+21 bits, so the same measurement applies there. The width extension for four addends is 2 bits, for sixteen
+it is 4 bits.
+
 ## 6. Area on the PYNQ-Z2, step by step
 
 The part has 53,200 LUT6, 106,400 FF, 140 BRAM36 and 220 DSP. All logic numbers are **estimates** from the docs, and the script is `/tmp/hunt/rtl_budget.py`.
