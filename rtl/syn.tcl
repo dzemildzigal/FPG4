@@ -12,7 +12,7 @@ set PART xc7z020clg400-1
 set OUT [file normalize "./out_syn"]
 
 file mkdir $OUT
-read_verilog -sv fpg4_pkg.sv payload_dec.sv payload_mul.sv payload_mul16.sv block_sum16.sv scale_prod.sv term_mul.sv
+read_verilog -sv fpg4_pkg.sv payload_dec.sv payload_mul.sv payload_mul16.sv block_sum16.sv scale_prod.sv term_mul.sv term_mul_p.sv
 # -max_dsp 0 is a project rule, not a preference: the datapath must hold zero DSP48E1 slices. This
 # makes the tool prove it instead of letting a multiply fall into one.
 synth_design -top $TOP -part $PART -mode out_of_context -flatten_hierarchy full -max_dsp 0

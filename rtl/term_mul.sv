@@ -12,9 +12,10 @@
 //
 // THE BOUNDS, WHICH DECIDE THE WIDTHS
 //   stage 1: |S * n_w| is at most 2304 * 15 = 34,560, which needs 17 bits signed
-//   stage 2: |T| is at most 34,560 * 15 = 518,400, which needs 20 bits signed
-//   the settled term word carries 21 bits, so the term is exact with one bit to spare
-//   For UE6M2 n is at most 7, so the bound there is 2304 * 49 = 112,896, which needs 18 bits
+//   stage 2: |T| is at most 34,560 * 15 = 518,400. A signed 20-bit number holds up to 524,287, so 20 bits
+//            hold the bound. The settled term word is 21 significand bits and 7 exponent bits, 28 in total,
+//            and that width is not changed here. Both formats are exact in it: UE5M3 needs 20 and UE6M2
+//            needs 18, because its n is at most 7 and 2304 * 49 = 112,896.
 //
 // NOTHING HERE ROUNDS. Both stages are integer products of exact integers, so a bit can only be lost at
 // the alignment shift, which is the next block.
@@ -47,8 +48,8 @@ module term_mul
              + (n_w[2] ? (sx <<< 2)  : 17'sd0)
              + (n_w[3] ? (sx <<< 3)  : 17'sd0);
 
-    // STAGE 2. The same network. The largest term is 34,560 * 15 = 518,400, which needs 20 bits, and the
-    // settled term word carries 21.
+    // STAGE 2. The same network. The largest term is 34,560 * 15 = 518,400, so 20 signed bits hold it and
+    // the settled term word carries 21.
     logic signed [TERM_W-1:0] tx;
 
     assign tx = u;                                     // a signed widening into 21 bits
