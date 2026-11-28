@@ -7,8 +7,7 @@
 // therefore a product of two significands and a SUM of two exponents. The significands are tiny numbers:
 //   UE6M2: m is 2 bits, so the significand is (4 + m) / 4, and (4+m) is at most 7
 //   UE5M3: m is 3 bits, so the significand is (8 + m) / 8, and (8+m) is at most 15
-// So the whole block is one 4-bit by 4-bit product plus one 6-bit add. Both live in LUT6 slices. There is
-// nothing here for a DSP48E1 to do, and none is inferred.
+// So the whole block is one 4-bit by 4-bit product plus one 6-bit add. Both live in LUT6 slices.
 //
 // WHAT THE TWO OUTPUT FIELDS MEAN
 //   x = (K + mA) * (K + mB), where K is 4 for UE6M2 and 8 for UE5M3. It is the significand of P, scaled by
@@ -37,7 +36,7 @@ module scale_prod
 
     // WHERE THE BITS SIT. This is the only place in the datapath that knows the byte layout of the two
     // formats. UE6M2 puts 6 exponent bits above 2 mantissa bits, UE5M3 puts 5 above 3.
-    always_comb begin
+    always_comb begin: scale_product
         unique case (fmt)
             SCALE_UE6M2: begin
                 ea = a[7:2];
@@ -46,7 +45,7 @@ module scale_prod
                 mb = {1'b0, b[1:0]};
                 k  = 4'd4;
             end
-            default: begin
+            SCALE_UE5M3: begin
                 ea = {1'b0, a[7:3]};
                 ma = a[2:0];
                 eb = {1'b0, b[7:3]};

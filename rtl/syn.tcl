@@ -12,8 +12,10 @@ set PART xc7z020clg400-1
 set OUT [file normalize "./out_syn"]
 
 file mkdir $OUT
-read_verilog -sv fpg4_pkg.sv payload_dec.sv payload_mul.sv payload_mul16.sv block_sum16.sv scale_prod.sv
-synth_design -top $TOP -part $PART -mode out_of_context -flatten_hierarchy full
+read_verilog -sv fpg4_pkg.sv payload_dec.sv payload_mul.sv payload_mul16.sv block_sum16.sv scale_prod.sv term_mul.sv
+# -max_dsp 0 is a project rule, not a preference: the datapath must hold zero DSP48E1 slices. This
+# makes the tool prove it instead of letting a multiply fall into one.
+synth_design -top $TOP -part $PART -mode out_of_context -flatten_hierarchy full -max_dsp 0
 # A block with no clock has no clock port. Create one only if the port exists.
 set clk_port [get_ports -quiet clk]
 if {[llength $clk_port] > 0} {

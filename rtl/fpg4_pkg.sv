@@ -90,6 +90,10 @@ package fpg4_pkg;
     logic [P_Y_W-1:0] y;                                      // e_A + e_W, unsigned, no bias removed yet
   } p_t;
   localparam int unsigned TERM_W = 21;                        // one term's significand
+  // The first stage of the term. |S * n_w| is at most 2304 * 15 = 34,560, which needs 17 bits signed.
+  localparam int unsigned U_W   = 17;
+  typedef logic signed [U_W-1:0]    u_t;
+  typedef logic signed [TERM_W-1:0] term_t;
   localparam int unsigned ACC_W = 48;                         // the layer accumulator (ADR-014)
   localparam int         K0_UE6M2 = -66;                      // the 1/4 of the payload grid, no hardware
   localparam int         K0_UE5M3 = -36;
