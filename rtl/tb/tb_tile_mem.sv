@@ -3,6 +3,10 @@
 // The gate for the tile memory. It holds no reference model: every expected payload and every expected scale comes
 // from python/tile_vectors.py, which packs the same word with the rule written out in integers.
 //
+// EIGHTEEN FIELDS AND SO EIGHTEEN CONVERSIONS. My first format carried seventeen, one for the address, one for the
+// scale and sixteen for the payloads, and then read sixteen payloads out of a seventeen field scan: every line
+// came back short and the bench compared nothing at all.
+//
 // It writes every block of the file at its own address, then reads every address back and compares the sixteen
 // payloads and the scale. A block RAM with a registered read answers one clock after `rd_en`, so the stimulus
 // moves on the falling edge and the comparison happens on the next falling edge.
@@ -32,6 +36,7 @@ module tb_tile_mem
   always #5 clk = ~clk;
 
   int          fd, n, checks = 0, fails = 0;
+  bit          first = 1'b1;
   int          a;
   logic [7:0]  s;
   int          p [BLOCK];
@@ -45,9 +50,13 @@ module tb_tile_mem
     if (fd == 0) $fatal(1, "%s: cannot open %s. Run it from the rtl/ directory.", NAME, VEC);
     @(negedge clk);
     while (!$feof(fd)) begin
-      n = $fscanf(fd, "%d %h %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d\n",
+      n = $fscanf(fd, "%d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d\n",
                   a, s, p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7],
                   p[8], p[9], p[10], p[11], p[12], p[13], p[14], p[15]);
+      if (first) begin
+        first = 1'b0;
+        $display("NOTE %s first scan returned %0d: addr %0d scale %0d payload0 %0d", NAME, n, a, s, p[0]);
+      end
       if (n == 18) begin
         wr_addr  = AW'(a);
         wr_scale = s;
@@ -61,7 +70,7 @@ module tb_tile_mem
 
     fd = $fopen(VEC, "r");
     while (!$feof(fd)) begin
-      n = $fscanf(fd, "%d %h %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d\n",
+      n = $fscanf(fd, "%d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d\n",
                   a, s, p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7],
                   p[8], p[9], p[10], p[11], p[12], p[13], p[14], p[15]);
       if (n == 18) begin
@@ -85,6 +94,10 @@ module tb_tile_mem
     end
     $fclose(fd);
 
+    if (checks == 0) begin
+      fails++;
+      $display("FAIL %s: no block was read, so this bench proves nothing", NAME);
+    end
     if (fails == 0) $display("%s PASS: %0d checks, 0 failures", NAME, checks);
     else            $display("%s FAIL: %0d checks, %0d failures", NAME, checks, fails);
     if (fails != 0) $fatal(1, "%s gate failed", NAME);
