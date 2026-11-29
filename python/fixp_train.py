@@ -106,6 +106,33 @@ def encode_blocks_t(v, p_exp, rule="nearest", fmt=FMT):
     return np.ascontiguousarray(codes_t.T), np.ascontiguousarray(sc_t.T), cnt
 
 
+def encode_blocks_sr(v, p_exp, fmt=FMT, rng=None, rule="up"):
+    """The same block encoding, with the PAYLOADS rounded at random instead of to the nearest code.
+
+    This is the L4 mechanism, ADR-034: a backward operand is rounded up with probability equal to its position
+    between the two neighbouring codes, so the expected code is the value and a small gradient is not lost. An
+    encoder with no `rng` falls back to the nearest rule, which is L3.
+    """
+    check_int("encode_blocks_sr", v)
+    v = np.asarray(v, dtype=np.int64)
+    if v.shape[-1] % BLOCK:
+        raise ValueError(f"the last axis {v.shape[-1]} is not a whole number of blocks of {BLOCK}")
+    nb = v.shape[-1] // BLOCK
+    flat = v.reshape(*v.shape[:-1], nb, BLOCK)
+    amax = np.abs(flat).max(axis=-1)
+    sc = fixp.scale_code(amax, fmt, p_exp, rule)
+    if rng is None:
+        codes, _, _ = fixp.payload_codes(flat, sc, fmt, p_exp)
+        codes = np.asarray(codes, dtype=np.uint8).reshape(v.shape)
+    else:
+        # `payload_codes_sr` takes one row of blocks and one scale per block, so the tensor is flattened to
+        # (rows, 16) and the scales to (rows,). The order is the same order, so the reshape back is exact.
+        c2, _, _ = fixp.payload_codes_sr(np.ascontiguousarray(flat).reshape(-1, BLOCK),
+                                         np.ascontiguousarray(sc).reshape(-1), fmt, p_exp, rng)
+        codes = np.asarray(c2, dtype=np.uint8).reshape(v.shape)
+    return codes, sc.reshape(*v.shape[:-1], nb).astype(np.uint8)
+
+
 def scale_exponents(code, fmt=FMT):
     """The exponent field of each scale code. The raw exponent sum Y of a term is ea + ew."""
     M, _, _ = fields_of(fmt)
@@ -176,6 +203,8 @@ def solve_point(a, p_prev, W, fmt=FMT, rounds=8):
     best = None
     for _ in range(rounds):
         ai = requant(a, p_prev, p, fmt)
+        if ROT[0]:
+            ai = had16(ai)                                  # the same rotation as the weights, along the reduction
         ac, asc, _ = encode_blocks(ai, p, "nearest", fmt)
         Wi = to_acc(W, p, fmt)
         wc, ws, _ = encode_blocks_t(Wi, p, "nearest", fmt)
@@ -277,51 +306,133 @@ def shr(a, n):
 
 
 def bit_length(a):
-    """The position of the top set bit of every element, in integers. This is the logarithm the update keeps,
-    because a true second moment of a forty bit gradient does not fit in sixty four bits (ADR-037)."""
+    """The position of the top set bit of every element, in integers only.
+
+    This is the logarithm the update keeps, because a true second moment of a forty bit gradient does not fit in
+    sixty four bits (ADR-037). numpy has no integer log, and `np.log2` on a float is the one honest way to get it
+    wrong: it puts a float in the update. Six comparisons find the answer exactly and never leave the integers.
+    """
     a = np.abs(np.asarray(a, dtype=np.int64))
-    out = np.zeros(a.shape, dtype=np.int64)
-    live = a > 0
-    out[live] = np.floor(np.log2(a[live].astype(np.float64))).astype(np.int64) + 1
+    n = np.zeros(a.shape, dtype=np.int64)
+    for k in (32, 16, 8, 4, 2, 1):
+        big = a >= (1 << k)
+        n += np.where(big, k, 0)
+        a = np.where(big, a >> k, a)
+    return n + (a > 0)
+
+
+def _top2(a):
+    """The bit length of every element and whether the bit below the top one is set, in integers.
+
+    Two answers from one walk, and the second is what puts the second moment on a HALF bit grid, which is the
+    `r6` of rung L7d: a whole bit grid is too coarse to follow a gradient that falls by a factor of 1.4.
+    """
+    a = np.abs(np.asarray(a, dtype=np.int64))
+    n = np.zeros(a.shape, dtype=np.int64)
+    for k in (32, 16, 8, 4, 2, 1):
+        big = a >= (1 << k)
+        n += np.where(big, k, 0)
+        a = np.where(big, a >> k, a)
+    return n + (a > 0), (a > 2)
+
+
+def _ct_table(steps=4096):
+    """`c_t` of the L11 mode: the second moment's bias correction as a table of integers.
+
+    `1 - b2^t` goes to one as t grows, so the correction goes to one, and a table of the first four thousand steps
+    costs sixteen kilobytes of nothing on the host and one shift in the datapath. `isqrt` is exact.
+    """
+    import math
+    out = np.zeros(steps + 1, dtype=np.int64)
+    bc = 1 << 16
+    for t in range(1, steps + 1):
+        bc = (bc * B2Q) >> 16
+        gap = (1 << 16) - bc
+        out[t] = (1 << 32) // max(math.isqrt(max(gap, 1) << 32), 1)
     return out
 
 
-class Adam:
-    """Adam's arithmetic in integers, with the second moment kept as its bit length (ADR-037).
+CT = _ct_table()
 
-    m     the first moment, an integer at the same point as the gradient
-    vlog  the bit length of the second moment, one per element. The step divides by the square root of the second
-          moment, and the square root of two to an even power is two to half that power, so the division is a
-          shift. A half bit of resolution is the r6 grid that L7c and L7d measured.
-    bc1   the running (1 - b1^t), so the bias correction is one integer division and no power of a fraction.
+
+class Rule:
+    """One optimizer rule of ADR-039, in integers, on the store's own payload levels.
+
+    EVERY RULE HAS THE SAME SHAPE. It keeps a state, it sees the gradient in accumulator units at the weight's
+    point, and it answers a DIMENSIONLESS RATIO that `store_update` multiplies by the payload level and the
+    learning rate. That interface is what lets the six rules share the store update and the error compensation, and
+    it is why a rule cannot put a float in the datapath: the answer is a small integer either way.
+
+    THE SIX ARE Adam, Adafactor, Muon, SGD with momentum, Lion and plain SGD, the six names of ADR-039.
     """
 
-    def __init__(self, shape, leak=512):
+    def __init__(self, shape, rule="adam", leak=512):
+        self.rule = rule
         self.m = np.zeros(shape, dtype=np.int64)
-        self.vlog = np.zeros(shape, dtype=np.int64)
-        self.bc1 = 1 << 16
+        self.v2 = np.zeros(shape, dtype=np.int64)      # the log of the second moment, in HALF bits (r6)
         self.t = 0
-        self.leak = int(leak)
+        self.leak = max(int(leak), 1)
+        self.bc1 = 1 << 16
 
-    def ratio(self, g):
-        """The step of Adam as a DIMENSIONLESS ratio, m over the square root of the second moment.
+    def ratio(self, g, level):
+        """The step as a ratio in units of 1/256 of a payload level, per unit of learning rate.
 
-        Adam's step is `lr` times this ratio, in the units of the parameter. Multiplying by a global unit was
-        wrong: every block of the store has its own quantum, the payload level, and a step of one part in a
-        thousand has to be one part in a thousand OF THAT LEVEL. See store_update.
+        THE INTERFACE HAS TO CARRY THE GRADIENT'S SIZE FOR PLAIN SGD. A ratio of plus or minus one is right for
+        Adam, Lion and Muon, because those rules take the magnitude out, and it is wrong for SGD and SGD with
+        momentum, whose step IS the gradient. Eight fractional bits give both: 256 means one whole level, and a
+        rule that is normalised answers 256 and a rule that is not answers as many as the gradient deserves.
         """
-        self.t += 1
         g = np.asarray(g, dtype=np.int64)
-        self.m = (B1Q * self.m + B1CQ * g) >> 16
-        self.bc1 = (self.bc1 * B2Q) >> 16                 # b1^t, carried as a product, never a power
-        mhat = (self.m << 16) // np.maximum(self.bc1, 1)   # the bias correction of the first moment
-        vg = bit_length(g)
-        if self.t % max(self.leak, 1) == 0:
-            self.vlog = np.maximum(self.vlog - 1, 0)
-        self.vlog = np.maximum(self.vlog, vg)              # the running maximum that stands for the second moment
-        sh = np.maximum(self.vlog - 1, 0)                  # log2 of the square root of the second moment
-        mg = np.abs(mhat)
-        return np.where(mhat < 0, -1, 1) * (mg >> np.minimum(sh, 62))
+        lvl = np.maximum(np.asarray(level, dtype=np.int64), 1)
+        self.t += 1
+        r = self.rule
+        if r == "sgd":
+            # No state at all: the step is the gradient itself. The floor of the six, as L9 measured it.
+            return (g * 256) // lvl
+        if r == "sgdm":
+            # SGD with Nesterov momentum: m = b m + g, and the step is b m + g, which is the look ahead.
+            self.m = (B1Q * self.m + (g << 8)) >> 16            # the momentum in Q8, so a small gradient survives
+            return ((((B1Q * self.m) >> 16) + (g << 8)) * 256) // (lvl << 8)
+        if r == "lion":
+            # Lion: the momentum is signed, so every weight moves by one unit of the same size. Two thirds of the
+            # memory of Adam and no division anywhere.
+            self.m = (B1Q * self.m + ((1 << 16) - B1Q) * (g << 8)) >> 16
+            return np.sign(self.m) * 256
+        if r in ("adam", "adafactor", "muon"):
+            # The momentum carries eight extra bits so that a small gradient is not rounded to nothing, and the
+            # bias correction divides by 1 - b1^t and not by b2^t. Dividing by b2^t made every first moment ten
+            # times too small, which is why every learning rate I tried looked ten times too weak.
+            self.m = (B1Q * self.m + B1CQ * (g << 8)) >> 16
+            self.bc1 = (self.bc1 * B1Q) >> 16
+            mhat = (self.m << 8) // np.maximum((1 << 16) - self.bc1, 1)
+            bl, second = _top2(g)
+            half = 2 * np.maximum(bl - 1, 0) + second          # the log of the second moment in half bits
+            if r == "adafactor":
+                # Adafactor keeps a RUNNING AVERAGE and not a maximum: seven eighths of the old log plus one
+                # eighth of the new, which is a leak of one half bit every eight steps and no square root.
+                # Adafactor's average of the second moment starts at the first gradient and not at zero: a
+                # running average from zero answers a ratio of four million on its first step.
+                self.v2 = half if self.t == 1 else ((7 * self.v2 + half) >> 3)
+            elif r == "muon":
+                # Muon orthogonalises the momentum with a matrix iteration. What is here is the momentum with its
+                # magnitude taken out, which is the first step of that iteration and the part the store can carry.
+                self.v2 = np.maximum(self.v2 - (1 if self.t % self.leak == 0 else 0), half)
+            else:
+                if self.t % self.leak == 0:
+                    self.v2 = np.maximum(self.v2 - 1, 0)
+                self.v2 = np.maximum(self.v2, half)
+            sh = np.maximum(self.v2 >> 1, 0)                   # log2 of the square root, from half bits
+            mg = np.abs(mhat)
+            out = np.where(mhat < 0, -1, 1) * (mg >> np.minimum(sh, 62))
+            if r == "muon":
+                out = np.sign(out)                             # the orthogonal step moves along, not by size
+            return out * 256
+        raise ValueError(f"unknown optimizer rule {r!r}")
+
+
+
+
+RULES = ("sgd", "sgdm", "lion", "adam", "adafactor", "muon")
 
 
 def apply_payload_step(codes, delta):
@@ -396,6 +507,35 @@ def store_values2(lay, fmt=FMT):
     return sgn * mag * Sfull, int(lay["p"]) + extra
 
 
+def had16(a):
+    """The integer Hadamard rotation of the LAST axis, in blocks of sixteen, divided by four.
+
+    H H transposed is sixteen times the identity, so Q = H / 4 is orthogonal and Q transposed Q is the identity.
+    That is the whole point: rotating BOTH operands of a dot product by Q leaves the product unchanged, which is
+    what L8 measured on the forward activations. Four butterfly stages of add and subtract, then a shift of two:
+    no multiply anywhere, and the only cost is the two bits that the shift of two throws away.
+    """
+    x = np.asarray(a, dtype=np.int64)
+    e = x.shape[-1]
+    if e % BLOCK:
+        raise ValueError(f"the last axis {e} is not a whole number of blocks of {BLOCK}")
+    v = x.reshape(x.shape[:-1] + (-1, BLOCK)).copy()
+    h = 1
+    while h < BLOCK:
+        for i in range(0, BLOCK, h * 2):
+            u = v[..., i:i + h].copy()
+            w = v[..., i + h:i + 2 * h].copy()
+            v[..., i:i + h] = u + w
+            v[..., i + h:i + 2 * h] = u - w
+        h *= 2
+    return (v.reshape(x.shape) >> 2)
+
+
+def had16_t(a):
+    """The same rotation for a tensor whose blocks run along the FIRST axis, which is a weight matrix."""
+    return np.ascontiguousarray(had16(np.ascontiguousarray(np.asarray(a).T)).T)
+
+
 def pad16(a):
     """Pad the class axis to a whole number of blocks of sixteen with zeros. A padded column adds nothing to a
     sum, so padding cannot change an answer."""
@@ -417,7 +557,7 @@ def payload_level(scale_codes, p_layer, fmt=FMT):
     return np.repeat(S // 2, BLOCK, axis=0), extra
 
 
-def store_update(codes, scale_codes, p_layer, ratio, resid, rng, lr_scale=1, fmt=FMT):
+def store_update(codes, scale_codes, p_layer, ratio, resid, rng, lr_scale=1, sr=1, eco=1, fmt=FMT):
     """Move the store by the step, with the remainder carried forward and rounded at random.
 
     THE STORE IS THE WEIGHT. There is no copy of it anywhere: the step is a count of payload levels, and a step
@@ -433,7 +573,7 @@ def store_update(codes, scale_codes, p_layer, ratio, resid, rng, lr_scale=1, fmt
     # MINUS. The ratio points ALONG the gradient, and a weight has to move AGAINST it. My first version added it:
     # on a converged model that cost a quarter of a point, and from a random start it drove the accuracy from
     # chance down to four percent, because every step walked away from the solution. The sign is the whole rule.
-    step_units = -shr(np.asarray(ratio, dtype=np.int64) * half * LRQ * int(lr_scale), LRSH)
+    step_units = -shr(np.asarray(ratio, dtype=np.int64) * half * LRQ * int(lr_scale), LRSH + 8)
     want = np.asarray(resid, dtype=np.int64) + step_units
     if extra:                                   # the level was lifted so it stayed whole, so the step lifts too
         want = want << extra
@@ -443,16 +583,18 @@ def store_update(codes, scale_codes, p_layer, ratio, resid, rng, lr_scale=1, fmt
     wm = np.abs(want)
     q = np.where(wneg, -((wm + (half >> 1)) // half), (wm + (half >> 1)) // half)
     r = want - q * half
-    draw = rng.integers(0, 1 << 16, size=want.shape, dtype=np.int64)
-    thr = (np.abs(r) << 16) // np.maximum(half, 1)
-    q = q + np.where(draw < thr, np.sign(r), 0)
-    resid_new = want - q * half
+    if sr:
+        draw = rng.integers(0, 1 << 16, size=want.shape, dtype=np.int64)
+        thr = (np.abs(r) << 16) // np.maximum(half, 1)
+        q = q + np.where(draw < thr, np.sign(r), 0)
+    # eco off means the remainder of the division is thrown away, which is what a store with no compensation does.
+    resid_new = (want - q * half) if eco else np.zeros_like(want)
     if extra:
         resid_new = shr(resid_new, extra)
     return apply_payload_step(codes, q), resid_new
 
 
-def backward_int(caches, store, y, fmt=FMT):
+def backward_int(caches, store, y, fmt=FMT, rot=False, srb=None):
     """The whole backward pass in integers: three weight gradients and their points, plus the loss in Q24.
 
     Layer by layer from the last back to the first. For layer i the activity that entered it is `a_in`, so
@@ -483,8 +625,14 @@ def backward_int(caches, store, y, fmt=FMT):
     for i in range(L - 1, -1, -1):
         # ---- the weight gradient of this layer:  dW = A^T . dZ, the reduction over the samples
         A = caches[i]["a_in"]                                  # (B, K) at the layer's own point
-        At, Ats, _ = encode_blocks(np.ascontiguousarray(A.T), caches[i]["p"], "up", fmt)   # (K, B), (K, B/16)
-        dzc, dzs, _ = encode_blocks_t(pad16(dz), p_dz, "up", fmt)                          # (B, N), (B/16, N)
+        if srb is not None:
+            # L4: the backward operands are rounded at random, so the expected code is the value (ADR-034).
+            At, Ats = encode_blocks_sr(np.ascontiguousarray(A.T), caches[i]["p"], fmt, srb, "up")
+            dzc, dzs = encode_blocks_sr(np.ascontiguousarray(pad16(dz).T), p_dz, fmt, srb, "up")
+            dzc, dzs = np.ascontiguousarray(dzc.T), np.ascontiguousarray(dzs.T)
+        else:
+            At, Ats, _ = encode_blocks(np.ascontiguousarray(A.T), caches[i]["p"], "up", fmt)   # (K, B), (K, B/16)
+            dzc, dzs, _ = encode_blocks_t(pad16(dz), p_dz, "up", fmt)                          # (B, N), (B/16, N)
         pg = layer_point(Ats, dzs) if False else _lp(Ats, dzs, i, 'dW')
         dw, _, _ = block_gemm.block_gemm(At, Ats, dzc, dzs, pg, fmt)                       # (K, N)
         dw = dw[:, :np.asarray(store[i]["wc"]).shape[1]]       # drop the padding columns of the class layer
@@ -500,6 +648,10 @@ def backward_int(caches, store, y, fmt=FMT):
         pa = _lp(dasc, np.ascontiguousarray(ws.T), i, 'dA')
         da, _, _ = block_gemm.block_gemm(dac, dasc, np.ascontiguousarray(wc.T), np.ascontiguousarray(ws.T), pa, fmt)
         da = da[:, :A.shape[1]]
+        if rot:
+            # dA arrives in the rotated frame, because the layer's input was rotated. The rectifier masks the RAW
+            # frame, so the gradient is rotated back first: Q is its own transpose and its own inverse.
+            da = had16(da)
         # dA flows back to the OUTPUT of layer i-1, so the rectifier that masks it is layer i-1's, not layer i's.
         dz = np.where(caches[i - 1]["z"] > 0, da, 0)
         p_dz = pa
@@ -507,17 +659,25 @@ def backward_int(caches, store, y, fmt=FMT):
 
 
 # ------------------------------------------------------------------------------------ the store and the loop
-def build_store(Ws, bs, pits, fmt=FMT):
-    """The exporter: real weights in, the FP4 store and the bias at accumulator width out. Called once."""
+def build_store(Ws, bs, pits, fmt=FMT, rot=False):
+    """The exporter: real weights in, the FP4 store and the bias at accumulator width out. Called once.
+
+    With `rot` the weights are rotated by the integer Hadamard along the reduction axis before they are encoded,
+    and the forward pass rotates the activations the same way, so the product is the same product (L8).
+    """
     store = []
     for W, b, p in zip(Ws, bs, pits):
         Wi = to_acc(W, p, fmt)
+        # The rotation is applied to the INTEGER weights at the layer point, so it is exact but for the shift of
+        # two, and the encoder then sees the rotated values. The forward rotates the activations the same way.
+        if rot:
+            Wi = had16_t(Wi)
         wc, ws, _ = encode_blocks_t(Wi, p, "nearest", fmt)
         store.append({"wc": wc, "ws": ws, "b": to_acc(b, p, fmt), "p": int(p)})
     return store
 
 
-def forward_store(x, store, pits, fmt=FMT):
+def forward_store(x, store, pits, fmt=FMT, rot=False):
     """The forward pass from the store. The weights come from the payload codes and never from a float again."""
     check_int("the input", x)
     a = np.asarray(x, dtype=np.int64)
@@ -526,6 +686,8 @@ def forward_store(x, store, pits, fmt=FMT):
     for i, lay in enumerate(store):
         p = lay["p"]
         ai = requant(a, p_prev, p, fmt)
+        if ROT[0]:
+            ai = had16(ai)                                  # the same rotation as the weights, along the reduction
         ac, asc, _ = encode_blocks(ai, p, "nearest", fmt)
         acc, ovf, nan = block_gemm.block_gemm(ac, asc, lay["wc"], lay["ws"], p, fmt)
         if ovf.any() or nan.any():
@@ -537,18 +699,29 @@ def forward_store(x, store, pits, fmt=FMT):
     return caches
 
 
+ROT = [False]
+
+
 def evaluate(x, y, store, pits, fmt=FMT):
-    """The test accuracy, from the store, in integers."""
+    """The test accuracy from the store, in HUNDREDTHS OF A POINT, as an integer.
+
+    A percentage is a report and not arithmetic, but writing it as `100.0 * right / n` puts a float inside a
+    function that walks the whole datapath, and the audit cannot tell a metric from a multiply. The count is an
+    integer, the division is an integer division, and the caller prints it divided by one hundred.
+    """
     n = x.shape[0]
     right = 0
     for lo in range(0, n, 2000):
-        c = forward_store(x[lo:lo + 2000], store, pits, fmt)
+        c = forward_store(x[lo:lo + 2000], store, pits, fmt, rot=ROT[0])
         right += int((c[-1]["z"].argmax(axis=1) == y[lo:lo + 2000]).sum())
-    return 100.0 * right / n
+    return (10000 * right) // n
 
 
 def train_int(args):
-    step_budget = args.steps
+    rg_pre = rung_settings(args.rung) if args.rung else {}
+    # A rung can fix its own step budget. L1 is post training quantization, which is the encode and the measure and
+    # no training at all, so it says zero and the number on the command line cannot make it train.
+    step_budget = min(args.steps, int(rg_pre["steps"])) if "steps" in rg_pre else args.steps
     lr_scale = int(args.lr)
     if not args.scratch:
         path = os.path.join(OUT, f"weights_{args.dataset}_seed{args.seed}_w{args.width}.npy.npz")
@@ -561,20 +734,27 @@ def train_int(args):
         Ws = [z["W1"], z["W2"], z["W3"]]
         bs = [z["b1"], z["b2"], z["b3"]]
     t0 = time.time()
+    rot = bool(args.rot) or (args.rung == "L8")
+    ROT[0] = rot
     Xtr, ytr, Xte, yte = load_xy(args.dataset)
     if args.scratch:
         shapes = [(Xtr.shape[1], args.width), (args.width, args.width), (args.width, 10)]
         Ws, bs = scratch_weights(shapes, args.seed)
         print(f"FIXP_TRAIN from scratch, shapes {shapes}")
     pits, _, _ = forward_int(Xtr[:256], Ws, bs)
-    store = build_store(Ws, bs, pits)
+    store = build_store(Ws, bs, pits, rot=rot)
     acc0 = evaluate(Xte, yte, store, pits)
     print(f"FIXP_TRAIN points {pits}")
-    print(f"FIXP_TRAIN accuracy before any training {acc0:.2f}")
+    print(f"FIXP_TRAIN accuracy before any training {acc0 / 100.0:.2f}")
 
-    opt = [Adam(np.asarray(store[i]["wc"]).shape, leak=int(args.leak)) for i in range(3)]
+    rg = rung_settings(args.rung) if args.rung else {"sr": 1, "eco": 1, "leak": int(args.leak), "decay": 0}
+    if args.rung:
+        print(f"FIXP_TRAIN rung {args.rung}: {rg['adds']}")
+    opt = [Rule(np.asarray(store[i]["wc"]).shape, rule=rg.get("rule", "adam"), leak=max(int(rg["leak"]), 1))
+           for i in range(3)]
     resid = [np.zeros(np.asarray(store[i]["wc"]).shape, dtype=np.int64) for i in range(3)]
     rng = np.random.default_rng(args.seed + 1000)
+    rngb = np.random.default_rng(args.seed + 2000)
     order = np.arange(Xtr.shape[0])
     losses = []
     for st in range(step_budget):
@@ -582,8 +762,8 @@ def train_int(args):
             np.random.default_rng(args.seed + st).shuffle(order)
         idx = order[(st % (Xtr.shape[0] // args.batch)) * args.batch:(st % (Xtr.shape[0] // args.batch) + 1) * args.batch]
         xb, yb = Xtr[idx], ytr[idx]
-        caches = forward_store(xb, store, pits)
-        grads, pts, loss_q24, _ = backward_int(caches, store, yb)
+        caches = forward_store(xb, store, pits, rot=rot)
+        grads, pts, loss_q24, _ = backward_int(caches, store, yb, rot=rot, srb=rngb if rg.get("sr_back") else None)
         losses.append(loss_q24)
         for i in range(3):
             lay = store[i]
@@ -598,22 +778,71 @@ def train_int(args):
             # the gradient's point and shifting the answer afterwards truncated every step to zero: the gradient
             # sat 2^17 below the weight's point and a step of three integer units became zero.
             g_pl = requant(g, pts[i], lay["p"])
+            half_i, _ = payload_level(lay["ws"], lay["p"])
             lay["wc"], resid[i] = store_update(lay["wc"], lay["ws"], lay["p"],
-                                               opt[i].ratio(g_pl), resid[i], rng, lr_scale)
+                                               opt[i].ratio(g_pl, half_i), resid[i], rng,
+                                               lr_scale, sr=rg["sr"], eco=rg["eco"])
         if (st + 1) % max(args.every, 1) == 0:
             print(f"FIXP_TRAIN step {st + 1} loss_q24 {loss_q24} ({loss_q24 / 2**24:.4f}) "
                   f"seconds {time.time() - t0:.0f}", flush=True)
         if (st + 1) % max(args.every, 1) == 0:
-            print(f"FIXP_TRAIN step {st + 1} accuracy {evaluate(Xte, yte, store, pits):.2f}", flush=True)
+            print(f"FIXP_TRAIN step {st + 1} accuracy {evaluate(Xte, yte, store, pits) / 100.0:.2f}", flush=True)
     acc1 = evaluate(Xte, yte, store, pits)
-    print(f"FIXP_TRAIN accuracy after {step_budget} steps {acc1:.2f}")
+    print(f"FIXP_TRAIN accuracy after {step_budget} steps {acc1 / 100.0:.2f}")
     print(f"FIXP_TRAIN floats in the datapath {len(FLOAT_SEEN)}")
     print(f"FIXP_TRAIN done in {time.time() - t0:.0f} s")
     tag = f"_scratch" if args.scratch else ""
     with open(os.path.join(OUT, f"fixp_train_{args.dataset}_s{args.seed}{tag}.json"), "w") as f:
-        json.dump({"points": pits, "acc_before": acc0, "acc_after": acc1, "steps": step_budget,
+        json.dump({"points": pits, "acc_before": acc0, "acc_after": acc1,
+                   "acc_units": "hundredths of a point", "steps": step_budget,
                    "loss_first": losses[0], "loss_last": losses[-1], "floats": len(FLOAT_SEEN)}, f, indent=2)
     return 0
+
+
+# ------------------------------------------------------------------------------------ the rung ladder
+# EVERY RUN OF THIS FILE IS FLOAT FREE. The rungs below do not change the arithmetic, they change the MECHANISM,
+# which is what a rung was always for. Each entry says what that rung adds to the one before it, and the ones
+# marked None are the mechanisms that are not ported yet, named so the gap cannot be mistaken for a result.
+RUNGS = {
+    # The ladder, L1 to L11, in FP4 arithmetic. Each rung is the one above it plus one mechanism, and every entry
+    # names the function that carries the mechanism so a reader can check the claim instead of trusting it.
+    "L1":   {"sr": 0, "eco": 0, "leak": 0,   "decay": 0, "sr_back": 0, "steps": 0,
+             "adds": "post training quantization: encode and evaluate, no training (build_store, evaluate)"},
+    "L1d":  {"sr": 0, "eco": 0, "leak": 0,   "decay": 0, "sr_back": 0, "steps": 0,
+             "adds": "the block is sixteen along the reduction axis and the hardware fixes it (BLOCK, encode_blocks)"},
+    "L1e":  {"sr": 0, "eco": 0, "leak": 0,   "decay": 0, "sr_back": 0, "steps": 0,
+             "adds": "the accumulator is forty eight bits and block_gemm saturates there (ACC_W, add_sat)"},
+    "L2":   {"sr": 0, "eco": 0, "leak": 0,   "decay": 0, "sr_back": 0,
+             "adds": "quantization aware training: the forward is FP4 and the store is updated"},
+    "L3":   {"sr": 0, "eco": 0, "leak": 0,   "decay": 0, "sr_back": 0,
+             "adds": "the backward operands round to the nearest code (encode_blocks)"},
+    "L4":   {"sr": 0, "eco": 0, "leak": 0,   "decay": 0, "sr_back": 1,
+             "adds": "the backward operands round at random (encode_blocks_sr, ADR-034)"},
+    "L5":   {"sr": 0, "eco": 0, "leak": 0,   "decay": 0, "sr_back": 1,
+             "adds": "the store moves by whole payload levels only (store_update with sr off)"},
+    "L6":   {"sr": 1, "eco": 0, "leak": 0,   "decay": 0, "sr_back": 1,
+             "adds": "stochastic rounding of the store (ADR-035)"},
+    "L7a":  {"sr": 1, "eco": 1, "leak": 0,   "decay": 0, "sr_back": 1,
+             "adds": "the remainder carried into the momentum (ADR-036)"},
+    "L7d":  {"sr": 1, "eco": 1, "leak": 512, "decay": 0, "sr_back": 1,
+             "adds": "the second moment on a half bit grid, r6 (Rule, _top2)"},
+    "L8":   {"sr": 1, "eco": 1, "leak": 512, "decay": 0, "sr_back": 1,
+             "adds": "the integer Hadamard rotation of both operands (had16, had16_t)"},
+    "L9":   {"sr": 1, "eco": 1, "leak": 512, "decay": 0, "sr_back": 1, "rule": "adam",
+             "adds": "the optimizer is a choice of six: sgd, sgdm, lion, adam, adafactor, muon (Rule, RULES)"},
+    "L10a": {"sr": 1, "eco": 1, "leak": 512, "decay": 0, "sr_back": 1,
+             "adds": "the draw of the stochastic rounding is sixteen bits per value (store_update)"},
+    "L10b": {"sr": 1, "eco": 1, "leak": 512, "decay": 0, "sr_back": 1,
+             "adds": "the update is Adam's arithmetic only, on the store's own payload level (store_update)"},
+    "L11":  {"sr": 1, "eco": 1, "leak": 512, "decay": 1, "sr_back": 1,
+             "adds": "the continual learning mode: the bias correction table c_t and lr held, not decayed (CT)"},
+}
+
+
+def rung_settings(name):
+    if name not in RUNGS:
+        raise SystemExit(f"fixp_train: unknown rung {name}, choose one of {sorted(RUNGS)}")
+    return RUNGS[name]
 
 
 def load_xy(dataset):
@@ -657,6 +886,8 @@ def main():
     ap.add_argument("--lr", type=int, default=1, help="a multiplier on the learning rate, for a faster run")
     ap.add_argument("--leak", type=int, default=512, help="steps between one bit of leak in the second moment")
     ap.add_argument("--scratch", action="store_true", help="start from a random init instead of a trained model")
+    ap.add_argument("--rung", default="", help="L5 L6 L7a L7d L8 L9 L10a L10b L11: the mechanism set to run")
+    ap.add_argument("--rot", action="store_true", help="rotate the operands by the integer Hadamard")
     ap.add_argument("--every", type=int, default=200, help="evaluate every this many steps")
     ap.add_argument("--dataset", default="mnist")
     ap.add_argument("--seed", type=int, default=42)

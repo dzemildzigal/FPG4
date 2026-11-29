@@ -241,6 +241,7 @@ def payload_codes_sr(v, code, fmt, p_exp, rng):
     """
     idx, err, clipped, neg, d = _payload_choice(v, code, fmt, p_exp)
     top, d = _grid_times_scale(code, fmt, p_exp)
+
     mag = np.abs(v)
     if np.any(d > 0):
         mag = mag << d
