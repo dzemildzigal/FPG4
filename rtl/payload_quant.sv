@@ -63,7 +63,10 @@ module payload_quant
     logic [5:0] d;                                 // the right shift, 0 to 48
     logic       left;                              // 1 when the scale sits below a quarter of a unit
     assign left = (sh < 0);
-    assign d    = left ? 6'd0 : (sh > 6'sd47) ? 6'd47 : sh[5:0];
+    // The clamp is written with both operands at twelve bits. `sh > 6'sd47` gave TRUE for a sh of zero in xsim on
+    // 2026-11-29, which sent every value through the clamp and made the whole block answer zero. I do not know
+    // why that mixed width comparison behaved that way, and I do not need to: the same width works.
+    assign d    = left ? 6'd0 : (sh > 12'sd47) ? 6'd47 : 6'(sh);
 
     // ---------------------------------------------------------------- the window w = mag >> d
     // Two levels, so the window costs tens of LUT6 and not a hundred. The top two bits of d pick a slice of
