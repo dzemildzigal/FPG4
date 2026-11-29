@@ -213,14 +213,51 @@ accumulator at all, and section 5.6 leaves overflow undefined, so this block cla
 `ovf` flag instead of wrapping silently.
 
 
-### 5.5 The layer accumulator and the LUT counter bug, 2026-11-28
+### 5.5 The layer accumulator, measured 2026-11-28
 
-`acc48` adds one aligned term into a 48-bit register every cycle. It is the first block with a clock.
+**Four forms measured, all through the same 40,215-check gate except the last one.**
 
-| shape | LUT6 | FF | path | levels | gate |
-|-|-:|-:|-:|-:|-|
-| **plain sum, wraps, exports `ovf`** | **98** | 48 | **3.186 ns** | 13 | 20,058 checks, 0 failures, shipped |
-| saturating, rails on overflow | **74** | 48 | 4.468 ns | 14 | 20,058 checks, 0 failures, kept for a decision |
+| form | clear | arithmetic | LUT6 | FF | DSP | path | levels | gate |
+|-|-|-|-:|-:|-:|-:|-:|-|
+| first version | async reset plus clear | wraps | 98 | 48 | 0 | 3.186 ns | 13 | 20,058 checks, 0 failures |
+| one clear, merged into the reset | one signal | wraps | 97 | 48 | 0 | 3.186 ns | 13 | 40,215 checks, 0 failures |
+| **one clear, saturating** | one signal | saturates | **73** | 48 | 0 | 4.344 ns | 14 | **40,215 checks, 0 failures, ships** |
+| one DSP48E1 slice | one signal | wraps | 49 | 0 | 1 | 0.973 ns | 0 | **FAILS, unverified** |
+
+WHAT DZEMO CHANGED AND WHAT IT SAVED. He removed the asynchronous reset and merged the clear into it, and he
+was right on both counts. The register now uses the flip flop's own synchronous reset and its own clock enable,
+so neither control costs a LUT. **98 LUT6 became 73**, which is 25 LUT6 for two lines of code.
+
+SATURATION IS CHEAPER THAN WRAPPING, measured twice. The wrapping form needs 97 LUT6 and the saturating form
+needs 73. Both runs agree. I do not have a gate-level explanation for why the tool prefers the saturating
+form, and it is not a small difference, so it is worth saying plainly: the rule the specification recommends is
+also the smaller circuit.
+
+**SATURATION HAS NO PYTHON REFERENCE, and that is not a slip.** The Python ladder accumulates in float64, and
+float64 holds the exact integer sum of these terms far past 2^53, so the accumulator never overflowed and no
+test case ever arose. The clamps that Python does have are in the optimiser state (`m_clip` at 32767, the two
+injection clamps), not in the accumulator. So the saturation rule is a hardware rule that the reference model
+cannot validate, and the testbench validates it against an explicit 64-bit clamp instead.
+
+THE SLICE FORM IS UNVERIFIED. It synthesizes to 49 LUT6 and one DSP48E1, because the slice holds a 48-bit
+adder and a 48-bit register and the fabric logic left over is the overflow detection. In simulation, however,
+the P register stayed at zero under the accumulate code 0100011 even though the unisim model lists that code
+as valid. Two nearby codes I tried are absent from the model's table, so those failures were expected, but
+this one is not explained. It also cannot saturate at all, because the register sits inside the slice. It stays
+in the repository as a measured alternative and it is not claimed to work.
+
+### 5.6 The LUT counter bug, and the block_sum16 re-measurement
+
+**THE SHAPE COMPARISON SURVIVES THE CORRECTED COUNTER.** `block_sum16_two.sv` held the same sixteen-input sum
+written as a tree of two-addend statements. Through the corrected counter:
+
+| shape | LUT6 | path | levels |
+|-|-:|-:|-:|
+| **four addends per statement, ships** | **121** | **7.223 ns** | **9** |
+| two addends per statement | 131 | 7.664 ns | 10 |
+
+The margin grew from 5 LUT6 to 10 LUT6, so the four-addend rule stands on the right metric and not on the
+broken one.
 
 Spec section 5.6 leaves overflow undefined and section 11 lists saturate-and-count as the recommendation.
 So the shipped block does not decide: it wraps and raises a flag on every overflowing add. The saturating form

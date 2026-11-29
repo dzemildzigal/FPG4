@@ -72,7 +72,18 @@ def work(task):
     label = f"L10B-{letter}"
     path = os.path.join(OUTDIR, f"{label}_{config}_seed{seed}.json")
     if os.path.exists(path):
-        return f"skip {label} {config} {seed}"
+        # THE SKIP TEST CHECKS THE EPOCH COUNT, not only the file name. Found 2026-11-29: three two-epoch
+        # probe results had been copied into a ten-epoch directory, so a ten-epoch arm skipped those three
+        # seeds and reported done with a mixed set of results. A record of the wrong length is not a result
+        # for this run, so it is replaced.
+        try:
+            with open(path, encoding="utf-8") as f:
+                have = len(json.load(f).get("test_acc_q") or [])
+        except Exception:
+            have = -1
+        if have == EPOCHS:
+            return f"skip {label} {config} {seed}"
+        print(f"replacing a {have} epoch record for seed {seed}, this run is {EPOCHS} epochs", flush=True)
     t0 = time.time()
     p, h = l3.train_l3(seed, EPOCHS, 128, X, y, Xt, yt, config, label)
     obj = {"cell": label, "config": config, "seed": seed, "arm": ARM, "intupd": bool(ON),

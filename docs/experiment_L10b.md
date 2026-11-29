@@ -229,3 +229,28 @@ The eight formats of section 2 are Adam's arithmetic. The other five rules reuse
 
 **No rule needs arithmetic that this document does not contain.** That is the ADR-039 claim, and this is the
 first time it has been checked at bit level for one of the six.
+
+## 10. The injection bound, ten seeds, measured 2026-11-29
+
+The bound is `bound = INJ_BOUND * unit` in `int_inject`, with `unit` half of the store's decoded block scale.
+The specification fixes it at **2 payload levels**, which is plus or minus one block scale. The measurement
+says that bound clips real store errors, so the same ten seeds ran again at **64 payload levels**.
+
+All ten seeds, MNIST-1D, width 64, ten epochs, the deployed quantized model at its **last** epoch, which is the
+metric every L10b table uses:
+
+| bound | mean | sd | delta | se | seeds improved |
+|-|-:|-:|-:|-:|-|
+| 2 payload levels (specification) | **83.73** | 1.06 | | | |
+| **64 payload levels** | **85.04** | 0.54 | **+1.32** | 0.27 | **10 of 10** |
+
+Per seed, bound 2 then bound 64: 42 **82.93 to 85.26**, 123 **84.99 to 85.21**, 4242 **83.82 to 85.07**,
+456 **83.08 to 84.54**, 789 **83.11 to 84.19**, 1010 **84.36 to 86.33**, 2020 **84.43 to 85.70**,
+3030 **84.89 to 85.54**, 4040 **84.54 to 85.28**, 424242 **83.90 to 84.70**.
+
+The smallest gain is seed 123 at +0.22 and the largest is seed 1010 at +1.97. **No seed loses.** The clip
+counter at bound 64 reads **0.0000%**, so at that bound the injection does not clip at all.
+
+**This is a measurement and not a decision.** The bound is a specification section 5.10 amendment and Dzemo
+signs it. The evidence: a two-level bound cuts 3.86% of injection errors and costs 1.32 points, and the store
+error it is cutting reaches 32 block scales, not one.
