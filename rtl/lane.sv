@@ -1,0 +1,165 @@
+// lane.sv
+//
+// One building block: a full dot-product lane. It takes one block along the reduction axis and adds that
+// block's contribution into a 48-bit fixed-point accumulator. It is the six measured parts joined, with a
+// register between every pair that does not fit the cycle on its own.
+//
+// WHY THERE ARE FOUR REGISTERS AND NOT ONE. The parts were measured alone, so the sum of the measured paths
+// says where the registers must go. The target period is 8 ns:
+//
+//   payload_mul16  2.070 ns  +  block_sum16  7.223 ns  =  9.293 ns   does NOT fit, so R1 goes between them
+//   block_sum16    7.223 ns  alone                     =  7.223 ns   fits, and scale_prod runs in parallel
+//   term_mul       7.908 ns  alone                     =  7.908 ns   fits, so R2 goes before it
+//   align_shift    5.399 ns  +  acc48        4.344 ns  =  9.743 ns   does NOT fit, so R3 goes between them
+//   acc48          4.344 ns  alone, and it owns the last register
+//
+// THE LATENCY IS FIVE CYCLES and the throughput is one block per cycle. A 49-block reduction of layer 1 takes
+// 49 cycles of input and the answer is ready 5 cycles after the last block.
+//
+// THE POINT `P_EXP` IS THE LAYER'S OWN, AND K0 DOES NOT APPEAR IN IT. One register has one binary point for all
+// the terms, so the point is the smallest exponent sum in that layer. The term's exponent is y = Y + K0 and the
+// point is p = min(Y) + K0, so K0 cancels in E = y - p and the lane subtracts the raw exponent sum only.
+// That is why K0 costs no logic at all.
+//
+// THE EXPONENT SPAN MUST STAY BELOW 127, and E_MAX = 24 makes that true. The offset E = y - P_EXP is
+// non-negative by construction, because P_EXP is the layer minimum. It is formed in 9 bits and clamped to 127
+// so that a wrong point cannot wrap the byte into a small number and hide itself.
+`timescale 1ns/1ps
+
+module lane
+  import fpg4_pkg::*;
+#(
+    parameter scale_fmt_e       FMT   = SCALE_UE6M2,   // UE6M2 by default, UE5M3 also built
+    parameter logic signed [8:0] P_EXP = 9'sd62      // the layer's LOWEST raw exponent sum, Y = ea + eb
+)(
+    input  logic                    clk,
+    input  logic                    clr,        // start a new output element
+    input  logic                    in_valid,   // one block along the reduction axis is present this cycle
+    input  payload_t                ia[BLOCK],  // the sixteen payloads of the block of A
+    input  payload_t                iw[BLOCK],  // the sixteen payloads of the block of B
+    input  scale_t                  sc_a,       // the block scale code of A
+    input  scale_t                  sc_w,       // the block scale code of B
+    output logic signed [ACC_W-1:0] acc,        // the running sum of every term so far
+    output logic                    ovf,        // sticky for this output element: a term or an add was clamped
+    output logic                    acc_valid   // high for one cycle when acc has just taken a block
+);
+
+    // ---------------------------------------------------------------- stage 0: products and scale product
+    prod_t p0[BLOCK];
+    payload_mul16 u_mul (.a(ia), .b(iw), .p(p0));
+
+    p_t   sp;
+    logic sp_nan;
+    scale_prod u_sp (.fmt(FMT), .a(sc_a), .b(sc_w), .p(sp), .nan(sp_nan));
+
+    // The two significands, formed exactly as scale_prod forms them: K plus the mantissa field.
+    logic [3:0] na, nw;
+    always_comb begin : significands
+        unique case (FMT)
+            SCALE_UE6M2: begin
+                na = 4'd4 + {2'b00, sc_a[1:0]};
+                nw = 4'd4 + {2'b00, sc_w[1:0]};
+            end
+            SCALE_UE5M3: begin
+                na = 4'd8 + {1'b0, sc_a[2:0]};
+                nw = 4'd8 + {1'b0, sc_w[2:0]};
+            end
+        endcase
+    end
+
+    // ---------------------------------------------------------------- R1: after the products
+    prod_t      r1_p[BLOCK];
+    logic [6:0] r1_y;
+    logic [3:0] r1_na, r1_nw;
+    logic       r1_nan, r1_v;
+
+    always_ff @(posedge clk) begin : reg1
+        r1_v   <= in_valid;
+        r1_y   <= sp.y;
+        r1_na  <= na;
+        r1_nw  <= nw;
+        r1_nan <= sp_nan;
+        for (int i = 0; i < BLOCK; i++) r1_p[i] <= p0[i];
+    end
+
+    // ---------------------------------------------------------------- stage 1: the block sum
+    s_t s1;
+    block_sum16 u_sum (.p(r1_p), .sum(s1));
+
+    // ---------------------------------------------------------------- R2: after the block sum
+    s_t         r2_s;
+    logic [6:0] r2_y;
+    logic [3:0] r2_na, r2_nw;
+    logic       r2_nan, r2_v;
+
+    always_ff @(posedge clk) begin : reg2
+        r2_s   <= s1;
+        r2_y   <= r1_y;
+        r2_na  <= r1_na;
+        r2_nw  <= r1_nw;
+        r2_nan <= r1_nan;
+        r2_v   <= r1_v;
+    end
+
+    // ---------------------------------------------------------------- stage 2: the term
+    logic signed [U_W-1:0]    t2_u;
+    logic signed [TERM_W-1:0] t2;
+    term_mul u_tm (.s(r2_s), .n_w(r2_nw), .n_x(r2_na), .u(t2_u), .t(t2));
+
+    // ---------------------------------------------------------------- R3: after the term
+    logic signed [TERM_W-1:0] r3_t;
+    logic [6:0]               r3_y;
+    logic                     r3_v, r3_nan;
+
+    always_ff @(posedge clk) begin : reg3
+        r3_t   <= t2;
+        r3_y   <= r2_y;
+        r3_nan <= r2_nan;
+        r3_v   <= r2_v;
+    end
+
+    // ---------------------------------------------------------------- stage 3: the alignment
+    logic signed [8:0]        e9;
+    logic signed [7:0]        e3;
+    logic signed [ACC_W-1:0]  a3;
+    logic                     a3_ovf;
+
+    assign e9 = $signed({2'b00, r3_y}) - P_EXP;                     // non-negative, bounded by the layer span
+    assign e3 = (e9 > 9'sd127) ? 8'sd127 : e9[7:0];                 // clamped so a wrong point cannot wrap
+
+    align_shift u_as (.t(r3_t), .e(e3), .a(a3), .ovf(a3_ovf));
+
+    // ---------------------------------------------------------------- R4: after the alignment
+    logic signed [ACC_W-1:0] r4_a;
+    logic                    r4_ovf, r4_v;
+
+    always_ff @(posedge clk) begin : reg4
+        r4_a   <= a3;
+        r4_ovf <= a3_ovf;
+        r4_v   <= r3_v;
+    end
+
+    // ---------------------------------------------------------------- stage 4: the accumulator
+    logic acc_ovf;
+
+    acc48 u_acc (.clk(clk), .clr(clr), .en(r4_v), .a(r4_a), .acc(acc), .ovf(acc_ovf));
+
+    // The two flags start at zero at declaration, which is what an FPGA register does at power up. A
+    // simulation needs it written down: without it the flag is X and `ovf | (nothing)` stays X for ever.
+    logic ovf_q     = 1'b0;
+    logic valid_q   = 1'b0;
+
+    always_ff @(posedge clk) begin : flags
+        if (clr) begin
+            ovf_q   <= 1'b0;
+            valid_q <= 1'b0;
+        end else begin
+            ovf_q   <= ovf_q | (r4_v & (r4_ovf | acc_ovf));
+            valid_q <= r4_v;
+        end
+    end
+
+    assign ovf       = ovf_q;
+    assign acc_valid = valid_q;
+
+endmodule

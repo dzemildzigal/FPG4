@@ -53,7 +53,7 @@ module tb_payload_mul16;
         a[0] = {1'b0, payload_mag_t'(ai)};
         b[0] = {1'b0, payload_mag_t'(bi)};
         #1;
-        chk(int'(p[0]), MAG[ai] * MAG[bi],
+        chk(int'(p[0]), ((a[0][3] ^ b[0][3]) ? -1 : 1) * MAG[ai] * MAG[bi],
             $sformatf("lane 0, magnitude %0d by %0d", ai, bi));
         $display(" %04b   %04b    %3d     %2d x %2d   %4.1f x %4.1f",
                  a[0], b[0], p[0], MAG[ai], MAG[bi], VAL[ai], VAL[bi]);

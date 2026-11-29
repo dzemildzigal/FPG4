@@ -34,7 +34,7 @@ SEEDS = [42, 4242, 424242]
 DATASET = sys.argv[1] if len(sys.argv) > 1 else "mnist"
 MAX_SAMPLES = 20_000         # the first N test samples, so the run stays short
 MAX_ROWS = 2_000             # rows per chunk, so the (rows, outputs, blocks) integer product stays small
-BITS = (24, 20, 16)          # accumulator widths for E3
+BITS = (48, 24, 20, 16)          # accumulator widths for E3. 48 is the width we built.
 
 CONFIGS = [
     ("UE6M2 amax/6", q.e6m2, "L1b"),
@@ -43,7 +43,7 @@ CONFIGS = [
     ("UE5M3 four6", q.e5m3, "L1c"),
 ]
 
-VARIANTS = ["E0", "E1", "E2", "E3-24", "E3-20", "E3-16", "E4"]
+VARIANTS = ["E0", "E1", "E2", "E3-48", "E3-24", "E3-20", "E3-16", "E4"]
 
 
 def grid(P, table, rule):

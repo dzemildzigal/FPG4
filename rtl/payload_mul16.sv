@@ -21,9 +21,9 @@ module payload_mul16
     // slice the a and b because they are 4-bit payload_t into
     for (genvar i = 0; i < BLOCK; i++) begin : g_mul
         payload_mul u_mul (
-            .a (a[i][PAYLOAD_MAG_W-1:0]), // slice 2:0 because payload_mul expects 3bit values
-            .b (b[i][PAYLOAD_MAG_W-1:0]), // also slice 2:0 for second operand as well
-            .p (p[i])                     // result is 8bits, no need to slice, prod_t is 8-bit type
+            .a (a[i]),   // THE WHOLE 4-BIT CODE. payload_mul needs bit 3 for the sign
+            .b (b[i]),
+            .p (p[i])    // the signed product, 9 bits
         );
     end
 

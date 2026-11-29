@@ -43,13 +43,14 @@ package fpg4_pkg;
   // One payload magnitude times one payload magnitude. The magnitudes are halves from 0 to 12, so the
   // largest product is 12 times 12 = 144, which is 8 bits. The factor of 1/4 that turns halves squared back
   // into payload units is NOT here: it lives in the exponent K0, so there is no divider anywhere.
-  localparam int unsigned PROD_W = 8;
+  localparam int unsigned PROD_W = 9;      // SIGNED, -144 to +144
 
   // The sum of one block of sixteen products. The largest single product is 144, so the largest block sum
   // is 16 times 144 = 2304. That needs 12 bits, and 2304 is the same number as the S_W bound in section 5.5.
-  localparam int unsigned SUM_W = 12;
+  localparam int unsigned SUM_W = 12;      // the magnitude bound of the unsigned sum, kept for reference
+  localparam int unsigned SUM1_W = 11;     // four signed products, |.| <= 576, so 11 bits
   typedef logic [SUM_W-1:0] sum_t;
-  typedef logic [PROD_W-1:0] prod_t;
+  typedef logic signed [PROD_W-1:0] prod_t;
 
   // ===============================================================================================
   // 3. The block scale. 8 bits, two packages. Code 255 is NaN in both. Neither format has a subnormal
@@ -78,6 +79,7 @@ package fpg4_pkg;
   // 4. The exact integer datapath (spec sections 5.1 to 5.5).
   // ===============================================================================================
   localparam int unsigned S_W   = 13;                         // the block sum of 16 payload products, signed, |S| <= 2304
+  typedef logic signed [S_W-1:0] s_t;                         // and its type. It sits here because S_W must come first
   localparam int unsigned P_W   = 14;                         // the scale product P = x * 2^y, never stored
   // P carries TWO fields and they are not one number: a significand x and an exponent y. The two formats
   // split the 14 bits differently, so each field is carried at the width of the format that needs it.

@@ -8,7 +8,7 @@ module tb_block_sum16;
   import fpg4_pkg::*;
 
   prod_t p[BLOCK];
-  sum_t  sum;
+  s_t    sum;
 
   int checks = 0;
   int fails  = 0;
@@ -46,10 +46,10 @@ module tb_block_sum16;
 
     // One lane only. This is the case that catches a wrong index in a generate loop.
     fill(0);
-    p[15] = 8'd144; #1;
+    p[15] = 9'sd144; #1;
     chk(int'(sum), 144, "only lane 15 at the maximum");
     $display(" only lane 15 at 144              sum %0d", sum);
-    p[0] = 8'd144; p[15] = 8'd0; #1;
+    p[0] = 9'sd144; p[15] = 9'sd0; #1;
     chk(int'(sum), 144, "only lane 0 at the maximum");
     $display(" only lane 0 at 144               sum %0d", sum);
 
@@ -57,7 +57,7 @@ module tb_block_sum16;
     for (int n = 0; n < 300; n++) begin
       int want = 0;
       for (int i = 0; i < BLOCK; i++) begin
-        p[i] = prod_t'($urandom_range(144, 0));
+        p[i] = prod_t'($urandom_range(2 * 144, 0) - 144);   // SIGNED, so negatives are covered
         want += int'(p[i]);
       end
       #1;

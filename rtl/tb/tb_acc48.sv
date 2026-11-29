@@ -99,7 +99,11 @@ module tb_acc48;
 `endif
 
     clr = 1; en = 0; a = '0;
-    #12 clr = 0;
+    // THE GLOBAL SET AND RESET. The glbl module holds every unisim register at zero for the first 100 ns of a
+    // simulation. A check that runs in that window reads a register that the GSR is still driving, and that is
+    // exactly what made the DSP48E1 form look broken: its first five vectors ran before the release.
+    #200;
+    clr = 0;
     model = 0;
     chk_val("clear at start");
 

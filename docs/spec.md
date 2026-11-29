@@ -1,6 +1,8 @@
 # FPG4 specification
 
-Version 0.16. Status: **signed by Dzemo on 2026-11-28**. It is the normative version.
+Version 0.17. Status: **amended on Dzemo's instruction of 2026-11-29**. It replaces 0.16 and it is the
+normative version. The two amendments are the accumulator's overflow rule in section 5.6 and the injection
+bound in section 5.10.
 
 Change from 0.15: the training datapath is added, and four decisions that were open are now closed.
 Section 5.9 states the optimizer state format. Section 5.10 states the optimizer arithmetic. Section 5.11
@@ -445,10 +447,22 @@ exponent and no pre-scan. The loss is that a term whose exponent is far below th
 largest term of the same reduction loses low bits, and a term that falls entirely
 below the point adds zero.
 
-**Overflow is not defined.** A register at `F` overflows when the absolute value of
-`C` reaches `2^(p+47)`. This document does not state whether the accumulator wraps or
-saturates. That is an open decision in section 11, with saturate and count as the
-recommendation, because a wrapped accumulator corrupts the output silently.
+**The accumulator saturates.** A register at `F` overflows when the absolute value of
+`C` reaches `2^(p+47)`. An add that overflows holds the rail of the sign of the two
+addends and does not wrap, and the datapath raises a sticky flag that a counter counts.
+
+Saturate is the rule for two reasons. A wrapping accumulator corrupts the output
+silently, which section 11 already said. And the saturating form measured **73 LUT6
+against 97 LUT6** for the wrapping form, out of context on `xc7z020clg400-1`, with both
+forms through the same 40,215-vector gate, so the safer rule is also the smaller
+circuit. The saturating add costs 1.16 ns on a path of 4.344 ns, which still fits the
+8 ns period with 3.7 ns to spare. The measurement is in `rtl-plan.md` section 5.5.
+
+**There is no Python reference for this rule, and the reason is structural.** The
+Python ladder accumulates in float64, which holds these sums exactly, so no run ever
+overflowed. The fixed point model in `l1e_sweep.py` chooses its binary point after it
+sees the data, so its limit is never reached either. A hardware register fixes one
+point per layer and must therefore defend the limit, and that defence is this rule.
 
 **The insurance form: a reference exponent from a pre-scan.** The block with the
 largest E in the group sets the reference, every other block aligns to it, and a
@@ -623,7 +637,7 @@ no square root.
 | `FRAC` | 14 | fractional bits below one payload level |
 | `E_MAX` | 24 octaves, 6 bits | the clamp on the block exponent of `r` |
 | `eps` | **removed** | `E_MAX` replaces it. There is no denominator to floor |
-| the bound on the injection error | plus or minus 2 payload levels, which is plus or minus 1.0 block scale | the largest gap in the payload grid is 2 block scales, and a store that rounds to nearest cannot lose more than half of the gap it sits in, so no weight inside the range can lose more than one block scale. The bound only stops a runaway caused by a clipped weight, and a counter counts every hit |
+| the bound on the injection error | plus or minus **64 payload levels**, which is plus or minus 32 block scales | a runaway guard, not a model of the store. The original derivation of plus or minus 2 assumed that a store error is at most half of a grid gap. The measurement of 2026-11-29 says the store error reaches **32 block scales**, and a two-level bound clips **3.86 percent** of injection errors and costs **1.32 points** on the ruler over ten seeds, worse on **10 of 10**. At 64 levels the clip rate is **0.0000 percent**. A counter counts every hit |
 
 **The step.** `step = m * c_t * 2^e`, where `e = -0.5 * log2(v_max)` of the block and `c_t` comes from
 section 5.12. The weight moves by `p - step`, because Adam subtracts. The step lands in the payload's own
@@ -960,6 +974,7 @@ A randomized Hadamard transform **is in scope**, as of version 0.16. It is the a
 
 | Version | Date | Change |
 | :--- | :--- | :--- |
+| 0.17 | 2026-11-29 | Two amendments on Dzemo's instruction. Section 5.6 decides the accumulator: it saturates and raises a sticky flag. The rule was open, and saturate is now chosen because a wrapping accumulator corrupts the output silently and because the saturating form measures 73 LUT6 against 97. The section also records that this rule has no Python reference, because float64 never overflows and the fixed point model of `l1e_sweep.py` chooses its point after it sees the data. Section 5.10 widens the injection bound from 2 payload levels to 64, which is 32 block scales, because the store error measures up to 32 block scales and the narrow bound costs 1.32 points over ten seeds, 10 of 10 worse. The bound is now a runaway guard only. |
 | 0.16 | 2026-11-27 | The training datapath enters the document. Section 5.9 is the optimizer state format, which stores `r = 1/sqrt(v)` on a logarithmic grid so the square root and the division leave the datapath. Section 5.10 is the optimizer arithmetic, with `FRAC` 14, `E_MAX` 24 in place of `eps`, the 16 by 20 into 36 multiply, the arithmetic shift, and the six counters. Section 5.11 states that all six rules are built and the user chooses one, at the Adam budget. Section 5.12 is the learning rate scalar, which is `c_t` from a 1,280-entry table the PS writes, with `lr` outside the table as one register. Section 4.7 puts the forward activation rotation in the format and reverses section 12 of version 0.15. Section 7.1 streams the store and the state from DDR and makes BRAM a cache. Section 9.1 is the PS boundary. Section 9.2 is the build order. Section 1.1 records the status. The records are ADR-037, ADR-039 to ADR-043. |
 | 0.1 | 2026-10-07 | The format, the exact integer datapath, the error budget, and the experiments. |
 | 0.2 | 2026-10-09 | Experiment E5 sets the guard budget at 12 and the accumulator at T_bits + G + ceil(log2 NB) bits. Experiment E2 sets the rule at `four6` with the absolute-error test. Experiment E8 rejects delayed scaling and keeps the block buffer. The alignment reference is a pre-scan of the group scale codes. The RTL plan is added. |
