@@ -404,7 +404,12 @@ class Rule:
             # times too small, which is why every learning rate I tried looked ten times too weak.
             self.m = (B1Q * self.m + B1CQ * (g << 8)) >> 16
             self.bc1 = (self.bc1 * B1Q) >> 16
-            mhat = (self.m << 8) // np.maximum((1 << 16) - self.bc1, 1)
+            # NO BIAS CORRECTION ON THE FIRST MOMENT. Adam corrects m by 1 - b1^t and v by 1 - b2^t together, and
+            # this rule keeps the second moment as a running MAXIMUM, which needs no correction. Correcting one of
+            # the two inflates the ratio by ten at the start of a run and damages a random start before it learns
+            # anything: L7d measured 6.41 percent where L6 measured 22.28. The momentum's own growth from
+            # (1-b1) g to g is the warm up, and it is exactly what the correction was there to imitate.
+            mhat = self.m >> 8
             bl, second = _top2(g)
             half = 2 * np.maximum(bl - 1, 0) + second          # the log of the second moment in half bits
             if r == "adafactor":
@@ -795,7 +800,7 @@ def train_int(args):
     with open(os.path.join(OUT, f"fixp_train_{args.dataset}_s{args.seed}{tag}.json"), "w") as f:
         json.dump({"points": pits, "acc_before": acc0, "acc_after": acc1,
                    "acc_units": "hundredths of a point", "steps": step_budget,
-                   "loss_first": losses[0], "loss_last": losses[-1], "floats": len(FLOAT_SEEN)}, f, indent=2)
+                   "loss_first": (losses[0] if losses else 0), "loss_last": (losses[-1] if losses else 0), "floats": len(FLOAT_SEEN)}, f, indent=2)
     return 0
 
 
