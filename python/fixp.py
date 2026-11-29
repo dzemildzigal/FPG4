@@ -132,8 +132,21 @@ def scale_code(amax, fmt, p_exp, rule="nearest", target=6):
     return code
 
 
+_SMALL_CACHE = {}
+
+
 def _scale_code_small(amax, fmt, p_exp, rule, target):
-    """The fallback for amax under 128, where a threshold can be a fraction. Exact Python integers only."""
+    """The fallback for amax under 128, where a threshold can be a fraction. Exact Python integers only.
+
+    A MEMORY, because this loop is two hundred and fifty five steps of Python and a block of zeros asks for the
+    same answer millions of times. The keys are the whole argument list, so the answer cannot change: the cache
+    only removes the work. It took the integer forward pass of ten thousand MNIST images from 858 seconds to
+    under a minute.
+    """
+    key = (amax, fmt, p_exp, rule, target)
+    got = _SMALL_CACHE.get(key)
+    if got is not None:
+        return got
     M, _, _ = fields(fmt)
     best, best_diff, best_den = 0, None, 1
     for c in range(255):
@@ -145,7 +158,8 @@ def _scale_code_small(amax, fmt, p_exp, rule, target):
             den <<= -sh
         if rule == "up":
             if num >= amax * den:
-                return c                               # the smallest threshold at or above amax
+                _SMALL_CACHE[key] = c                  # the smallest threshold at or above amax
+                return c
             continue
         diff = abs(amax * den - num)                   # |amax - num/den|, scaled by den
         # The candidates carry different denominators, so the comparison is cross multiplied. Comparing the
@@ -155,6 +169,7 @@ def _scale_code_small(amax, fmt, p_exp, rule, target):
         elif diff * best_den == best_diff * den:
             if c % 2 == 0:                             # a tie takes the even code, spec 4.4 step 2
                 best, best_diff, best_den = c, diff, den
+    _SMALL_CACHE[key] = best
     return best
 
 

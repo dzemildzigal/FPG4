@@ -1,7 +1,12 @@
 // payload_quant.sv
 //
-// One building block: ONE value and the scale code of its block go in, and the 4 bit payload code comes out.
-// No clock, no multiplier, no division.
+// One building block: ONE value and the scale code of its block go in, and the 4 bit payload code comes out, two
+// clocks later. No multiplier, no division.
+//
+// WHY TWO STAGES. Combinational it measured 12.315 ns over 23 levels, which does not meet an eight nanosecond
+// clock. The chain is the shift, the comparisons and the count, and one register between the window and the
+// comparisons cuts it in two. The cost is twenty two flip flops. The encoder pass has sixteen clocks per block
+// to spare, so the extra clock costs nothing at the system level.
 //
 // WHERE IT SITS. This is the quantizer of spec 4.4 step 7. A block of sixteen values becomes one 8 bit scale
 // code and sixteen 4 bit payload codes, and this block does one element of that. Sixteen of them quantize a
@@ -41,19 +46,20 @@ module payload_quant
     parameter scale_fmt_e        FMT   = SCALE_UE6M2,   // the scale format of the layer
     parameter logic signed [8:0] P_EXP = 9'sd62         // the raw exponent sum of the layer point
 )(
-    input  logic signed [ACC_W-1:0] v,      // the value at the point of its layer
-    input  scale_t                  code,   // the 8 bit scale code of its block
-    output payload_t                p,      // the 4 bit payload code, sign in bit 3
-    output logic                    clip,   // 1 means the magnitude is above 6 scale units
-    output logic                    nan     // 1 means the scale code is the NaN code
+    input  logic                    clk,
+    input  logic                    in_valid,   // 1 when v and code carry a value
+    input  logic signed [ACC_W-1:0] v,          // the value at the point of its layer
+    input  scale_t                  code,       // the 8 bit scale code of its block
+    output payload_t                p,          // the 4 bit payload code, sign in bit 3
+    output logic                    clip,       // 1 means the magnitude is above 6 scale units
+    output logic                    nan,        // 1 means the scale code is the NaN code
+    output logic                    out_valid   // 1 when p, clip and nan carry the answer
 );
 
     localparam int unsigned M   = (FMT == SCALE_UE6M2) ? 2 : 3;
     localparam int signed  SH0  = (FMT == SCALE_UE6M2) ? 33 : 18;    // off - bias - M - 2, the two room bits
 
-    assign nan = (code == SCALE_NAN);
-
-    // ---------------------------------------------------------------- the magnitude and the shift down to S
+    // ---------------------------------------------------------------- stage one: the magnitude and the window
     logic [ACC_W-1:0] mag;
     mag48 u_mag (.v(v), .mag(mag));
 
@@ -68,13 +74,33 @@ module payload_quant
     logic        sticky, high;
     norm_window u_win (.x(mag), .sft(sft), .win(win), .sticky(sticky), .high(high));
 
-    // ---------------------------------------------------------------- the seven midpoints, in N units
+    // ---------------------------------------------------------------- the register between the two stages
+    logic [10:0] r_win;
+    logic        r_sticky, r_high;
+    scale_t      r_code;
+    logic        r_sign, r_valid;
+
+    always_ff @(posedge clk) begin
+        if (in_valid) begin
+            r_win    <= win;
+            r_sticky <= sticky;
+            r_high   <= high;
+            r_code   <= code;
+            r_sign   <= v[ACC_W-1];
+            r_valid  <= 1'b1;
+        end
+        else r_valid <= 1'b0;
+    end
+
+    assign out_valid = r_valid;
+
+    // ---------------------------------------------------------------- stage two: the seven midpoints, in N units
     // N = 2^M + m, and every midpoint is N times a small integer, so they are shifts and two term adds.
     logic [9:0] n;
     always_comb begin
         unique case (FMT)
-            SCALE_UE6M2: n = 10'd4 + 10'(code[1:0]);
-            SCALE_UE5M3: n = 10'd8 + 10'(code[2:0]);
+            SCALE_UE6M2: n = 10'd4 + 10'(r_code[1:0]);
+            SCALE_UE5M3: n = 10'd8 + 10'(r_code[2:0]);
         endcase
     end
 
@@ -92,17 +118,17 @@ module payload_quant
     // A midpoint counts as passed when the value is strictly above it, or exactly on it with `sticky` set. That
     // is the tie rule: a tie keeps the lower code.
     logic [6:0] ge;
-    assign ge[0] = (win > b1)  | ((win == b1)  & sticky);
-    assign ge[1] = (win > b3)  | ((win == b3)  & sticky);
-    assign ge[2] = (win > b5)  | ((win == b5)  & sticky);
-    assign ge[3] = (win > b7)  | ((win == b7)  & sticky);
-    assign ge[4] = (win > b10) | ((win == b10) & sticky);
-    assign ge[5] = (win > b14) | ((win == b14) & sticky);
-    assign ge[6] = (win > b20) | ((win == b20) & sticky);
+    assign ge[0] = (r_win > b1)  | ((r_win == b1)  & r_sticky);
+    assign ge[1] = (r_win > b3)  | ((r_win == b3)  & r_sticky);
+    assign ge[2] = (r_win > b5)  | ((r_win == b5)  & r_sticky);
+    assign ge[3] = (r_win > b7)  | ((r_win == b7)  & r_sticky);
+    assign ge[4] = (r_win > b10) | ((r_win == b10) & r_sticky);
+    assign ge[5] = (r_win > b14) | ((r_win == b14) & r_sticky);
+    assign ge[6] = (r_win > b20) | ((r_win == b20) & r_sticky);
 
     // The clip flag is the point above six scale units. `high` means the value is far above the window.
     logic clp;
-    assign clp = high | (win > b24) | ((win == b24) & sticky);
+    assign clp = r_high | (r_win > b24) | ((r_win == b24) & r_sticky);
 
     logic [2:0] cnt;
     assign cnt = 3'(ge[0]) + 3'(ge[1]) + 3'(ge[2]) + 3'(ge[3])
@@ -110,7 +136,10 @@ module payload_quant
 
     // ---------------------------------------------------------------- the answers
     // A NaN block adds nothing to the accumulator, so it carries no payload either. The lane ignores it.
-    assign clip = ~nan & clp;
-    assign p    = nan ? payload_t'(4'd0) : {v[ACC_W-1], clp ? 3'd7 : cnt};
+    logic isnan;
+    assign isnan = (r_code == SCALE_NAN);
+    assign nan   = isnan;
+    assign clip  = ~isnan & clp;
+    assign p     = isnan ? payload_t'(4'd0) : {r_sign, clp ? 3'd7 : cnt};
 
 endmodule
