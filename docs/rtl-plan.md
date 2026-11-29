@@ -233,11 +233,25 @@ needs 73. Both runs agree. I do not have a gate-level explanation for why the to
 form, and it is not a small difference, so it is worth saying plainly: the rule the specification recommends is
 also the smaller circuit.
 
-**SATURATION HAS NO PYTHON REFERENCE, and that is not a slip.** The Python ladder accumulates in float64, and
-float64 holds the exact integer sum of these terms far past 2^53, so the accumulator never overflowed and no
-test case ever arose. The clamps that Python does have are in the optimiser state (`m_clip` at 32767, the two
-injection clamps), not in the accumulator. So the saturation rule is a hardware rule that the reference model
-cannot validate, and the testbench validates it against an explicit 64-bit clamp instead.
+**THE ACCUMULATOR WAS MODELLED IN PYTHON, AND I SAID IT WAS NOT. THAT WAS MY ERROR, CORRECTED HERE.**
+The fixed-point accumulator exists in two places, and one of them was built for exactly this question:
+
+| question | python file | what it did |
+|-|-|-|
+| does the accumulator grid cost accuracy | `l1e_sweep.py`, variant E3 | a fixed-point accumulator at **24, 20 and 16 bits**, each block contribution snapped to the grid `2^-frac`, then an exact integer add. Above 16 bits the width changes nothing, and 16 bits costs 0.03 points |
+| how wide must it be for real data | `width_probe.py` | exact integer arithmetic on real weights. The data needs **28 bits** for MNIST layer 1 and **32 bits** for MNIST-1D layer 1, and the built 48 bits covers **22 octaves** of exponent span where the data uses about 10 |
+| the overflow rule, wrap or saturate | **nothing** | the E3 model picks `frac` so that the largest magnitude fits by construction, and its state is int64, so the limit is never reached and never tested |
+
+So the width was measured and the grid was swept. **What has no Python model is the overflow rule alone**, and
+the reason is structural and not a slip: Python chooses the binary point after it has seen the data, while the
+hardware chooses one point per layer from `min(y)` and must therefore defend the limit. Spec section 5.6 states
+the rule is open and recommends saturate and count, and the built block does that. The testbench validates it
+against an explicit 64-bit clamp, because no Python run can produce the case.
+
+**The gap that does exist, stated plainly.** The training ladder from L3 to L10b accumulates in float32, so no
+training number in this project ran through a fixed-point accumulator. `l1e_sweep.py` bounds what that costs:
+0.03 points for a 16-bit accumulator, and nothing measurable at 20 bits and above. The built 48 bits is
+therefore not an accuracy claim, it is 16 to 20 bits of headroom over a limit that was measured.
 
 THE SLICE FORM IS UNVERIFIED. It synthesizes to 49 LUT6 and one DSP48E1, because the slice holds a 48-bit
 adder and a 48-bit register and the fabric logic left over is the overflow detection. In simulation, however,
