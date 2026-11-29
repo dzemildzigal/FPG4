@@ -18,6 +18,7 @@ ONE LINE IS ONE BLOCK. Eight fields, separated by spaces:
   sw    the scale code of the second operand
   acc   the 48 bit accumulator AFTER this block, two's complement, 12 hex digits
   ovf   the sticky overflow flag after this block, 0 or 1
+  nan   the sticky NaN flag after this block, 0 or 1. A NaN scale code (FF) raises it and adds nothing.
 
 THE SCENARIOS, and what each one catches:
 
@@ -27,6 +28,7 @@ THE SCENARIOS, and what each one catches:
   rails      saturation at both rails and the way back off the rail: the overflow rule (spec 5.6)
   wild       short reductions with E up to 34: the flag for E above 27 and saturation by chance
   zeros      blocks of zeros and negative zeros: nothing may move
+  nan        a block whose scale code is FF: the flag rises, stays up to the end of the element, adds nothing
 """
 import pathlib
 import random
@@ -76,7 +78,7 @@ class Writer:
             self.lane.clear()
         acc, ovf = self.lane.push(a, w, sa, sw)
         self.lines.append(f"{int(clr)} {gap} {nibbles(a)} {nibbles(w)} {sa:02x} {sw:02x} "
-                          f"{acc & self.mask:012x} {int(ovf)}")
+                          f"{acc & self.mask:012x} {int(ovf)} {int(self.lane.nan)}")
 
     def save(self):
         path = OUT / f"vec_lane_{self.fmt}.txt"
@@ -132,6 +134,18 @@ def make(fmt):
         ea, ew = split(rng, fmt, P + rng.randint(0, 10))
         zero = [rng.choice((0, 8)) for _ in range(16)]
         wr.block(zero, rand16(), scale_code(fmt, ea, 1), scale_code(fmt, ew, 1), clr=(b == 0))
+
+    # nan: a block with scale code FF raises the flag, adds nothing, and the flag stays up to the end of the
+    # element. The scale code FF is the only NaN in either format (spec D1).
+    for _ in range(40):
+        for b in range(10):
+            ea, ew = split(rng, fmt, P + rng.randint(0, 12))
+            if b in (3, 6):
+                wr.block(rand16(), rand16(), 0xFF if b == 3 else scale_code(fmt, ea, 1),
+                         scale_code(fmt, ew, 1) if b == 3 else 0xFF, clr=(b == 0))
+            else:
+                wr.block(rand16(), rand16(), scale_code(fmt, ea, rng.randrange(1 << M)),
+                         scale_code(fmt, ew, rng.randrange(1 << M)), clr=(b == 0))
     return wr
 
 
@@ -139,5 +153,7 @@ if __name__ == "__main__":
     for fmt in ("UE6M2", "UE5M3"):
         wr = make(fmt)
         path = wr.save()
-        rails = sum(1 for ln in wr.lines if ln.rsplit(" ", 1)[1] == "1")
-        print(f"{fmt}: {len(wr.lines)} blocks, {rails} with the flag up, point {POINT[fmt]} -> {path.name}")
+        rails = sum(1 for ln in wr.lines if ln.split()[7] == "1")
+        nans = sum(1 for ln in wr.lines if ln.split()[8] == "1")
+        print(f"{fmt}: {len(wr.lines)} blocks, {rails} with the overflow flag up, {nans} with NaN up, "
+              f"point {POINT[fmt]} -> {path.name}")

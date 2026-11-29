@@ -106,8 +106,9 @@ class Lane:
 
     A NaN scale cannot be carried by a fixed point register, so the lane reports it as a flag. Spec D1 says a
     NaN block makes the output element NaN, so the flag is sticky for the whole element and it clears when the
-    element restarts. Once a NaN block has entered, the value in the accumulator is not defined: `undef` says
-    so, and the vector writer stops checking the accumulator from that block on.
+    element restarts. A NaN block adds NOTHING to the accumulator (rtl/lane.sv, 2026-11-29), so `acc` stays a
+    defined number and the caller poisons the element from the flag. `undef` is kept for the callers that want
+    to stop checking a poisoned element, and the lane itself never needs it.
     """
 
     def __init__(self, fmt, p_exp):
@@ -128,7 +129,6 @@ class Lane:
         """Take one block. Returns (acc, ovf) as the RTL shows them after this block."""
         if sa == 255 or sw == 255:
             self.nan = True
-            self.undef = True
             return self.acc, self.ovf
         t, y = term(a_codes, w_codes, sa, sw, self.fmt)
         shifted, o1 = align(t, y - self.p_exp)

@@ -9,6 +9,8 @@
 //   expected answer of that block into a queue.
 //   The MONITOR looks at the outputs one nanosecond after every rising edge. When `acc_valid` is high it
 //   pops the queue and compares. When it is low the register must still hold what it held before.
+//   The ninth field of a line is the sticky NaN flag. A block whose scale code is FF raises it, adds nothing
+//   to the accumulator, and the flag holds until the element is cleared.
 //   The driver changes signals only on the falling edge and the monitor reads only just after the rising edge,
 //   so the two never touch the same signal in the same instant. My first version of this bench lost to exactly
 //   that race.
@@ -31,7 +33,7 @@ module tb_lane
   payload_t                ia[BLOCK], iw[BLOCK];
   scale_t                  sc_a = '0, sc_w = '0;
   logic signed [ACC_W-1:0] acc;
-  logic                    ovf, acc_valid;
+  logic                    ovf, nan, acc_valid;
 
   lane #(.FMT(FMT), .P_EXP(P_EXP)) dut (.*);
 
@@ -39,9 +41,11 @@ module tb_lane
 
   // ------------------------------------------------------------------------------------ the monitor
   logic [ACC_W-1:0] q_acc[$];      // the expected accumulator of every block still in the pipeline
-  bit               q_ovf[$];      // and its expected flag
+  bit               q_ovf[$];      // and its expected overflow flag
+  bit               q_nan[$];      // and its expected NaN flag
   logic [ACC_W-1:0] now_acc = '0;  // what the register must show right now
   bit               now_ovf = 1'b0;
+  bit               now_nan = 1'b0;
   bit               armed   = 1'b0;
   int               checks  = 0;
   int               fails   = 0;
@@ -53,6 +57,7 @@ module tb_lane
       if (clr) begin
         now_acc = '0;
         now_ovf = 1'b0;
+        now_nan = 1'b0;
       end else if (acc_valid) begin
         if (q_acc.size() == 0) begin
           fails++;
@@ -60,10 +65,11 @@ module tb_lane
         end else begin
           now_acc = q_acc.pop_front();
           now_ovf = q_ovf.pop_front();
+          now_nan = q_nan.pop_front();
           blocks++;
         end
       end
-      checks += 2;
+      checks += 3;
       if (acc !== now_acc) begin
         fails++;
         if (fails <= 10) $display("FAIL %s block %0d: acc got %h want %h (t=%0t)", NAME, blocks, acc, now_acc, $time);
@@ -72,12 +78,16 @@ module tb_lane
         fails++;
         if (fails <= 10) $display("FAIL %s block %0d: ovf got %b want %b (t=%0t)", NAME, blocks, ovf, now_ovf, $time);
       end
+      if (nan !== now_nan) begin
+        fails++;
+        if (fails <= 10) $display("FAIL %s block %0d: nan got %b want %b (t=%0t)", NAME, blocks, nan, now_nan, $time);
+      end
     end
   end
 
   // ------------------------------------------------------------------------------------ the driver
   int          fd, n, lines = 0;
-  int          vclr, vgap, vovf;
+  int          vclr, vgap, vovf, vnan;
   logic [63:0] va, vw;
   logic [7:0]  vsa, vsw;
   logic [47:0] vacc;
@@ -98,8 +108,8 @@ module tb_lane
     armed = 1'b1;
 
     while (!$feof(fd)) begin
-      n = $fscanf(fd, "%d %d %h %h %h %h %h %d\n", vclr, vgap, va, vw, vsa, vsw, vacc, vovf);
-      if (n == 8) begin
+      n = $fscanf(fd, "%d %d %h %h %h %h %h %d %d\n", vclr, vgap, va, vw, vsa, vsw, vacc, vovf, vnan);
+      if (n == 9) begin
         lines++;
         if (vclr != 0) begin
           in_valid = 1'b0;
@@ -119,6 +129,7 @@ module tb_lane
         sc_w = vsw;
         q_acc.push_back(vacc);
         q_ovf.push_back(vovf != 0);
+        q_nan.push_back(vnan != 0);
         in_valid = 1'b1;
         @(negedge clk);
       end

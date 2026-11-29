@@ -417,6 +417,60 @@ scale. Spec D1 says a NaN block makes the output element NaN, which is why the f
 block. After a NaN block the accumulator value is not defined, so the vector file stops checking it until the
 next element starts.
 
+### 5.9 What was taken and what is measured, 2026-11-29
+
+**TAKEN: the NaN flag in the shipping lane.** `lane` now reports a sticky `nan` and a block whose scale code is
+255 adds NOTHING to the accumulator. The gate on the enable is one LUT6, against forty-eight gates on the data
+if the sum were forced to zero. The accumulator then stays a defined number on every cycle, which is what the
+reference model does, so the vector file checks it like any other block.
+
+| block | LUT6 | FF | path | checks |
+|-|-:|-:|-:|-|
+| `lane`, five stages, `clr`, with the NaN flag | 744 | 310 | 6.598 ns | 102,219 in two formats |
+
+**MEASURED, NOT TAKEN: the carry trick with a register inside the tree.** `payload_mul16_sm` inverts the sixteen
+magnitudes and `block_sum16_cr` adds the count once. That pair costs 356 LUT6 and 5.287 ns against 417 LUT6 and
+10.157 ns for the shipping pair, so the sign trick pays for the register and more.
+
+| form | LUT6 | FF | path | levels |
+|-|-:|-:|-:|-:|
+| shipping pair, `payload_mul16` + `block_sum16` | 417 | 0 | 10.157 ns | 11 |
+| carry trick, no register, `sum_path_c` | 347 | 0 | 11.100 ns | 12 |
+| carry trick with the tree split by a register, `sum_path_cr` | **356** | **52** | **5.287 ns** | 8 |
+| the tree alone, `block_sum16_cr` | 166 | 52 | 3.416 ns | 5 |
+| `lane` with the trick, `lane3`, six stages | **647** | **363** | 6.888 ns | 10 |
+
+`lane3` passes the same 102,219 checks as `lane`. It is 97 LUT6, 13 percent, off the largest block in the
+project, and it costs one clock of latency, 53 flip flops and 0.29 ns on the reported top path. Its block-sum
+stage halves from 7.3 ns to 3.4 ns, which is the stage that place and route would have to fix. The block
+structure changes: `payload_mul16` becomes the sign-magnitude form and `block_sum16` becomes two blocks with a
+register between them. That is a structural decision, so it waits for Dzemo.
+
+**MY BUG IN THIS EXPERIMENT, on the record.** The first `lane3` crossed the four intermediate sums through the
+new register and left the exponent, the significands, the NaN flag and the valid bit one cycle early. Every
+block whose answer was zero still passed, so the gate stayed quiet until the first non-zero term. The gate found
+it at block 61 of 8,605. Everything that describes a block now crosses the register together.
+
+**DECIDED: the payload tie rule is the LOWER code.** `quant.py` keeps the lower code because `np.argmin` returns
+the first minimum. Spec 4.4 step 7 says the even code, and `encode_scale` does apply the even rule to the SCALE
+(quant.py lines 130 to 136), so the payload never got the same treatment. `python/tie_probe.py` counted the ties
+on three deployed MNIST models and on 64,000 activations of 2,000 test samples:
+
+| tensor | elements | exact ties | payloads that would change |
+|-|-:|-:|-:|
+| weights, 3 models | 3 x 12,704 | 0 | 0 |
+| activations `A1`, `A2` | 64,000 | 0 | 0 |
+
+The two rules make the same decision on real data. The even rule needs one parity LUT per element in the
+encoder, and the lower rule needs none. Area first, and accuracy identical, so the lower rule stands and
+`fixp.py` follows it. The wording of spec 4.4 step 7 is Dzemo's to amend.
+
+**BUILT IN PYTHON: the whole integer encoder.** `python/fixp.py` now carries the `amax/6` rule, the `four6` rule
+of spec 4.4, and stochastic rounding, all in integers, and `tests/test_fixp.py` gates them against `quant.py`
+code for code: 190 checks, 0 failures. Two of my bugs came out of that gate and both are on the record: a
+nine-bit complement that leaked 512 per negative term, and an error comparison that compared fractions with
+different denominators.
+
 ## 6. Area on the PYNQ-Z2, step by step
 
 The part has 53,200 LUT6, 106,400 FF, 140 BRAM36 and 220 DSP. All logic numbers are **estimates** from the docs, and the script is `/tmp/hunt/rtl_budget.py`.

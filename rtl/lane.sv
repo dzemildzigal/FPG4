@@ -28,8 +28,11 @@
 // smallest exponent sum of the layer, and nothing in the lane knows that in advance. Whether the right shift
 // can be deleted is therefore a question for data: count the terms with E < 0 in a training run.
 //
-// THE NaN FLAG IS CARRIED TO R3 AND HAS NO SINK YET. Spec D1 says a NaN scale makes the block NaN. A fixed
-// point accumulator cannot hold NaN, so the lane needs a sticky `nan` output. That is an open decision.
+// THE NaN FLAG, ADDED 2026-11-29. Spec D1 says a NaN scale makes the output element NaN. A fixed point
+// register cannot hold a NaN, so the flag is the only carrier: it is sticky for the whole element and `clr`
+// clears it. A NaN block adds NOTHING to the accumulator, so `acc` stays a defined number on every cycle and
+// the caller decides what to do with the element. That is cheaper than forcing the sum to zero (one gate on
+// the clock enable instead of forty-eight gates on the data) and it is what the reference model does.
 `timescale 1ns/1ps
 
 module lane
@@ -47,6 +50,7 @@ module lane
     input  scale_t                  sc_w,       // the block scale code of B
     output logic signed [ACC_W-1:0] acc,        // the running sum of every term so far
     output logic                    ovf,        // sticky for this output element: a term or an add was clamped
+    output logic                    nan,        // sticky for this output element: a scale code was NaN
     output logic                    acc_valid   // high for one cycle when acc has just taken a block
 );
 
@@ -141,34 +145,43 @@ module lane
     // ---------------------------------------------------------------- R4: after the alignment
     logic signed [ACC_W-1:0] r4_a;
     logic                    r4_ovf;
+    logic                    r4_nan;
     logic                    r4_v = 1'b0;
 
     always_ff @(posedge clk) begin : reg4
         r4_a   <= a3;
         r4_ovf <= a3_ovf;
+        r4_nan <= r3_nan;
         r4_v   <= r3_v;
     end
 
     // ---------------------------------------------------------------- stage 4: the accumulator
     logic acc_ovf;
 
-    acc48 u_acc (.clk(clk), .clr(clr), .en(r4_v), .a(r4_a), .acc(acc), .ovf(acc_ovf));
+    // A NaN block does not reach the register at all: one gate on the clock enable, instead of forty-eight
+    // gates that would force the data to zero. The flag says the element is poisoned.
+    acc48 u_acc (.clk(clk), .clr(clr), .en(r4_v & ~r4_nan), .a(r4_a), .acc(acc), .ovf(acc_ovf));
 
-    // The two flags start at zero for the same reason as the valid bits above.
+    // The flags start at zero for the same reason as the valid bits above.
     logic ovf_q     = 1'b0;
+    logic nan_q     = 1'b0;
     logic valid_q   = 1'b0;
 
     always_ff @(posedge clk) begin : flags
         if (clr) begin
             ovf_q   <= 1'b0;
+            nan_q   <= 1'b0;
             valid_q <= 1'b0;
         end else begin
-            ovf_q   <= ovf_q | (r4_v & (r4_ovf | acc_ovf));
+            // A block that added nothing cannot overflow the register, so its clamp flag says nothing either.
+            ovf_q   <= ovf_q | (r4_v & ~r4_nan & (r4_ovf | acc_ovf));
+            nan_q   <= nan_q | (r4_v & r4_nan);
             valid_q <= r4_v;
         end
     end
 
     assign ovf       = ovf_q;
+    assign nan       = nan_q;
     assign acc_valid = valid_q;
 
 endmodule
