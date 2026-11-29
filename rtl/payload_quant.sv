@@ -4,32 +4,35 @@
 // No clock, no multiplier, no division.
 //
 // WHERE IT SITS. This is the quantizer of spec 4.4 step 7. A block of sixteen values becomes one 8 bit scale
-// code and sixteen 4 bit payload codes, and this block does one element of that. Sixteen of them in parallel
-// quantize a whole block in one clock; one of them running sixteen clocks does the same block for less area.
+// code and sixteen 4 bit payload codes, and this block does one element of that. Sixteen of them quantize a
+// whole block in one clock.
 //
-// THE ONE COMPARISON, exactly. Let `S` be the scale in accumulator units, `S = N << sh` with `N = 2^M + m` and
-// `sh = e + SH0 - P_EXP`, and let the payload grid be the eight values h/2 for h in {0,1,2,3,4,6,8,12}. The
-// nearest grid point to |v| minimises `|2|v| - h * S|`. That is the whole rule. `python/fixp.py` computes the
-// same minimum in integers, and it is the reference of this block.
+// THE RULE, exactly. Let `S` be the scale in accumulator units, `S = N << sh` with `N = 2^M + m` and
+// `sh = e + off - bias - M - P_EXP`. The payload grid is the eight magnitudes h/2 for h in {0,1,2,3,4,6,8,12},
+// and each of them means the value (h/2) * S. The nearest one to |v| wins, and a tie goes to the LOWER code.
+// `python/fixp.py` computes the same rule in integers and `python/payload_quant_vectors.py` computes it in exact
+// fractions. The fractions are the reference of this block.
 //
-// WHY THERE IS A SHIFTER AND NO DIVIDER. Dividing by `S` would need a divider. Instead the DATA moves, into a
-// window with TWO bits of room below it:
+// WHY THERE IS A SHIFTER AND NO DIVIDER. Dividing |v| by S needs a divider. Instead the normaliser produces a
+// window `w` with TWO bits of room below the point,
 //
-//     w = |v| >> (sh - 2)        r = the OR of every bit that fell below the window
+//     w = |v| >> (sh - 2)      sticky = "bits exist below the two room bits"      high = "it does not fit"
 //
-// Then the eight grid points become the integers `4 * h * N`, which are at most 4 * 12 * 15 = 720, and the
-// midpoint between two neighbours is the integer `2 * N * (h_lo + h_hi)`. Because the remainder r is strictly
-// smaller than one unit of this window, no midpoint can fall between two integers, so
+// and then the two bits of room turn every boundary of the rule into an integer. With `w` in those units a value
+// `(h_lo + h_hi) / 4` of one scale unit lands exactly on `(h_lo + h_hi) * N`, so the SEVEN midpoints between the
+// eight grid points are the integers N * {1, 3, 5, 7, 10, 14, 20}, and the clip point is 24 N.
 //
-//     the higher neighbour wins  <=>  w > midpoint,  or  w == midpoint and r is not zero
+// WHY THAT IS THE WHOLE ANSWER. The payload code is "how many of the seven midpoints the value has passed",
+// because the codes are in the same order as the grid points. So seven comparators, a count, and nothing else:
+// no multiplexer selects a midpoint, there is no priority chain, and there is no answer table. The count IS the
+// magnitude code.
 //
-// is EXACT. One bit of room is not enough: at one bit a midpoint can sit strictly between two integers and the
-// decision then needs a third of the remainder, which is a bug I wrote and the gate caught on 2026-11-29.
+// THE ONE AMBIGUOUS CASE. A value exactly on a midpoint must round DOWN to the lower code. The window is
+// truncated, so a value just above a midpoint and a value exactly on it can look the same. `sticky` separates
+// them: at a midpoint, a value counts as passed only when `sticky` is set, which means there are bits below the
+// window and the true value is above the midpoint.
 //
-// THE STICKY BIT r. It must be the OR of ALL the bits below the window and not just the next one, because a value
-// one unit above a midpoint must round up and only the full OR tells that apart from an exact tie. The forty
-// eight bits are ORed in eight groups of six and the groups below the window are selected, which is a few LUT6
-// instead of the barrel shifter that a full width flag would need.
+// COST, measured out of context on xc7z020clg400-1 with -max_dsp 0: see docs/rtl-plan.md section 5.11.
 `timescale 1ns/1ps
 
 module payload_quant
@@ -45,133 +48,69 @@ module payload_quant
     output logic                    nan     // 1 means the scale code is the NaN code
 );
 
-    // bias + M - 1, which is three less than SH0 of the spec because the window has three bits of room below it,
-// so that the two bits of 2|v| and the remainder all fit inside one unit of the window.
     localparam int unsigned M   = (FMT == SCALE_UE6M2) ? 2 : 3;
-    localparam int unsigned SHB = (FMT == SCALE_UE6M2) ? 32 : 17;
+    localparam int signed  SH0  = (FMT == SCALE_UE6M2) ? 33 : 18;    // off - bias - M - 2, the two room bits
 
     assign nan = (code == SCALE_NAN);
 
-    // ---------------------------------------------------------------- the magnitude
+    // ---------------------------------------------------------------- the magnitude and the shift down to S
     logic [ACC_W-1:0] mag;
-    assign mag = v[ACC_W-1] ? (ACC_W'(~v) + 1'b1) : ACC_W'(v);
+    mag48 u_mag (.v(v), .mag(mag));
 
-    // ---------------------------------------------------------------- where the window starts
-    logic signed [11:0] sh;                        // sh = e + SHB - P_EXP, and it can be negative
-    assign sh = signed'({6'd0, (12'(code) >> M)}) + signed'(SHB - P_EXP);
+    logic signed [11:0] sh;                 // the shift, e + SH0 - P_EXP, and it can be negative
+    assign sh = signed'({6'd0, (12'(code) >> M)}) + signed'(SH0 - P_EXP);
 
-    logic [5:0] d;                                 // the right shift, 0 to 48
-    logic       left;                              // 1 when the scale sits below a quarter of a unit
-    assign left = (sh < 0);
-    // The clamp is written with both operands at twelve bits. `sh > 6'sd47` gave TRUE for a sh of zero in xsim on
-    // 2026-11-29, which sent every value through the clamp and made the whole block answer zero. I do not know
-    // why that mixed width comparison behaved that way, and I do not need to: the same width works.
-    assign d    = left ? 6'd0 : (sh > 12'sd47) ? 6'd47 : 6'(sh);
+    // The normaliser takes a seven bit shift, so the worst case is clamped. Every real point lands inside.
+    logic signed [6:0] sft;
+    assign sft = (sh > 12'sd63) ? 7'sd63 : (sh < -12'sd63) ? -7'sd63 : 7'(sh);
 
-    // ---------------------------------------------------------------- the window w = mag >> d
-    // Two levels, so the window costs tens of LUT6 and not a hundred. The top two bits of d pick a slice of
-    // THIRTY TWO bits of the magnitude and the low four bits of d shift inside that slice. A window of eleven
-    // bits that starts anywhere in the slice always fits, because the low four bits reach fifteen.
-    logic [31:0] sel;
-    always_comb begin
-        unique case (d[5:4])
-            2'd0:    sel = mag[31:0];
-            2'd1:    sel = mag[47:16];
-            2'd2:    sel = {16'd0, mag[47:32]};
-            default: sel = 32'd0;
-        endcase
-    end
+    logic [10:0] win;
+    logic        sticky, high;
+    norm_window u_win (.x(mag), .sft(sft), .win(win), .sticky(sticky), .high(high));
 
-    logic [31:0] ss[5];
-    logic        st[5];                            // the sticky bit of each stage
-    assign ss[0] = sel;
-    assign st[0] = 1'b0;
-
-    for (genvar i = 0; i < 4; i++) begin : g_shift
-        assign ss[i+1] = d[i] ? (ss[i] >>> (1 << i)) : ss[i];
-        assign st[i+1] = st[i] | (d[i] & (|ss[i][(1 << i) - 1:0]));
-    end
-
-    // The whole slices under the one that was selected are also below the window.
-    logic below;
-    always_comb begin
-        below = 1'b0;
-        for (int k = 0; k < 3; k++) begin
-            if (k < int'(d[5:4])) below = below | (|mag[16*k +: 16]);
-        end
-    end
-
-    logic [10:0] wr;
-    logic        rr;
-    assign wr = ss[4][10:0];
-    assign rr = st[4] | below;
-
-    // ---------------------------------------------------------------- the scale below one quarter unit
-    // When the window would start below bit zero, the scale is smaller than a quarter of one accumulator unit.
-    // Then the ratio |v| / S is at least four times the magnitude, so any magnitude above 180 clips and every
-    // magnitude below it is representable. The left shift saturates at the top of the window, and that is the
-    // correct answer in both cases.
-    logic [10:0] wl;
-    logic [5:0]  dh;                               // how far left, 0 to 47
-    logic        sat;                              // 1 when a set bit would leave the window
-    logic [5:0]  k;
-
-    assign dh  = (sh == 12'sd0) ? 6'd0 : 6'(-sh);
-    assign k   = (dh >= 6'd11) ? 6'd0 : 6'(6'd11 - dh);
-    assign sat = |(mag >> k);                      // any bit at or above position 11 - dh
-    assign wl  = sat ? 11'd2047 : 11'(mag << dh);
-
-    logic [10:0] w;
-    assign w = left ? wl : wr;
-
-    // ---------------------------------------------------------------- the eight grid points, in this window
-    logic [4:0] n;                                 // N = 2^M + mantissa, 4 to 7 or 8 to 15
+    // ---------------------------------------------------------------- the seven midpoints, in N units
+    // N = 2^M + m, and every midpoint is N times a small integer, so they are shifts and two term adds.
+    logic [9:0] n;
     always_comb begin
         unique case (FMT)
-            SCALE_UE6M2: n = 5'd4 + 5'(code[1:0]);
-            SCALE_UE5M3: n = 5'd8 + 5'(code[2:0]);
+            SCALE_UE6M2: n = 10'd4 + 10'(code[1:0]);
+            SCALE_UE5M3: n = 10'd8 + 10'(code[2:0]);
         endcase
     end
 
-    logic [9:0] thr[8];                            // 4 * h * N, the eight grid points of this window
-    always_comb begin
-        thr[0] = 10'd0;
-        thr[1] = {3'd0, n, 2'b00};                 //  4 N
-        thr[2] = {2'd0, n, 3'b000};                //  8 N
-        thr[3] = {4'd0, n} * 10'd12;               // 12 N
-        thr[4] = {1'd0, n, 4'b0000};               // 16 N
-        thr[5] = {4'd0, n} * 10'd24;               // 24 N
-        thr[6] = {5'd0, n, 5'b00000};              // 32 N
-        thr[7] = {4'd0, n} * 10'd48;               // 48 N
-    end
+    logic [9:0] b1, b3, b5, b7, b10, b14, b20, b24;
+    assign b1  = n;                 // the midpoint between code 0 and code 1
+    assign b5  = (n << 2) + n;
+    assign b3  = (n << 1) + n;      // the midpoint between code 1 and code 2
+    assign b7  = (n << 3) - n;      // the midpoint between code 3 and code 4
+    assign b10 = (n << 3) + (n << 1);
+    assign b14 = (n << 4) - (n << 1);
+    assign b20 = (n << 4) + (n << 2);
+    assign b24 = (n << 4) + (n << 3);   // the clip point, six scale units
 
-    logic [2:0] lo;                                // the largest h with thr[h] <= w
-    always_comb begin
-        lo = 3'd0;
-        for (int h = 1; h < 8; h++) begin
-            if (w >= thr[h]) lo = 3'(h);
-        end
-    end
+    // ---------------------------------------------------------------- how many midpoints the value passed
+    // A midpoint counts as passed when the value is strictly above it, or exactly on it with `sticky` set. That
+    // is the tie rule: a tie keeps the lower code.
+    logic [6:0] ge;
+    assign ge[0] = (win > b1)  | ((win == b1)  & sticky);
+    assign ge[1] = (win > b3)  | ((win == b3)  & sticky);
+    assign ge[2] = (win > b5)  | ((win == b5)  & sticky);
+    assign ge[3] = (win > b7)  | ((win == b7)  & sticky);
+    assign ge[4] = (win > b10) | ((win == b10) & sticky);
+    assign ge[5] = (win > b14) | ((win == b14) & sticky);
+    assign ge[6] = (win > b20) | ((win == b20) & sticky);
 
-    logic [2:0] hi;
-    logic [9:0] mid;                               // the midpoint between the two neighbours, in this window
-    always_comb begin
-        hi  = (lo == 3'd7) ? 3'd7 : 3'(lo + 3'd1);
-        // Half of the two thresholds. They are multiples of 4N and N >= 4, so the sum is even and the shift
-        // loses nothing. My first version wrote 2 * N * (index_lo + index_hi), which is only the same value
-        // when the two neighbours are adjacent in the HALVES table, and they are not between index 4 and 5.
-        mid = 10'((thr[lo] + thr[hi]) >> 1);
-    end
+    // The clip flag is the point above six scale units. `high` means the value is far above the window.
+    logic clp;
+    assign clp = high | (win > b24) | ((win == b24) & sticky);
 
-    logic up;
-    assign up = (w > mid) | ((w == mid) & rr);
+    logic [2:0] cnt;
+    assign cnt = 3'(ge[0]) + 3'(ge[1]) + 3'(ge[2]) + 3'(ge[3])
+               + 3'(ge[4]) + 3'(ge[5]) + 3'(ge[6]);
 
-    logic [2:0] idx;
-    assign idx = up ? hi : lo;
-
-    // Strictly above the top grid point, so a value exactly on it is not a clip. `fixp.py` does the same.
-    assign clip = (w > thr[7]) | ((w == thr[7]) & rr);
-
-    assign p = {v[ACC_W-1], idx};
+    // ---------------------------------------------------------------- the answers
+    // A NaN block adds nothing to the accumulator, so it carries no payload either. The lane ignores it.
+    assign clip = ~nan & clp;
+    assign p    = nan ? payload_t'(4'd0) : {v[ACC_W-1], clp ? 3'd7 : cnt};
 
 endmodule
