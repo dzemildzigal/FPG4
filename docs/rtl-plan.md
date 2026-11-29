@@ -471,6 +471,34 @@ code for code: 190 checks, 0 failures. Two of my bugs came out of that gate and 
 nine-bit complement that leaked 512 per negative term, and an error comparison that compared fractions with
 different denominators.
 
+### 5.10 The encoder, designed and not yet built, 2026-11-29
+
+`python/fixp.py` is the reference and it works. The RTL translation is four blocks and none of them is written
+yet. The design is settled, so it is written down here before the code.
+
+**The one quantity that makes it cheap.** A payload code needs the ratio `|v| / S`, where `S` is the scale of the
+block in accumulator units, `S = N << sh` with `N = 2^M + mantissa` and `sh = e + SH0 - P_EXP` and
+`SH0 = bias + M + 2`. A divider is not available. The trick is to shift the DATA by `sh - 1` instead, so that the
+eight grid points `h * N` become small constants:
+
+    w = |v| >> (sh - 1),   r = 1 if any bit fell off
+
+Then the nearest grid point is decided by comparing `w` against `h * N`, which is at most 12 * 15 = 180, and by
+one extra bit `r` that breaks an exact tie. Everything is exact, because `2|v|` against `h * S` is the same
+comparison as `w` against `h * N` with the remainder held in `r`.
+
+| block | what it does | estimated area |
+|-|-|-|
+| `mag48` | the absolute value of a signed 48 bit accumulator, one conditional negate | 10 LUT6 |
+| `max48` and `amax_acc` | the running maximum magnitude over the block of sixteen, one compare and one register | 40 LUT6 |
+| `payload_quant` | one value and its scale code to one payload code, one clean bit and one clip bit, by the rule above | about 110 LUT6 |
+| `scale_snap` | `amax` to the scale code: normalise to the top, then compare against the eight constants of one exponent, then add the exponent field | about 105 LUT6 |
+| `rng` | the stochastic rounding draw, one bit from a linear feedback shift register plus one compare | 30 LUT6 |
+
+`payload_quant` takes one value per clock, not sixteen, because the sixteen values of a store block arrive over
+sixteen clocks from sixteen output elements. The block-level control (who supplies `amax`, and the two passes over
+a tensor that this needs) belongs to the sequencer of step 5.
+
 ## 6. Area on the PYNQ-Z2, step by step
 
 The part has 53,200 LUT6, 106,400 FF, 140 BRAM36 and 220 DSP. All logic numbers are **estimates** from the docs, and the script is `/tmp/hunt/rtl_budget.py`.

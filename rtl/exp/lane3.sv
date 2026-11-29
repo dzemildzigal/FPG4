@@ -1,0 +1,221 @@
+// lane3.sv   EXPERIMENT ONLY, 2026-11-29. The carry trick with a register inside the block-sum tree.
+//
+// One building block: a full dot-product lane. It takes one block along the reduction axis and adds that
+// block's contribution into a 48-bit fixed-point accumulator. It is the six measured parts joined, with a
+// register between every pair that does not fit the cycle on its own.
+//
+// WHY THERE ARE FOUR REGISTERS AND NOT ONE. The parts were measured alone, so the sum of the measured paths
+// says where the registers must go. The target period is 8 ns:
+//
+//   payload_mul16  2.070 ns  +  block_sum16  7.223 ns  =  9.293 ns   does NOT fit, so R1 goes between them
+//   block_sum16    7.223 ns  alone                     =  7.223 ns   fits, and scale_prod runs in parallel
+//   term_mul       7.908 ns  alone                     =  7.908 ns   fits, so R2 goes before it
+//   align_shift    5.399 ns  +  acc48        4.344 ns  =  9.743 ns   does NOT fit, so R3 goes between them
+//   acc48          4.344 ns  alone, and it owns the last register
+//
+// THE LATENCY IS FIVE CYCLES and the throughput is one block per cycle. A 49-block reduction of layer 1 takes
+// 49 cycles of input and the answer is ready 5 cycles after the last block.
+//
+// THE POINT `P_EXP` IS THE LAYER'S OWN, AND THE FORMAT OFFSET DOES NOT APPEAR IN IT. One register has one
+// binary point for all the terms, and that point is a field of the layer descriptor (spec section 5.6). The
+// term's exponent is y = Y - OFFSET and the point is p = P_EXP - OFFSET, so OFFSET cancels in
+// E = y - p = Y - P_EXP. The lane subtracts raw exponent sums, and the offset costs no logic at all.
+// The integer `acc` stands for the real number acc * 2^(P_EXP - OFFSET).
+//
+// E CAN BE NEGATIVE, AND align_shift HANDLES THAT ON PURPOSE. The descriptor writes P_EXP before the data
+// exist. A term whose exponent sum sits below P_EXP has E < 0. It loses its low bits for -21 < E < 0 and it
+// adds zero for E <= -21 (spec section 5.4). E is never negative only when P_EXP sits at or below the
+// smallest exponent sum of the layer, and nothing in the lane knows that in advance. Whether the right shift
+// can be deleted is therefore a question for data: count the terms with E < 0 in a training run.
+//
+// THE NaN FLAG, ADDED 2026-11-29. Spec D1 says a NaN scale makes the output element NaN. A fixed point
+// register cannot hold a NaN, so the flag is the only carrier: it is sticky for the whole element and `clr`
+// clears it. A NaN block adds NOTHING to the accumulator, so `acc` stays a defined number on every cycle and
+// the caller decides what to do with the element. That is cheaper than forcing the sum to zero (one gate on
+// the clock enable instead of forty-eight gates on the data) and it is what the reference model does.
+`timescale 1ns/1ps
+
+module lane3
+  import fpg4_pkg::*;
+#(
+    parameter scale_fmt_e       FMT   = SCALE_UE6M2,   // UE6M2 by default, UE5M3 also built
+    parameter logic signed [8:0] P_EXP = 9'sd62      // the layer's LOWEST raw exponent sum, Y = ea + eb
+)(
+    input  logic                    clk,
+    input  logic                    clr,        // start a new output element
+    input  logic                    in_valid,   // one block along the reduction axis is present this cycle
+    input  payload_t                ia[BLOCK],  // the sixteen payloads of the block of A
+    input  payload_t                iw[BLOCK],  // the sixteen payloads of the block of B
+    input  scale_t                  sc_a,       // the block scale code of A
+    input  scale_t                  sc_w,       // the block scale code of B
+    output logic signed [ACC_W-1:0] acc,        // the running sum of every term so far
+    output logic                    ovf,        // sticky for this output element: a term or an add was clamped
+    output logic                    nan,        // sticky for this output element: a scale code was NaN
+    output logic                    acc_valid   // high for one cycle when acc has just taken a block
+);
+
+    // ---------------------------------------------------------------- stage 0: products and scale product
+    // The carry trick of sum_path_c: the sixteen magnitudes are inverted where the product is negative, and the
+    // count of the negatives is added once at the bottom of the tree instead of sixteen times as a carry.
+    logic [S_W-1:0] q0[BLOCK];
+    logic [4:0]     n0;
+    payload_mul16_sm u_mul (.a(ia), .b(iw), .q(q0), .negcnt(n0));
+
+    p_t   sp;
+    logic sp_nan;
+    scale_prod u_sp (.fmt(FMT), .a(sc_a), .b(sc_w), .p(sp), .nan(sp_nan));
+
+    // The two significands, formed exactly as scale_prod forms them: K plus the mantissa field.
+    logic [3:0] na, nw;
+    always_comb begin : significands
+        unique case (FMT)
+            SCALE_UE6M2: begin
+                na = 4'd4 + {2'b00, sc_a[1:0]};
+                nw = 4'd4 + {2'b00, sc_w[1:0]};
+            end
+            SCALE_UE5M3: begin
+                na = 4'd8 + {1'b0, sc_a[2:0]};
+                nw = 4'd8 + {1'b0, sc_w[2:0]};
+            end
+        endcase
+    end
+
+    // ---------------------------------------------------------------- R1: after the products
+    logic [S_W-1:0] r1_q[BLOCK];
+    logic [4:0]     r1_n;
+    logic [6:0] r1_y;
+    logic [3:0] r1_na, r1_nw;
+    logic       r1_nan;
+    logic       r1_v = 1'b0;     // a flip flop powers up at zero on the FPGA, a simulation needs it written
+
+    always_ff @(posedge clk) begin : reg1
+        r1_v   <= in_valid;
+        r1_y   <= sp.y;
+        r1_na  <= na;
+        r1_nw  <= nw;
+        r1_nan <= sp_nan;
+        r1_n     <= n0;
+        for (int i = 0; i < BLOCK; i++) r1_q[i] <= q0[i];
+    end
+
+    // ---------------------------------------------------------------- stage 1a: the first half of the sum
+    logic [S_W-1:0] s1a[4];
+    for (genvar i = 0; i < 4; i++) begin : g_l1
+        assign s1a[i] = r1_q[4*i] + r1_q[4*i+1] + r1_q[4*i+2] + r1_q[4*i+3];
+    end
+
+    // ---------------------------------------------------------------- R1b: the middle of the tree
+    // The tree is now two stages, so the lane gains one clock of latency and its block-sum path is halved.
+    // EVERYTHING that describes this block crosses this register, not only the four sums: the exponent, the two
+    // significands, the NaN flag and the valid bit. My first version crossed the sums alone and left the
+    // exponent one cycle early, so the align used the wrong E. The vector gate showed it at the first block
+    // whose answer is not zero.
+    logic [S_W-1:0] r1b_s[4] = '{default: '0};
+    logic [4:0]     r1b_n = '0;
+    logic [6:0]     r1b_y = '0;
+    logic [3:0]     r1b_na = '0, r1b_nw = '0;
+    logic           r1b_nan = 1'b0;
+    logic           r1b_v = 1'b0;
+
+    always_ff @(posedge clk) begin : reg1b
+        for (int i = 0; i < 4; i++) r1b_s[i] <= s1a[i];
+        r1b_n   <= r1_n;
+        r1b_y   <= r1_y;
+        r1b_na  <= r1_na;
+        r1b_nw  <= r1_nw;
+        r1b_nan <= r1_nan;
+        r1b_v   <= r1_v;
+    end
+
+    // ---------------------------------------------------------------- stage 1b: the second half
+    s_t s1;
+    assign s1 = s_t'(r1b_s[0] + r1b_s[1] + r1b_s[2] + r1b_s[3] + S_W'(r1b_n));
+
+    // ---------------------------------------------------------------- R2: after the block sum
+    s_t         r2_s;
+    logic [6:0] r2_y;
+    logic [3:0] r2_na, r2_nw;
+    logic       r2_nan;
+    logic       r2_v = 1'b0;
+
+    always_ff @(posedge clk) begin : reg2
+        r2_s   <= s1;
+        r2_y   <= r1b_y;
+        r2_na  <= r1b_na;
+        r2_nw  <= r1b_nw;
+        r2_nan <= r1b_nan;
+        r2_v   <= r1b_v;
+    end
+
+    // ---------------------------------------------------------------- stage 2: the term
+    logic signed [U_W-1:0]    t2_u;
+    logic signed [TERM_W-1:0] t2;
+    term_mul u_tm (.s(r2_s), .n_w(r2_nw), .n_x(r2_na), .u(t2_u), .t(t2));
+
+    // ---------------------------------------------------------------- R3: after the term
+    logic signed [TERM_W-1:0] r3_t;
+    logic [6:0]               r3_y;
+    logic                     r3_nan;
+    logic                     r3_v = 1'b0;
+
+    always_ff @(posedge clk) begin : reg3
+        r3_t   <= t2;
+        r3_y   <= r2_y;
+        r3_nan <= r2_nan;
+        r3_v   <= r2_v;
+    end
+
+    // ---------------------------------------------------------------- stage 3: the alignment
+    logic signed [8:0]        e9;
+    logic signed [7:0]        e3;
+    logic signed [ACC_W-1:0]  a3;
+    logic                     a3_ovf;
+
+    assign e9 = $signed({2'b00, r3_y}) - P_EXP;                     // negative when the term sits below the point
+    assign e3 = (e9 > 9'sd127) ? 8'sd127 : e9[7:0];                 // clamped so a wrong point cannot wrap
+
+    align_shift u_as (.t(r3_t), .e(e3), .a(a3), .ovf(a3_ovf));
+
+    // ---------------------------------------------------------------- R4: after the alignment
+    logic signed [ACC_W-1:0] r4_a;
+    logic                    r4_ovf;
+    logic                    r4_nan;
+    logic                    r4_v = 1'b0;
+
+    always_ff @(posedge clk) begin : reg4
+        r4_a   <= a3;
+        r4_ovf <= a3_ovf;
+        r4_nan <= r3_nan;
+        r4_v   <= r3_v;
+    end
+
+    // ---------------------------------------------------------------- stage 4: the accumulator
+    logic acc_ovf;
+
+    // A NaN block does not reach the register at all: one gate on the clock enable, instead of forty-eight
+    // gates that would force the data to zero. The flag says the element is poisoned.
+    acc48 u_acc (.clk(clk), .clr(clr), .en(r4_v & ~r4_nan), .a(r4_a), .acc(acc), .ovf(acc_ovf));
+
+    // The flags start at zero for the same reason as the valid bits above.
+    logic ovf_q     = 1'b0;
+    logic nan_q     = 1'b0;
+    logic valid_q   = 1'b0;
+
+    always_ff @(posedge clk) begin : flags
+        if (clr) begin
+            ovf_q   <= 1'b0;
+            nan_q   <= 1'b0;
+            valid_q <= 1'b0;
+        end else begin
+            // A block that added nothing cannot overflow the register, so its clamp flag says nothing either.
+            ovf_q   <= ovf_q | (r4_v & ~r4_nan & (r4_ovf | acc_ovf));
+            nan_q   <= nan_q | (r4_v & r4_nan);
+            valid_q <= r4_v;
+        end
+    end
+
+    assign ovf       = ovf_q;
+    assign nan       = nan_q;
+    assign acc_valid = valid_q;
+
+endmodule
