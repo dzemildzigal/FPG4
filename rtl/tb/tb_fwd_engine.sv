@@ -1,0 +1,226 @@
+// tb/tb_fwd_engine.sv
+//
+// The gate for the whole forward engine: descriptor, sequencer, lanes, accumulator store, bias, output path.
+//
+// THE EXPECTED NUMBERS COME FROM PYTHON AND NOWHERE ELSE. python/fwd_vectors.py computes the accumulators with
+// block_gemm, the same module the lane was gated against, and adds the bias in the same order this bench reads it
+// back. The bench drives no arithmetic of its own.
+//
+// THE ORDER OF A RUN, and it is the order the processing system will use:
+//   1  the store arrives as a byte stream through the bridge, seventeen beats per block
+//   2  the bias is written four elements per address
+//   3  the descriptor is set and `start` is pulsed
+//   4  `done` says the accumulators are in the store
+//   5  `o_req` reads six addresses back, four elements at a time
+`timescale 1ns/1ps
+
+module tb_fwd_engine
+  import fpg4_pkg::*;
+#(parameter string VEC = "tb/vec_fwd.txt", parameter string STO = "tb/vec_fwd_store.txt",
+  parameter string NAME = "FWD_ENGINE");
+
+  // THE LAYER POINT IS A DATAPATH PARAMETER AND THE LANE IS BUILT AT IT. The engine carries P_EXP as a parameter
+  // because the lane needs it wired into its barrel shift, and a case computed at one point and run at another
+  // answers zero. The vector file states the point it was computed at.
+  localparam int unsigned AW    = 8;
+  localparam int unsigned DEPTH = 256;
+  localparam int unsigned LANES = 4;
+
+  logic                      clk = 1'b0;
+  logic                      clr = 1'b1;
+  logic                      s_valid = 1'b0;
+  logic [7:0]                s_data = '0;
+  logic                      s_ready;
+  logic [AW-1:0]             base_addr = '0;
+  logic [31:0]               words_loaded;
+
+  logic [7:0]                d_kb = '0, d_n = '0, d_m = '0;
+  logic [AW-1:0]             d_ac_base = '0, d_wc_base = '0;
+  logic                      start = 1'b0;
+  logic                      busy, done;
+
+  logic                      bw_en = 1'b0;
+  logic [AW-1:0]             bw_addr = '0;
+  logic signed [ACC_W-1:0]   bw_data[LANES];
+
+  logic                      o_req = 1'b0;
+  logic [AW-1:0]             o_addr = '0;
+  logic                      o_valid;
+  logic [AW-1:0]             o_addr_out;
+  logic signed [ACC_W-1:0]   o_data[LANES];
+  logic [7:0]                fires;
+  logic                      acc_we_seen;
+  int                        acc_writes = 0;
+
+  localparam logic signed [8:0] P_EXP_CASE = 9'sd40;   // the point python/fwd_vectors.py computed at
+  fwd_engine #(.AW(AW), .DEPTH(DEPTH), .LANES(LANES), .P_EXP(P_EXP_CASE)) dut (
+      .clk(clk), .clr(clr), .s_valid(s_valid), .s_data(s_data), .s_ready(s_ready), .base_addr(base_addr),
+      .words_loaded(words_loaded), .d_kb(d_kb), .d_n(d_n), .d_m(d_m), .d_ac_base(d_ac_base),
+      .d_wc_base(d_wc_base), .start(start), .busy(busy), .done(done), .bw_en(bw_en), .bw_addr(bw_addr),
+      .bw_data(bw_data), .o_req(o_req), .o_addr(o_addr), .o_valid(o_valid), .o_addr_out(o_addr_out),
+      .o_data(o_data), .fires(fires), .acc_we_seen(acc_we_seen));
+
+  always @(posedge clk) if (acc_we_seen) acc_writes++;
+
+  always #5 clk = ~clk;
+
+  int checks = 0, fails = 0;
+  int fd, n;
+  int m_i, n_i;
+  logic signed [ACC_W-1:0] want;
+
+  task automatic fail(input string what);
+    fails++;
+    if (fails <= 10) $display("FAIL %s: %s", NAME, what);
+  endtask
+
+  initial begin
+    for (int k = 0; k < LANES; k++) bw_data[k] = '0;
+
+    // ------------------------------------------------------------------ 1 the store
+    fd = $fopen(STO, "r");
+    if (fd == 0) $fatal(1, "%s: cannot open %s", NAME, STO);
+    n = 0;
+    repeat (3) @(negedge clk);
+    clr = 1'b0;
+    begin : load_store
+      int a, sc, pv [BLOCK];
+      int nblocks = 0;
+      while (!$feof(fd)) begin
+        n = $fscanf(fd, "%d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d\n",
+                    a, sc, pv[0], pv[1], pv[2], pv[3], pv[4], pv[5], pv[6], pv[7],
+                    pv[8], pv[9], pv[10], pv[11], pv[12], pv[13], pv[14], pv[15]);
+        if (n == 18) begin
+          nblocks++;
+          if (a != nblocks - 1) begin
+            $display("FAIL %s: the store file is not in address order at block %0d", NAME, nblocks);
+            fails++;
+          end
+          for (int b = 0; b <= BLOCK; b++) begin
+            s_data  = (b < BLOCK) ? 8'(pv[b]) : 8'(sc);
+            s_valid = 1'b1;
+            @(negedge clk);
+            while (!s_ready) @(negedge clk);
+            s_valid = 1'b0;
+            s_data  = '0;
+          end
+          repeat (2) @(negedge clk);
+        end else if (n < 0) begin
+          break;
+        end
+      end
+      $display("NOTE %s loaded %0d blocks, the bridge counted %0d", NAME, nblocks, words_loaded);
+      if (nblocks == 0) $fatal(1, "%s: the store file gave no block", NAME);
+    end
+    $fclose(fd);
+    repeat (4) @(negedge clk);
+
+    // ------------------------------------------------------------------ 2 the case and the bias
+    fd = $fopen(VEC, "r");
+    if (fd == 0) $fatal(1, "%s: cannot open %s", NAME, VEC);
+    begin : head
+      int M, K, N, kb, acb, wcb, pe;
+      n = $fscanf(fd, "%d %d %d %d %d %d %d\n", M, K, N, kb, acb, wcb, pe);
+      if (n != 7) $fatal(1, "%s: the case line did not parse", NAME);
+      $display("NOTE %s case M %0d K %0d N %0d blocks %0d activation base %0d weight base %0d point %0d",
+               NAME, M, K, N, kb, acb, wcb, pe);
+      if (pe != P_EXP_CASE) begin
+        fails++;
+        $display("FAIL %s: the case was computed at point %0d and the lane is built at %0d", NAME, pe, P_EXP_CASE);
+      end
+      d_m = 8'(M);  d_n = 8'(N);  d_kb = 8'(kb);  d_ac_base = AW'(acb);  d_wc_base = AW'(wcb);
+      // the bias, four at a time
+      for (int g = 0; g < (N + 3) / 4; g++) begin
+        int bv [LANES];
+        n = $fscanf(fd, "%d %d %d %d\n", bv[0], bv[1], bv[2], bv[3]);
+        if (n != 4) $fatal(1, "%s: a bias line did not parse", NAME);
+        bw_addr = AW'(g);
+        bw_en   = 1'b1;
+        for (int k = 0; k < LANES; k++) bw_data[k] = ACC_W'(bv[k]);
+        @(negedge clk);
+      end
+      bw_en = 1'b0;
+    end
+    $fclose(fd);
+    repeat (3) @(negedge clk);
+
+    // ------------------------------------------------------------------ 3 the run
+    start = 1'b1;
+    @(negedge clk);
+    start = 1'b0;
+    begin : wait_done
+      int guard = 0;
+      while (!done) begin
+        @(negedge clk);
+        guard++;
+        if (guard > 200000) $fatal(1, "%s: done never arrived", NAME);
+      end
+    end
+    $display("NOTE %s done after %0d clocks, %0d fires, %0d accumulator writes", NAME, $time / 10, fires, acc_writes);
+    for (int a = 0; a < 7; a++) begin
+      $display("NOTE %s store[%0d] = %0d %0d %0d %0d", NAME, a,
+               dut.u_acc.bank[0][a], dut.u_acc.bank[1][a], dut.u_acc.bank[2][a], dut.u_acc.bank[3][a]);
+    end
+    repeat (4) @(negedge clk);
+
+    // ------------------------------------------------------------------ 4 the read back
+    fd = $fopen(VEC, "r");
+    if (fd == 0) $fatal(1, "%s: cannot reopen %s", NAME, VEC);
+    begin : read_back
+      // THE FILE IS READ ONCE, IN ORDER: the case line, then one bias line per four outputs, then one line per
+      // expected element. Every line is checked for the field count it must have, because a single misread line
+      // silently shifts every expectation after it and the bench then compares good hardware against the wrong
+      // numbers. That is how three of the bugs in this bench hid.
+      int M, K, N, kb, acb, wcb, pe;
+      int groups, addr, idx;
+      n = $fscanf(fd, "%d %d %d %d %d %d %d\n", M, K, N, kb, acb, wcb, pe);
+      if (n != 7) $fatal(1, "%s: the case line did not parse on the second pass", NAME);
+      groups = (N + 3) / 4;
+      for (int g = 0; g < groups; g++) begin
+        int bv [LANES];
+        n = $fscanf(fd, "%d %d %d %d\n", bv[0], bv[1], bv[2], bv[3]);
+        if (n != 4) $fatal(1, "%s: bias line %0d did not parse", NAME, g);
+      end
+      $display("NOTE %s read back %0d groups of four after %0d bias groups", NAME, M * groups, groups);
+      for (int grp = 0; grp < M * groups; grp++) begin
+        addr = grp;
+        o_addr = AW'(addr);
+        o_req  = 1'b1;
+        @(negedge clk);
+        o_req  = 1'b0;
+        repeat (6) @(negedge clk);
+        checks += 1 + LANES;
+        if (!o_valid) begin
+          fails++;
+          $display("FAIL %s: no o_valid for address %0d", NAME, addr);
+        end
+        if (o_addr_out !== AW'(addr)) begin
+          fails++;
+          $display("FAIL %s: address got %0d want %0d", NAME, o_addr_out, addr);
+        end
+        for (int k = 0; k < LANES; k++) begin
+          n = $fscanf(fd, "%d %d %d\n", m_i, n_i, want);
+          if (n != 3) $fatal(1, "%s: element line %0d did not parse", NAME, grp * LANES + k);
+          idx = grp * LANES + k;
+          if (m_i * N + n_i != idx) begin
+            fails++;
+            $display("FAIL %s: the expectation file is out of order at element %0d", NAME, idx);
+          end
+          if (o_data[k] !== want) begin
+            fails++;
+            if (fails <= 12) $display("FAIL %s: element m %0d n %0d got %0d want %0d",
+                                      NAME, m_i, n_i, o_data[k], want);
+          end
+        end
+      end
+    end
+    $fclose(fd);
+
+    if (checks == 0) begin fails++; $display("FAIL %s: nothing was compared", NAME); end
+    if (fails == 0) $display("%s PASS: %0d checks, 0 failures", NAME, checks);
+    else            $display("%s FAIL: %0d checks, %0d failures", NAME, checks, fails);
+    if (fails != 0) $fatal(1, "%s gate failed", NAME);
+    $finish;
+  end
+
+endmodule

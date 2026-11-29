@@ -1,0 +1,216 @@
+// forward_seq.sv
+//
+// One building block: the sequencer that walks a GEMM tile through the tile memory and the four lanes.
+//
+// WHAT A GEMM TILE IS HERE. One output element of a block scaled GEMM is one FULL reduction axis, so a single
+// lane produces it. Four lanes produce four output elements per walk, and they share one block of the activation
+// because the four outputs differ in the weight and not in the input. The tile is therefore: one input row `m`,
+// four output columns `n0` to `n0+3`, and every block `kb` along the reduction axis.
+//
+// WHY SIX PHASES FOR ONE ACCUMULATION. The tile memory holds one block of sixteen payloads per address and it
+// has ONE read port. A step needs five blocks: one activation and four weights. Five reads cannot happen in one
+// clock on one port, so a step takes five cycles of reading plus one cycle to fire the lanes with everything
+// latched. The compute rate is therefore sixty four multiplies per six clocks and the memory port, not the
+// multiplier, sets the pace. Banking the tile memory five ways removes that limit and is the first optimisation
+// on this file, not a defect of it.
+//
+// PHASE BY PHASE, with the memory answering one clock after the address:
+//   ph 0  fire the lanes with the blocks latched from the last block, and read the activation of block kb
+//   ph 1  latch the activation, read weight 0
+//   ph 2  latch weight 0, read weight 1
+//   ph 3  latch weight 1, read weight 2
+//   ph 4  latch weight 2, read weight 3
+//   ph 5  latch weight 3
+// The fire is at ph 0, so by then all five blocks of the PREVIOUS block index are in registers.
+`timescale 1ns/1ps
+
+module forward_seq
+  import fpg4_pkg::*;
+#(
+    parameter int unsigned LANES = 4,          // the lanes this sequencer feeds
+    parameter int unsigned AW    = 8           // the tile memory address width
+)(
+    input  logic                    clk,
+    input  logic                    clr,       // synchronous reset
+    input  logic                    start,     // begin a tile
+    input  logic [7:0]              kb_count,  // blocks along the reduction axis, K divided by sixteen
+    input  logic [7:0]              n_count,   // output elements of the layer, a multiple of LANES
+    input  logic [7:0]              m_count,   // input rows of the layer, one output row per m
+    input  logic [AW-1:0]           ac_base,   // first address of the activation area
+    input  logic [AW-1:0]           wc_base,   // first address of the weight area
+
+    // the tile memory's read port
+    output logic                    rd_en,
+    output logic [AW-1:0]           rd_addr,
+    input  payload_t                rd_block[BLOCK],
+    input  scale_t                  rd_scale,
+
+    // the lanes
+    output logic                    lane_clr,
+    output logic                    lane_valid,
+    output payload_t                ia[LANES][BLOCK],
+    output payload_t                iw[LANES][BLOCK],
+    output scale_t                  sc_a[LANES],
+    output scale_t                  sc_w[LANES],
+    input  logic                    acc_valid,
+
+    // the accumulator store
+    output logic                    acc_we,
+    output logic [AW-1:0]           acc_addr,
+
+    output logic                    busy,
+    output logic                    done,
+    output logic [7:0]              fires          // how many times the lanes were told to add, for the bench
+);
+
+    // The six phases, the block index along the reduction axis, the four output columns and the input row.
+    logic [2:0]            ph;
+    logic [7:0]            kb;
+    logic [7:0]            n0;
+    logic [7:0]            m;
+    logic                  running;
+    logic                  hold;      // the walk is paused until the lanes answer
+    logic [AW-1:0]         rd_addr_q;
+
+    // Everything the lanes will see, latched as the memory answers.
+    payload_t              ac_r[BLOCK];
+    scale_t                ac_sc_r;
+    payload_t              w_r[LANES][BLOCK];
+    scale_t                w_sc_r[LANES];
+
+    wire first_block = (kb == 8'd0);
+    wire last_block  = (kb + 8'd1 == kb_count);
+    // The extra pass after the last block exists only to fire the lanes one last time: it reads nothing.
+    wire fire        = (ph == 3'd0) && running && !first_block && !(kb > kb_count);
+
+    assign rd_en  = running && (ph <= 3'd4) && (kb < kb_count);
+    assign rd_addr = rd_addr_q;
+
+    always_comb begin
+        // ph 0 reads the activation, ph 1 to 4 read the four weights in order.
+        if (ph == 3'd0) rd_addr_q = ac_base + AW'(kb) + AW'(m) * AW'(kb_count);
+        else            rd_addr_q = wc_base + AW'(kb) * AW'(n_count) + AW'(n0) + AW'(ph - 3'd1);
+    end
+
+    // The fire. The activation is the same for all four lanes: the four outputs differ in the weight.
+    always_comb begin
+        lane_valid = fire;
+        lane_clr   = running && (ph == 3'd0) && first_block;
+        for (int k = 0; k < LANES; k++) begin
+            ia[k]     = ac_r;
+            sc_a[k]   = ac_sc_r;
+            iw[k]     = w_r[k];
+            sc_w[k]   = w_sc_r[k];
+        end
+    end
+
+    // The latch of the memory's answer, one clock behind the address.
+    always_ff @(posedge clk) begin
+        if (clr) begin
+            for (int i = 0; i < BLOCK; i++) begin
+                ac_r[i] <= '0;
+                w_r[0][i] <= '0;
+                w_r[1][i] <= '0;
+                w_r[2][i] <= '0;
+                w_r[3][i] <= '0;
+            end
+            ac_sc_r   <= '0;
+            w_sc_r[0] <= '0;
+            w_sc_r[1] <= '0;
+            w_sc_r[2] <= '0;
+            w_sc_r[3] <= '0;
+        end else if (rd_en || ph == 3'd5) begin
+            case (ph)
+                3'd1: begin ac_r <= rd_block; ac_sc_r <= rd_scale; end
+                3'd2: begin w_r[0] <= rd_block; w_sc_r[0] <= rd_scale; end
+                3'd3: begin w_r[1] <= rd_block; w_sc_r[1] <= rd_scale; end
+                3'd4: begin w_r[2] <= rd_block; w_sc_r[2] <= rd_scale; end
+                3'd5: begin w_r[3] <= rd_block; w_sc_r[3] <= rd_scale; end
+                default: ;
+            endcase
+        end
+    end
+
+    // The walk. One pass per block index, then the columns, then the rows.
+    always_ff @(posedge clk) begin
+        if (clr) begin
+            ph      <= 3'd0;
+            kb      <= 8'd0;
+            n0      <= 8'd0;
+            m       <= 8'd0;
+            running <= 1'b0;
+            busy    <= 1'b0;
+            done    <= 1'b0;
+            acc_we  <= 1'b0;
+            acc_addr <= '0;
+            fires   <= 8'd0;
+        end else begin
+            acc_we <= 1'b0;
+            if (fire) fires <= fires + 8'd1;
+            if (start && !running) begin
+                running  <= 1'b1;
+                busy     <= 1'b1;
+                done     <= 1'b0;
+                hold     <= 1'b0;
+                ph       <= 3'd0;
+                kb       <= 8'd0;
+                n0       <= 8'd0;
+                m        <= 8'd0;
+            end else if (hold) begin
+                // THE WALK WAITS FOR THE LANES. The lane pipeline is several clocks deep, so the accumulator of
+                // the tile just finished is still travelling when the next tile begins. Clearing the lanes for
+                // the next tile immediately, which this sequencer first did, wiped that accumulator before it
+                // could be stored and the store filled with zeros. The walk now stops until `acc_valid` says the
+                // four numbers are final, and only then does the next tile start.
+                if (acc_valid) begin
+                    hold  <= 1'b0;
+                    ph    <= 3'd0;
+                    kb    <= 8'd0;
+                    if (n0 + 8'(LANES) < n_count) begin
+                        n0 <= n0 + 8'(LANES);
+                    end else begin
+                        n0 <= 8'd0;
+                        if (m + 8'd1 < m_count) begin
+                            m <= m + 8'd1;
+                        end else begin
+                            running <= 1'b0;
+                            busy    <= 1'b0;
+                            done    <= 1'b1;
+                        end
+                    end
+                end
+            end else if (running && ph == 3'd5) begin
+                ph <= 3'd0;
+                if (kb < kb_count) begin
+                    kb <= kb + 8'd1;
+                end else begin
+                    // The tile is finished: the last fire has happened, so stop and wait for the answer.
+                    kb   <= 8'd0;
+                    hold <= 1'b1;
+                end
+            end else if (running) begin
+                ph <= ph + 3'd1;
+            end
+
+            // The accumulator store write. The lanes answer several clocks after the last fire, and the valid
+            // they raise is what tells this sequencer the four numbers are final. The address is latched at the
+            // fire that closes the tile, because by the time the lanes answer, the row and the column counters
+            // have already moved on to the next tile and a live address would write the wrong place.
+            if (acc_valid) begin
+                acc_we <= 1'b1;
+            end
+        end
+    end
+
+    // The accumulator address is the row times the output count plus the first column of the tile. It is latched
+    // at the fire that closes a tile and nowhere else, so it is still the finished tile's address when the lanes
+    // answer, several clocks later.
+    always_ff @(posedge clk) begin
+        if (clr) acc_addr <= '0;
+        // THE STORE'S ADDRESS IS THE ELEMENT INDEX DIVIDED BY THE LANE COUNT. It holds four elements per word,
+        // so a row of eight outputs occupies two words and not eight. Writing the element index directly put every
+        // word at address nought, four, eight and the bench read zeros where the accumulators should have been.
+        else if (fire && kb == kb_count) acc_addr <= (AW'(m) * AW'(n_count) + AW'(n0)) >> 2;
+    end
+
+endmodule
