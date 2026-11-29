@@ -129,14 +129,13 @@ module tb_lane_array
           end
           sc_a[cur] = vsa;
           sc_w[cur] = vsw;
-          // A clear line is not a block: the monitor zeroes the register itself and never pops for it. Pushing
-          // an expectation for it left a phantom entry in the queue, and every later answer was compared against
-          // the wrong block. That showed up as forty eight failures at a run boundary.
-          if (vclr == 0) begin
-            q_acc.push_back(vacc);
-            q_ovf.push_back(vovf != 0);
-            q_nan.push_back(vnan != 0);
-          end
+          // EVERY line pushes, including a clear line, because a clear line also drives in_valid and the lane
+          // then produces a valid pulse for it. Skipping the push left the queue empty while the pipeline was
+          // still delivering, and that showed up as 54,940 failures. This is exactly what tb_lane does, and
+          // tb_lane passes 102,219 checks.
+          q_acc.push_back(vacc);
+          q_ovf.push_back(vovf != 0);
+          q_nan.push_back(vnan != 0);
           in_valid = 1'b1;
           @(negedge clk);
         end

@@ -262,6 +262,18 @@ B1Q, B1CQ, B2Q = 58982, 6554, 65470          # b1, 1-b1 and b2 in units of 2^-16
 LRQ, LRSH = 1049, 20                          # lr = 1049 / 2^20
 
 
+def shr(a, n):
+    """A right shift of a signed integer that rounds toward ZERO.
+
+    numpy shifts a negative integer arithmetically, which rounds toward minus infinity: minus sixteen thousand >> 20
+    is minus one, not zero. That single rule turned a step of one fifteen-thousandth into a whole payload level, and
+    it has now cost this project three separate bugs. Every signed shift in this file goes through here.
+    """
+    a = np.asarray(a, dtype=np.int64)
+    n = np.asarray(n, dtype=np.int64)
+    return np.where(a < 0, -((-a) >> n), a >> n)
+
+
 def bit_length(a):
     """The position of the top set bit of every element, in integers. This is the logarithm the update keeps,
     because a true second moment of a forty bit gradient does not fit in sixty four bits (ADR-037)."""
@@ -288,8 +300,18 @@ class Adam:
         self.bc1 = 1 << 16
         self.t = 0
 
-    def step(self, g, lr_scale=1):
-        """One step of Adam on the gradient g, in integers. Returns the step, in the same units as g."""
+    def step(self, g, unit=1, lr_scale=1):
+        """One step of Adam on the gradient g, returned in integers at the caller's point.
+
+        `unit` is one real unit expressed at the point of the parameter, `2^(offset - point)`. The step of Adam is
+        lr times a DIMENSIONLESS ratio, so it has to be multiplied by that unit; without it the step is in the
+        units of the gradient and cannot be applied to a weight.
+
+        The ratio is `m / sqrt(v)`. The second moment is kept as the bit length of the gradient, so the square
+        root of it is a shift of that bit length less one, NOT half of it: two to the half of a bit length is two
+        to the power of the gradient's own root, which made every step a hundred times too large and drove a
+        ninety seven percent model to nine.
+        """
         self.t += 1
         g = np.asarray(g, dtype=np.int64)
         self.m = (B1Q * self.m + B1CQ * g) >> 16
@@ -297,9 +319,12 @@ class Adam:
         mhat = (self.m << 16) // np.maximum(self.bc1, 1)   # the bias correction of the first moment
         vg = bit_length(g)
         self.vlog = np.maximum(self.vlog - 1, vg)          # the leaky maximum that stands for the second moment
-        sh = np.maximum(self.vlog >> 1, 0)                 # log2 of the square root of the second moment
-        s = np.sign(mhat) * (np.abs(mhat) >> np.minimum(sh, 62))
-        return (s * LRQ * int(lr_scale)) >> LRSH
+        sh = np.maximum(self.vlog - 1, 0)                  # log2 of the square root of the second moment
+        # THE SIGN IS TAKEN OUT BEFORE THE SHIFT. A right shift of a negative integer in numpy is arithmetic, so
+        # minus one becomes minus one and not zero, and a small negative step would survive as a whole unit.
+        mg = np.abs(mhat)
+        ratio = np.where(mhat < 0, -1, 1) * (mg >> np.minimum(sh, 62))
+        return shr(ratio * int(unit) * LRQ * int(lr_scale), LRSH)
 
 
 def apply_payload_step(codes, delta):
@@ -418,7 +443,7 @@ def store_update(codes, scale_codes, p_layer, step, resid, rng, fmt=FMT):
     q = q + np.where(draw < thr, np.sign(r), 0)
     resid_new = want - q * half
     if extra:
-        resid_new = resid_new >> extra
+        resid_new = shr(resid_new, extra)
     return apply_payload_step(codes, q), resid_new
 
 
@@ -564,7 +589,14 @@ def train_int(args):
             # The bias keeps its exported value. Its gradient is the mean of dZ over the batch, and dZ is not
             # kept per layer in this version, so updating it here would mean inventing a gradient. Recorded as a
             # known gap, not as a finished feature.
-            step = payload_delta(opt[i].step(g, lr_scale), lay["ws"], pts[i], lay["p"])
+            # THE GRADIENT IS MOVED TO THE WEIGHT'S OWN POINT BEFORE Adam RUNS. Adam's step is lr times a
+            # dimensionless ratio, so it has to be expressed in the units of the thing it moves. Running Adam at
+            # the gradient's point and shifting the answer afterwards truncated every step to zero: the gradient
+            # sat 2^17 below the weight's point and a step of three integer units became zero.
+            g_pl = requant(g, pts[i], lay["p"])
+            _, _, off_now = fields_of()
+            unit = 1 << (off_now - int(lay["p"]))          # one real unit at the weight's point
+            step = payload_delta(opt[i].step(g_pl, unit, lr_scale), lay["ws"], lay["p"], lay["p"])
             lay["wc"], resid[i] = store_update(lay["wc"], lay["ws"], lay["p"], step, resid[i], rng)
         if (st + 1) % 250 == 0:
             print(f"FIXP_TRAIN step {st + 1} loss_q24 {loss_q24} ({loss_q24 / 2**24:.4f}) "

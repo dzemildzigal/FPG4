@@ -4,8 +4,9 @@
 // `python/fixp.scale_code`, and `python/scale_snap_vectors.py` checks its own step by step model against that
 // reference before it writes a line, so the file carries answers that the hardware never produced.
 //
-// The vector file also carries the two rules on every value: `nearest` for the forward pass and `up` for the
-// backward pass, so one run of this gate proves both.
+// The vector file carries both rules on every value: `nearest` for the forward pass and `up` for the backward
+// pass, so one run proves both. The block has three stages, so the stimulus changes on the falling edge and the
+// answer is read three clocks later.
 `timescale 1ns/1ps
 
 module tb_scale_snap
@@ -17,11 +18,16 @@ module tb_scale_snap
     parameter string             NAME  = "SNAP UE6M2"
 );
 
+  logic                    clk = 1'b0;
+  logic                    in_valid = 1'b0, up = 1'b0;
   logic        [ACC_W-1:0] amax = '0;
-  logic                    up = 1'b0;
   scale_t                  code;
+  logic                    out_valid;
 
-  scale_snap #(.FMT(FMT), .P_EXP(P_EXP)) dut (.amax(amax), .up(up), .code(code));
+  scale_snap #(.FMT(FMT), .P_EXP(P_EXP)) dut (.clk(clk), .in_valid(in_valid), .amax(amax), .up(up),
+                                               .code(code), .out_valid(out_valid));
+
+  always #5 clk = ~clk;
 
   int          fd, n, vup, vcode, checks = 0, fails = 0;
   logic [47:0] vamax;
@@ -29,13 +35,19 @@ module tb_scale_snap
   initial begin
     fd = $fopen(VEC, "r");
     if (fd == 0) $fatal(1, "%s: cannot open %s. Run it from the rtl/ directory.", NAME, VEC);
+    @(negedge clk);
+    in_valid = 1'b1;
     while (!$feof(fd)) begin
       n = $fscanf(fd, "%h %d %h\n", vamax, vup, vcode);
       if (n == 3) begin
         amax = vamax;
         up   = (vup != 0);
-        #1;
-        checks += 2;
+        repeat (3) @(negedge clk);          // three stages
+        checks += 3;
+        if (out_valid !== 1'b1) begin
+          fails++;
+          if (fails <= 10) $display("FAIL %s: amax=%h out_valid was low", NAME, vamax);
+        end
         if (code !== 8'(vcode)) begin
           fails++;
           if (fails <= 10) $display("FAIL %s: amax=%h up=%0d code got %h want %h", NAME, vamax, vup, code, vcode);
@@ -48,6 +60,13 @@ module tb_scale_snap
       end
     end
     $fclose(fd);
+    @(negedge clk);
+    in_valid = 1'b0;
+    repeat (3) @(negedge clk);
+    if (out_valid !== 1'b0) begin
+      fails++;
+      $display("FAIL %s: out_valid stayed high after the last value", NAME);
+    end
     if (fails == 0) $display("%s PASS: %0d checks, 0 failures", NAME, checks);
     else            $display("%s FAIL: %0d checks, %0d failures", NAME, checks, fails);
     if (fails != 0) $fatal(1, "%s gate failed", NAME);
