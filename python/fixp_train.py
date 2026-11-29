@@ -735,6 +735,12 @@ def train_int(args):
     # no training at all, so it says zero and the number on the command line cannot make it train.
     step_budget = min(args.steps, int(rg_pre["steps"])) if "steps" in rg_pre else args.steps
     lr_scale = int(args.lr)
+    # A FLAT LEARNING RATE NEVER SETTLES. Adam's step is the learning rate times the payload level and does not
+    # shrink as the gradient shrinks, so at the optimum the store keeps walking one level at a time and the walk
+    # is what the accuracy finally measures. MNIST-1D seed 42 reached 20.77 percent at step 350 and 9.97 at step
+    # 585 with the loss flat at 2.24 from step 200: a random walk on a coarse store, not a descent. Halving the
+    # rate on a schedule lets the walk cool down, which is why `--decay` exists.
+    decay_every = max(int(args.decay), 0)
     if not args.scratch:
         path = os.path.join(OUT, f"weights_{args.dataset}_seed{args.seed}_w{args.width}.npy.npz")
         if not os.path.exists(path):
@@ -775,6 +781,7 @@ def train_int(args):
             np.random.default_rng(args.seed + st).shuffle(order)
         idx = order[(st % (Xtr.shape[0] // args.batch)) * args.batch:(st % (Xtr.shape[0] // args.batch) + 1) * args.batch]
         xb, yb = Xtr[idx], ytr[idx]
+        lr_now = lr_scale if decay_every == 0 else max(1, lr_scale >> (st // decay_every))
         caches = forward_store(xb, store, pits, rot=rot)
         grads, pts, loss_q24, _ = backward_int(caches, store, yb, rot=rot, srb=rngb if rg.get("sr_back") else None)
         losses.append(loss_q24)
@@ -794,7 +801,7 @@ def train_int(args):
             half_i, _ = payload_level(lay["ws"], lay["p"])
             lay["wc"], resid[i] = store_update(lay["wc"], lay["ws"], lay["p"],
                                                opt[i].ratio(g_pl, half_i), resid[i], rng,
-                                               lr_scale, sr=rg["sr"], eco=rg["eco"])
+                                               lr_now, sr=rg["sr"], eco=rg["eco"])
         if (st + 1) % max(args.every, 1) == 0:
             print(f"FIXP_TRAIN step {st + 1} loss_q24 {loss_q24} ({loss_q24 / 2**24:.4f}) "
                   f"seconds {time.time() - t0:.0f}", flush=True)
@@ -897,6 +904,7 @@ def main():
     ap.add_argument("--steps", type=int, default=400, help="how many training steps to take")
     ap.add_argument("--batch", type=int, default=64, help="samples per step, a multiple of sixteen")
     ap.add_argument("--lr", type=int, default=1, help="a multiplier on the learning rate, for a faster run")
+    ap.add_argument("--decay", type=int, default=0, help="halve the learning rate every this many steps, 0 keeps it flat")
     ap.add_argument("--leak", type=int, default=512, help="steps between one bit of leak in the second moment")
     ap.add_argument("--scratch", action="store_true", help="start from a random init instead of a trained model")
     ap.add_argument("--rung", default="", help="L5 L6 L7a L7d L8 L9 L10a L10b L11: the mechanism set to run")
