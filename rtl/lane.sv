@@ -1,5 +1,14 @@
 // lane.sv
 //
+// THE LANE, six stages. One output element of a GEMM: it takes one block of A, one block of B and their two
+// scale codes, and it adds that block's contribution into a 48 bit accumulator. It repeats over every block
+// along the reduction axis.
+//
+// IT WAS FIVE STAGES UNTIL 2026-11-29. The block sum now has a register inside its adder tree, because the tree
+// was the second widest path of the lane. Latency 6, throughput 1 block per clock. Measured: 647 LUT6, 363
+// flip flops, 6.888 ns, against 744 LUT6, 310 flip flops and 6.598 ns for the five stage form. The gate is the
+// same vector file in both cases, so the two forms are bit for bit the same answer.
+//
 // One building block: a full dot-product lane. It takes one block along the reduction axis and adds that
 // block's contribution into a 48-bit fixed-point accumulator. It is the six measured parts joined, with a
 // register between every pair that does not fit the cycle on its own.
@@ -55,8 +64,11 @@ module lane
 );
 
     // ---------------------------------------------------------------- stage 0: products and scale product
-    prod_t p0[BLOCK];
-    payload_mul16 u_mul (.a(ia), .b(iw), .p(p0));
+    // The carry trick of sum_path_c: the sixteen magnitudes are inverted where the product is negative, and the
+    // count of the negatives is added once at the bottom of the tree instead of sixteen times as a carry.
+    logic [S_W-1:0] q0[BLOCK];
+    logic [4:0]     n0;
+    payload_carry16 u_mul (.a(ia), .b(iw), .q(q0), .negcnt(n0));
 
     p_t   sp;
     logic sp_nan;
@@ -78,7 +90,8 @@ module lane
     end
 
     // ---------------------------------------------------------------- R1: after the products
-    prod_t      r1_p[BLOCK];
+    logic [S_W-1:0] r1_q[BLOCK];
+    logic [4:0]     r1_n;
     logic [6:0] r1_y;
     logic [3:0] r1_na, r1_nw;
     logic       r1_nan;
@@ -90,12 +103,42 @@ module lane
         r1_na  <= na;
         r1_nw  <= nw;
         r1_nan <= sp_nan;
-        for (int i = 0; i < BLOCK; i++) r1_p[i] <= p0[i];
+        r1_n     <= n0;
+        for (int i = 0; i < BLOCK; i++) r1_q[i] <= q0[i];
     end
 
-    // ---------------------------------------------------------------- stage 1: the block sum
+    // ---------------------------------------------------------------- stage 1a: the first half of the sum
+    logic [S_W-1:0] s1a[4];
+    for (genvar i = 0; i < 4; i++) begin : g_l1
+        assign s1a[i] = r1_q[4*i] + r1_q[4*i+1] + r1_q[4*i+2] + r1_q[4*i+3];
+    end
+
+    // ---------------------------------------------------------------- R1b: the middle of the tree
+    // The tree is now two stages, so the lane gains one clock of latency and its block-sum path is halved.
+    // EVERYTHING that describes this block crosses this register, not only the four sums: the exponent, the two
+    // significands, the NaN flag and the valid bit. My first version crossed the sums alone and left the
+    // exponent one cycle early, so the align used the wrong E. The vector gate showed it at the first block
+    // whose answer is not zero.
+    logic [S_W-1:0] r1b_s[4] = '{default: '0};
+    logic [4:0]     r1b_n = '0;
+    logic [6:0]     r1b_y = '0;
+    logic [3:0]     r1b_na = '0, r1b_nw = '0;
+    logic           r1b_nan = 1'b0;
+    logic           r1b_v = 1'b0;
+
+    always_ff @(posedge clk) begin : reg1b
+        for (int i = 0; i < 4; i++) r1b_s[i] <= s1a[i];
+        r1b_n   <= r1_n;
+        r1b_y   <= r1_y;
+        r1b_na  <= r1_na;
+        r1b_nw  <= r1_nw;
+        r1b_nan <= r1_nan;
+        r1b_v   <= r1_v;
+    end
+
+    // ---------------------------------------------------------------- stage 1b: the second half
     s_t s1;
-    block_sum16 u_sum (.p(r1_p), .sum(s1));
+    assign s1 = s_t'(r1b_s[0] + r1b_s[1] + r1b_s[2] + r1b_s[3] + S_W'(r1b_n));
 
     // ---------------------------------------------------------------- R2: after the block sum
     s_t         r2_s;
@@ -106,11 +149,11 @@ module lane
 
     always_ff @(posedge clk) begin : reg2
         r2_s   <= s1;
-        r2_y   <= r1_y;
-        r2_na  <= r1_na;
-        r2_nw  <= r1_nw;
-        r2_nan <= r1_nan;
-        r2_v   <= r1_v;
+        r2_y   <= r1b_y;
+        r2_na  <= r1b_na;
+        r2_nw  <= r1b_nw;
+        r2_nan <= r1b_nan;
+        r2_v   <= r1b_v;
     end
 
     // ---------------------------------------------------------------- stage 2: the term

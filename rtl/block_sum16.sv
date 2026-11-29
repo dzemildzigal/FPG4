@@ -1,5 +1,8 @@
 // block_sum16.sv
 //
+// THE LANE NO LONGER IMPORTS THIS BLOCK, as of 2026-11-29. It is the straightforward form of the same job and
+// it stays as the reference that `block_sum_tree` is measured against. Its own gate still runs.
+//
 // One building block: it adds the sixteen SIGNED payload products of one block. No clock, no multiplier,
 // no DSP slice. It is fifteen adders, written as FIVE statements of FOUR addends each.
 //

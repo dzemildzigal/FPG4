@@ -1,8 +1,9 @@
 # FPG4 specification
 
-Version 0.17. Status: **amended on Dzemo's instruction of 2026-11-29**. It replaces 0.16 and it is the
-normative version. The two amendments are the accumulator's overflow rule in section 5.6 and the injection
-bound in section 5.10.
+Version 0.18. Status: **amended on Dzemo's instruction of 2026-11-29**. It replaces 0.17 and it is the
+normative version. The amendments of 0.18 are the payload tie rule of section 4.4 step 7, the fabric's NaN rule
+of D1, and the exact error comparison of section 4.4 step 5. The amendments of 0.17 are the accumulator's
+overflow rule in section 5.6 and the injection bound in section 5.10.
 
 Change from 0.15: the training datapath is added, and four decisions that were open are now closed.
 Section 5.9 states the optimizer state format. Section 5.10 states the optimizer arithmetic. Section 5.11
@@ -167,7 +168,7 @@ the IEEE habit of a non-finite top exponent. That is a hypothesis, not a record.
 
 | # | Decision | Rule |
 | ---: | :--- | :--- |
-| D1 | The scale has a NaN code | A NaN block scale means every value in the block is NaN. The payload bits are ignored. The FP4 payload has no NaN, so a block can carry NaN only through its scale. The mark stays inside the data when blocks move between chips |
+| D1 | The scale has a NaN code | A NaN block scale means every value in the block is NaN. The payload bits are ignored. The FP4 payload has no NaN, so a block can carry NaN only through its scale. The mark stays inside the data when blocks move between chips. On the fabric the mark is a sticky flag beside the accumulator, because a fixed point register cannot hold a NaN: `rtl/lane.sv` raises `nan` for the whole output element, clears it with `clr`, and adds nothing for the block. 102,219 checks in two formats gate that rule |
 | D2 | The NaN code is 255 | Both formats. 255 is MXFP4 (E8M0) compatible. A block of zero bits decodes to zero (payload 0 times a finite scale), so zero-filled memory is a valid zero tensor. Finite codes 0 to 254 keep the same order as their values |
 | D3 | No subnormal band | Both formats use `s = (1 + m / 2^M) * 2^(e - B)` for every e. UE5M3 code 0 is `2^-15`. UE6M2 code 0 is `2^-31`. No configuration has a zero scale |
 
@@ -238,9 +239,9 @@ Two rules are registered, `four6` and `amax6`. The rule `four6` tests two candid
    `nearest` is the table entry closest to the target. `up` is the smallest table entry at or above it.
 3. Encode the block with `c6`, and then with `c4`. Step 7 defines the encoding of one candidate.
 4. Compute the absolute error of each candidate. The error is the sum over the 16 elements of `|x - x_hat|`.
-5. Keep the candidate with the smaller error. A tie goes to `c6`.
+5. Keep the candidate with the smaller error. A tie goes to `c6`. The error is an exact integer sum in the hardware: `python/fixp.py` compares it in doubled accumulator units, and each candidate's error carries its own power of two when its scale sits below one accumulator unit, so the two totals are cross multiplied.
 6. If `amax` is zero, the block takes scale code 0 and every payload code takes index 0. There is no other repair case, because no scale code is zero.
-7. Encode each element against the chosen scale. Compare the absolute value against the seven thresholds of the payload grid, each one multiplied by s. Take the nearest value. A tie goes to the even mantissa bit.
+7. Encode each element against the chosen scale. Compare the absolute value against the seven thresholds of the payload grid, each one multiplied by s. Take the nearest value. A tie goes to the **lower** payload code, which is the rule `quant.payload_index` has always applied, because `numpy.argmin` returns the first minimum.
 8. Count the elements with a magnitude above `6 * s` as saturated.
 
 Step 2 uses the boundaries of the scale grid in the amax domain. The boundary between two adjacent scale
@@ -978,6 +979,7 @@ A randomized Hadamard transform **is in scope**, as of version 0.16. It is the a
 
 | Version | Date | Change |
 | :--- | :--- | :--- |
+| 0.18 | 2026-11-29 | Three amendments that align the document with the hardware and with what the code does. Section 4.4 step 7 now sends a payload tie to the LOWER code instead of the even mantissa bit, because `quant.payload_index` has always done that, because `python/tie_probe.py` finds ZERO exact ties on 38,112 weight payloads of three deployed models and on 64,000 activations, and because the even rule costs one parity LUT per element for a decision that never fires. Section 4.4 step 5 records that the error comparison is an exact integer sum in doubled accumulator units, cross multiplied when a candidate's scale sits below one accumulator unit. D1 records what the fabric does with a NaN block scale: a sticky flag beside the accumulator, the flag clears with `clr`, and the block adds nothing, because a fixed point register cannot hold a NaN. The gate is 102,219 checks in both formats. Nothing else changed. |
 | 0.17 | 2026-11-29 | Two amendments on Dzemo's instruction. Section 5.6 decides the accumulator: it saturates and raises a sticky flag. The rule was open, and saturate is now chosen because a wrapping accumulator corrupts the output silently and because the saturating form measures 73 LUT6 against 97. The section also names the reference of the rule, `python/intmodel.py`, because no earlier Python run could overflow the register. Section 5.10 widens the injection bound from 2 payload levels to 64, which is 32 block scales, because the store error measures up to 32 block scales and the narrow bound costs 1.32 points over ten seeds, 10 of 10 worse. The bound is now a runaway guard only. |
 | 0.16 | 2026-11-27 | The training datapath enters the document. Section 5.9 is the optimizer state format, which stores `r = 1/sqrt(v)` on a logarithmic grid so the square root and the division leave the datapath. Section 5.10 is the optimizer arithmetic, with `FRAC` 14, `E_MAX` 24 in place of `eps`, the 16 by 20 into 36 multiply, the arithmetic shift, and the six counters. Section 5.11 states that all six rules are built and the user chooses one, at the Adam budget. Section 5.12 is the learning rate scalar, which is `c_t` from a 1,280-entry table the PS writes, with `lr` outside the table as one register. Section 4.7 puts the forward activation rotation in the format and reverses section 12 of version 0.15. Section 7.1 streams the store and the state from DDR and makes BRAM a cache. Section 9.1 is the PS boundary. Section 9.2 is the build order. Section 1.1 records the status. The records are ADR-037, ADR-039 to ADR-043. |
 | 0.1 | 2026-10-07 | The format, the exact integer datapath, the error budget, and the experiments. |

@@ -3,7 +3,7 @@ REM Every RTL gate at once: the testbenches in xsim, then an out of context synt
 REM Run it from this directory. The lane testbench reads the vector files in tb\, which python\lane_vectors.py writes.
 cd /d %~dp0
 set PATH=D:\Xilinx\Vivado\2024.1\bin;%PATH%
-set SRC=fpg4_pkg.sv payload_dec.sv payload_mul.sv payload_mul16.sv block_sum16.sv scale_prod.sv term_mul.sv align_shift.sv acc48.sv lane.sv
+set SRC=fpg4_pkg.sv payload_dec.sv payload_mul.sv payload_mul16.sv payload_carry16.sv block_sum16.sv block_sum_tree.sv scale_prod.sv term_mul.sv align_shift.sv acc48.sv lane.sv
 set TBS=tb\tb_pkg.sv tb\tb_payload_dec.sv tb\tb_payload_mul16.sv tb\tb_block_sum16.sv tb\tb_scale_prod.sv tb\tb_term_mul.sv tb\tb_align_shift.sv tb\tb_acc48.sv tb\tb_lane.sv
 echo === SIM ===
 call xvlog.bat --sv %SRC% %TBS%

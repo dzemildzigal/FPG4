@@ -1,0 +1,182 @@
+"""
+fixp_softmax.py: softmax and cross entropy in integers. No float appears in it.
+
+WHY THIS FILE EXISTS. Every other arithmetic block of the training path is integer already: the GEMM
+(`intmodel.py`, `block_gemm.py`), the encoder (`fixp.py`) and the optimizer (`intupd.py`). Softmax and the cross
+entropy were the last float pieces, so the all-integer training run of stage P4 could not exist without them.
+
+THE THREE STEPS, each one something the fabric can do:
+
+  1  subtract the row maximum. `d = z - max(z)` is at most zero, so every exponential is at most one and no
+     overflow exists. An integer compare and an exact subtraction.
+  2  `exp(d) = 2^(d * log2 e)`. Multiplying by log2(e) in Q16 turns the exponential into a power of two. The
+     integer part of the exponent is a right shift and the fraction is a table lookup with linear interpolation.
+     No multiplier beyond a constant one, no float.
+  3  `p = e / sum(e)`. One division per element, which on the fabric is a reciprocal multiply. Here it is an
+     integer division of int64, and the result is kept in Q30.
+
+THE LOSS is `log2(sum) - log2(e_true)` times ln 2. `log2` of a positive integer is its top bit position plus the
+log2 of its mantissa, and the mantissa's log2 comes from a 256 entry table with interpolation. The loss is a
+reported number and it never enters the gradient.
+
+THE OUTPUT IS Q30 because `p` and `p - onehot` are differences of numbers in [0, 1], and one part in 10^9 is far
+below the one part in 10^4 that an FP4 operand can use.
+"""
+import numpy as np
+
+Q = 30                                    # fraction bits of p and of dz
+ONE = 1 << Q
+FRAC_BITS = 8                             # the table holds 256 entries over one octave
+FRAC_N = 1 << FRAC_BITS
+MASK = FRAC_N - 1
+LOG2E_Q16 = 94570                         # log2(e) * 2^16, rounded
+LN2_Q24 = 11629080                        # ln(2) * 2^24, rounded
+OCTAVE_LIMIT = 32                         # below this many octaves an exponential is zero
+
+
+def _build_exp2():
+    """2^(-i/256) in Q30 for i in 0 to 256, built with integer multiplication only.
+
+    The table DECREASES, because `exp_neg` counts down an octave: entry i is 2^(-i/256). The step from one entry
+    to the next is 2^(-1/256) = 0.9972960..., and in Q30 it is ONE minus 2903333. That number comes from the
+    series 1 - x + x^2/2 with x = ln2/256, all in integers, and it holds the table to a few parts in 10^6 over
+    the whole octave. My first constant was `ONE - 2910`, which is a thousand times too small, so the table
+    barely moved and the block answered one where it should have answered 0.84. The gate caught it.
+    """
+    a = 2907269                                # ln(2)/256 in Q30
+    step = ONE - a + ((a * a) >> 31)
+    tab = np.zeros(FRAC_N + 1, dtype=np.int64)
+    v = ONE
+    for i in range(FRAC_N):
+        tab[i] = v
+        v = (v * step) >> Q
+    tab[FRAC_N] = ONE >> 1
+    return tab
+
+
+EXP2 = _build_exp2()
+
+
+def _build_log2():
+    """log2(1 + i/256) in Q24, from the series log(1+u) = 2 atanh(z) with z = u / (2 + u).
+
+    The direct series in u converges slowly near u = 1, and the substitution gives z at most 1/3, so twelve
+    terms are enough for the Q24 resolution that the loss needs.
+    """
+    tab = np.zeros(FRAC_N + 1, dtype=np.int64)
+    for i in range(FRAC_N + 1):
+        if i == 0:
+            continue
+        # u = i/256, z = u/(2+u) = i/(512+i) as a Q30 fraction.
+        z = (i << Q) // (2 * FRAC_N + i)
+        zz = (z * z) >> Q
+        term = z
+        total = 0
+        k = 1
+        while k <= 25:
+            total += term // k
+            term = (term * zz) >> Q
+            k += 2
+        # log2(1+u) = 2 atanh(z) / ln 2. The series runs in Q30 and the table is Q24, so the shift is 18 and not
+        # 24. With 24 the whole table came out sixty four times too large, which the test caught.
+        tab[i] = ((2 * total) << 18) // LN2_Q24
+    return tab
+
+
+LOG2 = _build_log2()
+
+
+def exp_neg(k):
+    """2^(-k / 65536) in Q30, for k a non negative integer count of 1/65536 of an octave."""
+    k = np.asarray(k, dtype=np.int64)
+    if np.any(k < 0):
+        raise ValueError("exp_neg takes a count below the maximum, so k cannot be negative")
+    whole = k >> 16
+    frac = k & 0xFFFF
+    hi = (frac >> 8) & MASK
+    w = frac & 0xFF
+    t0 = EXP2[hi]
+    t1 = EXP2[hi + 1]
+    # The table decreases, so t1 is below t0 and this interpolation runs downwards. My first table increased and
+    # the block then answered 2^(+x) where the caller asked for 2^(-x), which the gate caught.
+    val = t0 + (((t1 - t0) * w) >> 8)
+    val = np.where(whole > OCTAVE_LIMIT, 0, val >> np.clip(whole, 0, 63))
+    return val
+
+
+def log2_q24(x):
+    """log2 of a positive integer array, in Q24. Top bit position plus the log2 of the mantissa."""
+    x = np.asarray(x, dtype=np.int64)
+    if np.any(x <= 0):
+        raise ValueError("log2_q24 takes positive values only")
+    b = np.zeros(x.shape, dtype=np.int64)
+    v = x.copy()
+    for shift in (32, 16, 8, 4, 2, 1):
+        big = v >= (1 << shift)
+        b += np.where(big, shift, 0)
+        v = np.where(big, v >> shift, v)
+    # The mantissa is x / 2^b in [1, 2), held in Q24. Its top eight fraction bits index the table and the next
+    # eight bits interpolate, so the error is below one unit of Q24 for every input. The shift is written in two
+    # steps because `x << 24` overflows int64 for a large x, which put a whole one into the answer of every big
+    # value until the test caught it.
+    m = np.where(b >= 24, x >> np.maximum(b - 24, 0), x << np.maximum(24 - b, 0))
+    idx = np.clip((m >> 16) - FRAC_N, 0, FRAC_N - 1)
+    w = (m >> 8) & MASK
+    lo = LOG2[idx]
+    hi = LOG2[idx + 1]
+    return (b << 24) + lo + (((hi - lo) * w) >> 8)
+
+
+def softmax_ce_int(z, target, batch=None):
+    """Softmax and cross entropy of integer logits. One row of logits per sample.
+
+    z       (n, classes) integer logits, all at the same point
+    target  (n,) the true class of each row
+    batch   the divisor of the gradient, n by default
+
+    THE LOGITS ARE IN NATURAL LOG UNITS, one integer per nat. The exponential is `2^(d log2 e)` so one unit of
+    `d` becomes 2^-1.4427, and the Q30 exponential holds down to about twenty octaves below the row maximum. A
+    caller that keeps its logits in accumulator units must scale them to this domain first, because the
+    accumulator can hold a spread of 40 octaves and Q30 cannot.
+
+    Returns (p_q30, dz_q30, loss_q24, stats).
+    """
+    z = np.asarray(z, dtype=np.int64)
+    if z.ndim != 2:
+        raise ValueError(f"z must be one row of logits per sample, got {z.shape}")
+    n, classes = z.shape
+    batch = n if batch is None else int(batch)
+    rows = np.arange(n)
+
+    # STEP 1. The row maximum.
+    d = z - z.max(axis=1, keepdims=True)
+
+    # STEP 2. exp(d) = 2^(d log2 e), with the exponent counted in Q16 of an octave.
+    k = ((-d) * LOG2E_Q16)
+    e = exp_neg(k)
+
+    # STEP 3. The normaliser, and the probability in Q30. The dead rows are the ones whose every exponential is
+    # zero at this resolution, which needs a spread of more than 32 octaves in one row.
+    s = e.sum(axis=1, keepdims=True)
+    dead = s == 0
+    s_safe = np.where(dead, 1, s)
+    p = (e * ONE) // s_safe
+
+    e_true = np.maximum(e[rows, target], 1)
+    loss = ((log2_q24(s_safe[:, 0]) - log2_q24(e_true)) * LN2_Q24) >> 24
+    loss = np.where(dead, 0, loss)
+
+    # The gradient with respect to the logits is p - onehot, divided by the batch.
+    dz = p.copy()
+    dz[rows, target] -= ONE
+    dz = dz // batch
+
+    # A row whose true class sits more than about twenty octaves below the maximum has an exponential of zero at
+    # Q30, so its loss is not representable. The count is reported and the caller decides; the training loop never
+    # meets it, because a true class that unlikely is a loss above 20 and the model has already failed.
+    stats = {
+        "dead": int(dead.sum()),
+        "tiny_true": int((e[rows, target] == 0).sum()),
+        "spread": int((z.max(axis=1) - z.min(axis=1)).max()) if n else 0,
+    }
+    return p, dz, int(np.round(loss.mean())), stats

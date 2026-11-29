@@ -1,5 +1,8 @@
 // payload_mul16.sv
 //
+// THE LANE NO LONGER IMPORTS THIS BLOCK, as of 2026-11-29. It is the straightforward form of the same job and
+// it stays as the reference that `payload_carry16` is measured against. Its own gate still runs.
+//
 // A bigger block that imports the smaller one. Sixteen payload pairs of one block go in, sixteen products
 // come out. It has no logic of its own: it is sixteen copies of payload_mul, one per element of the block.
 //
