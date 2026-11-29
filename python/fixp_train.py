@@ -519,6 +519,7 @@ def evaluate(x, y, store, pits, fmt=FMT):
 
 def train_int(args):
     step_budget = args.steps
+    lr_scale = int(args.lr)
     path = os.path.join(OUT, f"weights_{args.dataset}_seed{args.seed}_w{args.width}.npy.npz")
     if not os.path.exists(path):
         alt = os.path.join(OUT, f"weights_{args.dataset}_seed{args.seed}.npy.npz")
@@ -563,9 +564,9 @@ def train_int(args):
             # The bias keeps its exported value. Its gradient is the mean of dZ over the batch, and dZ is not
             # kept per layer in this version, so updating it here would mean inventing a gradient. Recorded as a
             # known gap, not as a finished feature.
-            step = payload_delta(opt[i].step(g), lay["ws"], pts[i], lay["p"])
+            step = payload_delta(opt[i].step(g, lr_scale), lay["ws"], pts[i], lay["p"])
             lay["wc"], resid[i] = store_update(lay["wc"], lay["ws"], lay["p"], step, resid[i], rng)
-        if (st + 1) % 50 == 0:
+        if (st + 1) % 250 == 0:
             print(f"FIXP_TRAIN step {st + 1} loss_q24 {loss_q24} ({loss_q24 / 2**24:.4f}) "
                   f"seconds {time.time() - t0:.0f}", flush=True)
         if step_budget >= 400 and (st + 1) % 200 == 0:
@@ -586,6 +587,7 @@ def main():
     ap.add_argument("--train", type=int, default=0, help="run this many integer training epochs")
     ap.add_argument("--steps", type=int, default=400, help="how many training steps to take")
     ap.add_argument("--batch", type=int, default=64, help="samples per step, a multiple of sixteen")
+    ap.add_argument("--lr", type=int, default=1, help="a multiplier on the learning rate, for a faster run")
     ap.add_argument("--dataset", default="mnist")
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--width", type=int, default=64)
