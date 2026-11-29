@@ -755,3 +755,53 @@ any mode.
 **The one multiply that stays** is `c_t = lr * g(t)`. It runs once per step, 469 times per epoch on MNIST and
 3,125 times on the ruler. Against 54,912 weight updates per step it is free, and it is what keeps `lr` a live
 register.
+
+## 5.11 The encoder chain, built 2026-11-29
+
+Section 5.10 designed the encoder. This section is what the fabric actually carries, measured out of context on
+`xc7z020clg400-1` with `-max_dsp 0`, LUT6 from Vivado's `Slice LUTs` row.
+
+| Block | LUT6 | FF | DSP | path | levels | gate |
+|-|-:|-:|-:|-:|-:|-|
+| `mag48` | 47 | 0 | 0 | 4.119 ns | 13 | 207 checks |
+| `norm_window` | 136 | 0 | 0 | 5.648 ns | 5 | 3,342 checks |
+| `payload_quant`, two stages | 315 | 23 | 0 | 7.775 ns | 15 | 45,018 checks |
+| `amax16` | 122 | 49 | 0 | 4.914 ns | 8 | 410 checks |
+| `rng` | 20 | 16 | 0 | 2.807 ns | 2 | 514 checks |
+| `scale_snap`, three stages | 199 | 74 | 0 | 6.685 ns | 6 | 121,716 checks |
+| `lane_array`, four lanes | 2,583 | 1,443 | 0 | 6.888 ns | 6 | 408,876 checks |
+
+**1,014 LUT6 and 1,605 flip flops for the whole encoder and the four lanes**, against 2,588 LUT6 and 1,452 flip
+flops for the four lanes alone. The encoder is 39 percent of the four lane array and every block meets 125 MHz.
+
+Three of the five blocks were pipelined after they were built, and the register always paid for itself:
+
+| Block | before | after | why |
+|-|-|-|-|
+| `payload_quant` | 334 LUT6, 12.315 ns, 23 levels | 315 LUT6, 7.775 ns, 15 levels | one register between the window and the comparisons |
+| `scale_snap` | 277 LUT6, 19.095 ns, 17 levels | 199 LUT6, 6.685 ns, 6 levels | three stages: octave, window, rungs |
+| `lane_array` | not green until the bench was right | 408,876 checks | the bench pushed an expectation for every block it did not drive |
+
+The two normalisers are the same block. `payload_quant` uses it to divide by the scale of the block, `scale_snap`
+uses it to find the mantissa of `amax`, and one gate covers both because one file does both.
+
+### The three faults the encoder gate found that I wrote
+
+1. A shift up by fifteen where the caller asked for one: `sft[3:0]` of minus one is all ones. The magnitude of the
+   shift is `-sft`.
+2. The bits above bit ten of the input were forgotten on the shift up path, so a value forty octaves too large
+   reported that it fitted.
+3. `3'd8` is zero. It happened three times in this project, in three different blocks, before `shr` and the
+   discipline of writing the width came in.
+
+### The rule that keeps paying
+
+Every block gets its Python model and its vector file first. `payload_quant`'s gate caught three of my bugs and
+`norm_window`'s stage chain model caught two more before a single remote run. The bench that never ran is the
+one that lied: `fix5.bat` copied `tb_lane_array.sv` from the wrong directory and `>nul` hid it, so two rounds of
+"fixes" tested the same stale file. A batch that copies a file must check that it arrived.
+
+### What is still open in the encoder
+
+`payload_quant`'s stochastic rounding is not in the RTL yet. `rng` produces the draw and the compare needs a
+12 by 12 multiply, which is the next block. The forward pass does not need it; the backward pass does.
