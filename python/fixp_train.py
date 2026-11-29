@@ -423,9 +423,16 @@ class Rule:
                 # magnitude taken out, which is the first step of that iteration and the part the store can carry.
                 self.v2 = np.maximum(self.v2 - (1 if self.t % self.leak == 0 else 0), half)
             else:
-                if self.t % self.leak == 0:
-                    self.v2 = np.maximum(self.v2 - 1, 0)
-                self.v2 = np.maximum(self.v2, half)
+                # A LEAKY MAXIMUM THAT ALSO FOLLOWS THE GRADIENT DOWN. A plain maximum only ever grows, so as the
+                # model improves and the gradient falls the maximum stays where it was, the ratio m over its square
+                # root dies, and the run stops learning: that is rung L7d at 6.32 percent. A plain average has the
+                # opposite fault, because a lag of one bit in the log doubles the ratio for the elements whose
+                # gradient just grew. The maximum of the average and the current value has neither: it follows the
+                # gradient up at once and down with the time constant `leak`.
+                if self.t == 1:
+                    self.v2 = half
+                else:
+                    self.v2 = np.maximum(((self.leak - 1) * self.v2 + half) // max(self.leak, 1), half)
             sh = np.maximum(self.v2 >> 1, 0)                   # log2 of the square root, from half bits
             mg = np.abs(mhat)
             out = np.where(mhat < 0, -1, 1) * (mg >> np.minimum(sh, 62))
@@ -755,6 +762,7 @@ def train_int(args):
     rg = rung_settings(args.rung) if args.rung else {"sr": 1, "eco": 1, "leak": int(args.leak), "decay": 0}
     if args.rung:
         print(f"FIXP_TRAIN rung {args.rung}: {rg['adds']}")
+        print(f"FIXP_TRAIN settings sr={rg['sr']} eco={rg['eco']} leak={rg['leak']} sr_back={rg.get('sr_back',0)} rule={rg.get('rule','adam')} rot={rot}")
     opt = [Rule(np.asarray(store[i]["wc"]).shape, rule=rg.get("rule", "adam"), leak=max(int(rg["leak"]), 1))
            for i in range(3)]
     resid = [np.zeros(np.asarray(store[i]["wc"]).shape, dtype=np.int64) for i in range(3)]
@@ -829,17 +837,17 @@ RUNGS = {
              "adds": "stochastic rounding of the store (ADR-035)"},
     "L7a":  {"sr": 1, "eco": 1, "leak": 0,   "decay": 0, "sr_back": 1,
              "adds": "the remainder carried into the momentum (ADR-036)"},
-    "L7d":  {"sr": 1, "eco": 1, "leak": 512, "decay": 0, "sr_back": 1,
+    "L7d":  {"sr": 1, "eco": 1, "leak": 16,  "decay": 0, "sr_back": 1,
              "adds": "the second moment on a half bit grid, r6 (Rule, _top2)"},
-    "L8":   {"sr": 1, "eco": 1, "leak": 512, "decay": 0, "sr_back": 1,
+    "L8":   {"sr": 1, "eco": 1, "leak": 16,  "decay": 0, "sr_back": 1,
              "adds": "the integer Hadamard rotation of both operands (had16, had16_t)"},
-    "L9":   {"sr": 1, "eco": 1, "leak": 512, "decay": 0, "sr_back": 1, "rule": "adam",
+    "L9":   {"sr": 1, "eco": 1, "leak": 16,  "decay": 0, "sr_back": 1, "rule": "adam",
              "adds": "the optimizer is a choice of six: sgd, sgdm, lion, adam, adafactor, muon (Rule, RULES)"},
-    "L10a": {"sr": 1, "eco": 1, "leak": 512, "decay": 0, "sr_back": 1,
+    "L10a": {"sr": 1, "eco": 1, "leak": 16,  "decay": 0, "sr_back": 1,
              "adds": "the draw of the stochastic rounding is sixteen bits per value (store_update)"},
-    "L10b": {"sr": 1, "eco": 1, "leak": 512, "decay": 0, "sr_back": 1,
+    "L10b": {"sr": 1, "eco": 1, "leak": 16,  "decay": 0, "sr_back": 1,
              "adds": "the update is Adam's arithmetic only, on the store's own payload level (store_update)"},
-    "L11":  {"sr": 1, "eco": 1, "leak": 512, "decay": 1, "sr_back": 1,
+    "L11":  {"sr": 1, "eco": 1, "leak": 16,  "decay": 1, "sr_back": 1,
              "adds": "the continual learning mode: the bias correction table c_t and lr held, not decayed (CT)"},
 }
 
