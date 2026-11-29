@@ -37,6 +37,7 @@ import fixp
 import fixp_softmax
 import intmodel as im
 import mnist
+import mnist1d
 
 BLOCK = 16
 FMT = "UE6M2"
@@ -225,15 +226,16 @@ def float_forward(X, Ws, bs):
 
 
 def gate_forward(args):
-    path = os.path.join(OUT, f"weights_{args.dataset}_seed{args.seed}_w{args.width}.npy.npz")
-    if not os.path.exists(path):
-        alt = os.path.join(OUT, f"weights_{args.dataset}_seed{args.seed}.npy.npz")
-        if not os.path.exists(alt):
-            raise SystemExit(f"fixp_train: no weights at {path} or {alt}")
-        path = alt
-    z = np.load(path, allow_pickle=True)
-    Ws = [z["W1"], z["W2"], z["W3"]]
-    bs = [z["b1"], z["b2"], z["b3"]]
+    if not args.scratch:
+        path = os.path.join(OUT, f"weights_{args.dataset}_seed{args.seed}_w{args.width}.npy.npz")
+        if not os.path.exists(path):
+            alt = os.path.join(OUT, f"weights_{args.dataset}_seed{args.seed}.npy.npz")
+            if not os.path.exists(alt):
+                raise SystemExit(f"fixp_train: no weights at {path} or {alt}")
+            path = alt
+        z = np.load(path, allow_pickle=True)
+        Ws = [z["W1"], z["W2"], z["W3"]]
+        bs = [z["b1"], z["b2"], z["b3"]]
     X, Y = mnist.get_x_y_test(mnist.DATA)
     X = np.asarray(X)
 
@@ -294,23 +296,19 @@ class Adam:
     bc1   the running (1 - b1^t), so the bias correction is one integer division and no power of a fraction.
     """
 
-    def __init__(self, shape):
+    def __init__(self, shape, leak=512):
         self.m = np.zeros(shape, dtype=np.int64)
         self.vlog = np.zeros(shape, dtype=np.int64)
         self.bc1 = 1 << 16
         self.t = 0
+        self.leak = int(leak)
 
-    def step(self, g, unit=1, lr_scale=1):
-        """One step of Adam on the gradient g, returned in integers at the caller's point.
+    def ratio(self, g):
+        """The step of Adam as a DIMENSIONLESS ratio, m over the square root of the second moment.
 
-        `unit` is one real unit expressed at the point of the parameter, `2^(offset - point)`. The step of Adam is
-        lr times a DIMENSIONLESS ratio, so it has to be multiplied by that unit; without it the step is in the
-        units of the gradient and cannot be applied to a weight.
-
-        The ratio is `m / sqrt(v)`. The second moment is kept as the bit length of the gradient, so the square
-        root of it is a shift of that bit length less one, NOT half of it: two to the half of a bit length is two
-        to the power of the gradient's own root, which made every step a hundred times too large and drove a
-        ninety seven percent model to nine.
+        Adam's step is `lr` times this ratio, in the units of the parameter. Multiplying by a global unit was
+        wrong: every block of the store has its own quantum, the payload level, and a step of one part in a
+        thousand has to be one part in a thousand OF THAT LEVEL. See store_update.
         """
         self.t += 1
         g = np.asarray(g, dtype=np.int64)
@@ -318,13 +316,12 @@ class Adam:
         self.bc1 = (self.bc1 * B2Q) >> 16                 # b1^t, carried as a product, never a power
         mhat = (self.m << 16) // np.maximum(self.bc1, 1)   # the bias correction of the first moment
         vg = bit_length(g)
-        self.vlog = np.maximum(self.vlog - 1, vg)          # the leaky maximum that stands for the second moment
+        if self.t % max(self.leak, 1) == 0:
+            self.vlog = np.maximum(self.vlog - 1, 0)
+        self.vlog = np.maximum(self.vlog, vg)              # the running maximum that stands for the second moment
         sh = np.maximum(self.vlog - 1, 0)                  # log2 of the square root of the second moment
-        # THE SIGN IS TAKEN OUT BEFORE THE SHIFT. A right shift of a negative integer in numpy is arithmetic, so
-        # minus one becomes minus one and not zero, and a small negative step would survive as a whole unit.
         mg = np.abs(mhat)
-        ratio = np.where(mhat < 0, -1, 1) * (mg >> np.minimum(sh, 62))
-        return shr(ratio * int(unit) * LRQ * int(lr_scale), LRSH)
+        return np.where(mhat < 0, -1, 1) * (mg >> np.minimum(sh, 62))
 
 
 def apply_payload_step(codes, delta):
@@ -420,7 +417,7 @@ def payload_level(scale_codes, p_layer, fmt=FMT):
     return np.repeat(S // 2, BLOCK, axis=0), extra
 
 
-def store_update(codes, scale_codes, p_layer, step, resid, rng, fmt=FMT):
+def store_update(codes, scale_codes, p_layer, ratio, resid, rng, lr_scale=1, fmt=FMT):
     """Move the store by the step, with the remainder carried forward and rounded at random.
 
     THE STORE IS THE WEIGHT. There is no copy of it anywhere: the step is a count of payload levels, and a step
@@ -429,7 +426,15 @@ def store_update(codes, scale_codes, p_layer, step, resid, rng, fmt=FMT):
     the L10b rung measured.
     """
     half, extra = payload_level(scale_codes, p_layer, fmt)
-    want = np.asarray(resid, dtype=np.int64) + np.asarray(step, dtype=np.int64)
+    # THE STEP IS lr TIMES THE LEVEL OF THE BLOCK THE WEIGHT SITS IN, times Adam's ratio. A level is the quantum
+    # of the store, so a learning rate of one part in a thousand is one thousandth of a level on every block,
+    # whatever the block's exponent. A global unit was twenty times too big for the coarse layers and zero for
+    # the fine ones. The step stays in accumulator units so the remainder can carry it.
+    # MINUS. The ratio points ALONG the gradient, and a weight has to move AGAINST it. My first version added it:
+    # on a converged model that cost a quarter of a point, and from a random start it drove the accuracy from
+    # chance down to four percent, because every step walked away from the solution. The sign is the whole rule.
+    step_units = -shr(np.asarray(ratio, dtype=np.int64) * half * LRQ * int(lr_scale), LRSH)
+    want = np.asarray(resid, dtype=np.int64) + step_units
     if extra:                                   # the level was lifted so it stayed whole, so the step lifts too
         want = want << extra
     # The sign is taken out before the division. A floor division of a negative rounds away from zero, so a
@@ -545,30 +550,29 @@ def evaluate(x, y, store, pits, fmt=FMT):
 def train_int(args):
     step_budget = args.steps
     lr_scale = int(args.lr)
-    path = os.path.join(OUT, f"weights_{args.dataset}_seed{args.seed}_w{args.width}.npy.npz")
-    if not os.path.exists(path):
-        alt = os.path.join(OUT, f"weights_{args.dataset}_seed{args.seed}.npy.npz")
-        if not os.path.exists(alt):
-            raise SystemExit(f"fixp_train: no weights at {path} or {alt}")
-        path = alt
-    z = np.load(path, allow_pickle=True)
-    Ws = [z["W1"], z["W2"], z["W3"]]
-    bs = [z["b1"], z["b2"], z["b3"]]
-    Xtr, ytr = mnist.get_x_y_train(mnist.DATA)
-    Xte, yte = mnist.get_x_y_test(mnist.DATA)
-    Xtr = input_int(Xtr)
-    Xte = input_int(Xte)
-    ytr = np.asarray(ytr).astype(np.int64)
-    yte = np.asarray(yte).astype(np.int64)
-
+    if not args.scratch:
+        path = os.path.join(OUT, f"weights_{args.dataset}_seed{args.seed}_w{args.width}.npy.npz")
+        if not os.path.exists(path):
+            alt = os.path.join(OUT, f"weights_{args.dataset}_seed{args.seed}.npy.npz")
+            if not os.path.exists(alt):
+                raise SystemExit(f"fixp_train: no weights at {path} or {alt}")
+            path = alt
+        z = np.load(path, allow_pickle=True)
+        Ws = [z["W1"], z["W2"], z["W3"]]
+        bs = [z["b1"], z["b2"], z["b3"]]
     t0 = time.time()
+    Xtr, ytr, Xte, yte = load_xy(args.dataset)
+    if args.scratch:
+        shapes = [(Xtr.shape[1], args.width), (args.width, args.width), (args.width, 10)]
+        Ws, bs = scratch_weights(shapes, args.seed)
+        print(f"FIXP_TRAIN from scratch, shapes {shapes}")
     pits, _, _ = forward_int(Xtr[:256], Ws, bs)
     store = build_store(Ws, bs, pits)
     acc0 = evaluate(Xte, yte, store, pits)
     print(f"FIXP_TRAIN points {pits}")
     print(f"FIXP_TRAIN accuracy before any training {acc0:.2f}")
 
-    opt = [Adam(np.asarray(store[i]["wc"]).shape) for i in range(3)]
+    opt = [Adam(np.asarray(store[i]["wc"]).shape, leak=int(args.leak)) for i in range(3)]
     resid = [np.zeros(np.asarray(store[i]["wc"]).shape, dtype=np.int64) for i in range(3)]
     rng = np.random.default_rng(args.seed + 1000)
     order = np.arange(Xtr.shape[0])
@@ -594,23 +598,54 @@ def train_int(args):
             # the gradient's point and shifting the answer afterwards truncated every step to zero: the gradient
             # sat 2^17 below the weight's point and a step of three integer units became zero.
             g_pl = requant(g, pts[i], lay["p"])
-            _, _, off_now = fields_of()
-            unit = 1 << (off_now - int(lay["p"]))          # one real unit at the weight's point
-            step = payload_delta(opt[i].step(g_pl, unit, lr_scale), lay["ws"], lay["p"], lay["p"])
-            lay["wc"], resid[i] = store_update(lay["wc"], lay["ws"], lay["p"], step, resid[i], rng)
-        if (st + 1) % 250 == 0:
+            lay["wc"], resid[i] = store_update(lay["wc"], lay["ws"], lay["p"],
+                                               opt[i].ratio(g_pl), resid[i], rng, lr_scale)
+        if (st + 1) % max(args.every, 1) == 0:
             print(f"FIXP_TRAIN step {st + 1} loss_q24 {loss_q24} ({loss_q24 / 2**24:.4f}) "
                   f"seconds {time.time() - t0:.0f}", flush=True)
-        if step_budget >= 400 and (st + 1) % 200 == 0:
+        if (st + 1) % max(args.every, 1) == 0:
             print(f"FIXP_TRAIN step {st + 1} accuracy {evaluate(Xte, yte, store, pits):.2f}", flush=True)
     acc1 = evaluate(Xte, yte, store, pits)
     print(f"FIXP_TRAIN accuracy after {step_budget} steps {acc1:.2f}")
     print(f"FIXP_TRAIN floats in the datapath {len(FLOAT_SEEN)}")
     print(f"FIXP_TRAIN done in {time.time() - t0:.0f} s")
-    with open(os.path.join(OUT, f"fixp_train_{args.dataset}_s{args.seed}.json"), "w") as f:
+    tag = f"_scratch" if args.scratch else ""
+    with open(os.path.join(OUT, f"fixp_train_{args.dataset}_s{args.seed}{tag}.json"), "w") as f:
         json.dump({"points": pits, "acc_before": acc0, "acc_after": acc1, "steps": step_budget,
                    "loss_first": losses[0], "loss_last": losses[-1], "floats": len(FLOAT_SEEN)}, f, indent=2)
     return 0
+
+
+def load_xy(dataset):
+    """The training and test tensors as integers. MNIST-1D is generated as a float; the loader scales it once by
+    2^16, checks that nothing is lost beyond half a unit, and the datapath then only ever sees integers."""
+    if dataset == "mnist":
+        Xtr, ytr = mnist.get_x_y_train(mnist.DATA)
+        Xte, yte = mnist.get_x_y_test(mnist.DATA)
+        return input_int(Xtr), np.asarray(ytr).astype(np.int64), input_int(Xte), np.asarray(yte).astype(np.int64)
+    if dataset == "mnist1d":
+        Xtr, ytr = mnist1d.get_x_y_train(mnist1d.DATA)
+        Xte, yte = mnist1d.get_x_y_test(mnist1d.DATA)
+        def to_int(x):
+            v = np.asarray(x, dtype=np.float64) * 65536.0
+            r = np.rint(v)
+            if np.max(np.abs(v - r)) > 0.5:
+                raise ValueError("the MNIST-1D loader cannot lose more than half a unit")
+            return r.astype(np.int64)
+        return to_int(Xtr), np.asarray(ytr).astype(np.int64), to_int(Xte), np.asarray(yte).astype(np.int64)
+    raise SystemExit(f"fixp_train: unknown dataset {dataset}")
+
+
+def scratch_weights(shapes, seed):
+    """A random start, as real numbers, so the exporter has something to encode. Uniform in one over the root of
+    the fan in, which is the rule every small network in this project started from."""
+    rng = np.random.default_rng(seed)
+    Ws, bs = [], []
+    for (K, N) in shapes:
+        lim = 1.0 / float(max(K, 1)) ** 0.5
+        Ws.append(rng.uniform(-lim, lim, size=(K, N)))
+        bs.append(np.zeros(N))
+    return Ws, bs
 
 
 def main():
@@ -620,6 +655,9 @@ def main():
     ap.add_argument("--steps", type=int, default=400, help="how many training steps to take")
     ap.add_argument("--batch", type=int, default=64, help="samples per step, a multiple of sixteen")
     ap.add_argument("--lr", type=int, default=1, help="a multiplier on the learning rate, for a faster run")
+    ap.add_argument("--leak", type=int, default=512, help="steps between one bit of leak in the second moment")
+    ap.add_argument("--scratch", action="store_true", help="start from a random init instead of a trained model")
+    ap.add_argument("--every", type=int, default=200, help="evaluate every this many steps")
     ap.add_argument("--dataset", default="mnist")
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--width", type=int, default=64)
