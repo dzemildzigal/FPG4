@@ -16,14 +16,20 @@
 // THE LATENCY IS FIVE CYCLES and the throughput is one block per cycle. A 49-block reduction of layer 1 takes
 // 49 cycles of input and the answer is ready 5 cycles after the last block.
 //
-// THE POINT `P_EXP` IS THE LAYER'S OWN, AND K0 DOES NOT APPEAR IN IT. One register has one binary point for all
-// the terms, so the point is the smallest exponent sum in that layer. The term's exponent is y = Y + K0 and the
-// point is p = min(Y) + K0, so K0 cancels in E = y - p and the lane subtracts the raw exponent sum only.
-// That is why K0 costs no logic at all.
+// THE POINT `P_EXP` IS THE LAYER'S OWN, AND THE FORMAT OFFSET DOES NOT APPEAR IN IT. One register has one
+// binary point for all the terms, and that point is a field of the layer descriptor (spec section 5.6). The
+// term's exponent is y = Y - OFFSET and the point is p = P_EXP - OFFSET, so OFFSET cancels in
+// E = y - p = Y - P_EXP. The lane subtracts raw exponent sums, and the offset costs no logic at all.
+// The integer `acc` stands for the real number acc * 2^(P_EXP - OFFSET).
 //
-// THE EXPONENT SPAN MUST STAY BELOW 127, and E_MAX = 24 makes that true. The offset E = y - P_EXP is
-// non-negative by construction, because P_EXP is the layer minimum. It is formed in 9 bits and clamped to 127
-// so that a wrong point cannot wrap the byte into a small number and hide itself.
+// E CAN BE NEGATIVE, AND align_shift HANDLES THAT ON PURPOSE. The descriptor writes P_EXP before the data
+// exist. A term whose exponent sum sits below P_EXP has E < 0. It loses its low bits for -21 < E < 0 and it
+// adds zero for E <= -21 (spec section 5.4). E is never negative only when P_EXP sits at or below the
+// smallest exponent sum of the layer, and nothing in the lane knows that in advance. Whether the right shift
+// can be deleted is therefore a question for data: count the terms with E < 0 in a training run.
+//
+// THE NaN FLAG IS CARRIED TO R3 AND HAS NO SINK YET. Spec D1 says a NaN scale makes the block NaN. A fixed
+// point accumulator cannot hold NaN, so the lane needs a sticky `nan` output. That is an open decision.
 `timescale 1ns/1ps
 
 module lane
@@ -71,7 +77,8 @@ module lane
     prod_t      r1_p[BLOCK];
     logic [6:0] r1_y;
     logic [3:0] r1_na, r1_nw;
-    logic       r1_nan, r1_v;
+    logic       r1_nan;
+    logic       r1_v = 1'b0;     // a flip flop powers up at zero on the FPGA, a simulation needs it written
 
     always_ff @(posedge clk) begin : reg1
         r1_v   <= in_valid;
@@ -90,7 +97,8 @@ module lane
     s_t         r2_s;
     logic [6:0] r2_y;
     logic [3:0] r2_na, r2_nw;
-    logic       r2_nan, r2_v;
+    logic       r2_nan;
+    logic       r2_v = 1'b0;
 
     always_ff @(posedge clk) begin : reg2
         r2_s   <= s1;
@@ -109,7 +117,8 @@ module lane
     // ---------------------------------------------------------------- R3: after the term
     logic signed [TERM_W-1:0] r3_t;
     logic [6:0]               r3_y;
-    logic                     r3_v, r3_nan;
+    logic                     r3_nan;
+    logic                     r3_v = 1'b0;
 
     always_ff @(posedge clk) begin : reg3
         r3_t   <= t2;
@@ -124,14 +133,15 @@ module lane
     logic signed [ACC_W-1:0]  a3;
     logic                     a3_ovf;
 
-    assign e9 = $signed({2'b00, r3_y}) - P_EXP;                     // non-negative, bounded by the layer span
+    assign e9 = $signed({2'b00, r3_y}) - P_EXP;                     // negative when the term sits below the point
     assign e3 = (e9 > 9'sd127) ? 8'sd127 : e9[7:0];                 // clamped so a wrong point cannot wrap
 
     align_shift u_as (.t(r3_t), .e(e3), .a(a3), .ovf(a3_ovf));
 
     // ---------------------------------------------------------------- R4: after the alignment
     logic signed [ACC_W-1:0] r4_a;
-    logic                    r4_ovf, r4_v;
+    logic                    r4_ovf;
+    logic                    r4_v = 1'b0;
 
     always_ff @(posedge clk) begin : reg4
         r4_a   <= a3;
@@ -144,8 +154,7 @@ module lane
 
     acc48 u_acc (.clk(clk), .clr(clr), .en(r4_v), .a(r4_a), .acc(acc), .ovf(acc_ovf));
 
-    // The two flags start at zero at declaration, which is what an FPGA register does at power up. A
-    // simulation needs it written down: without it the flag is X and `ovf | (nothing)` stays X for ever.
+    // The two flags start at zero for the same reason as the valid bits above.
     logic ovf_q     = 1'b0;
     logic valid_q   = 1'b0;
 

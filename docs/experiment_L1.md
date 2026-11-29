@@ -532,3 +532,35 @@ nearest scale and the backward operands take the rounded-up scale. The datapath 
 **Caveat on the dataset.** These L1 and L1d numbers are on the 16-wide network, which is too small for
 MNIST-1D: its float ceiling is 64.94 here against 90.50 at 64 wide. The MNIST-1D deltas are therefore a
 statement about a strangled network, not about the format.
+
+### 12. Addendum 2026-11-29: E3 at 48 bits, the width that is built
+
+The sweep gained a fourth width, `E3-48`, because 48 bits is the accumulator that `rtl/acc48.sv` implements and the earlier table stopped at 24. Same weights, same 3 seeds, same 4 configs. Log: `/tmp/hunt/e3_48_i5.log` on the i5.
+
+Mean test accuracy over 3 seeds, percent:
+
+| Dataset | Config | E0 | E3-48 | E3-24 | E3-20 | E3-16 |
+|-|-|-:|-:|-:|-:|-:|
+| MNIST | UE6M2 amax/6 | 91.10 | 91.10 | 91.10 | 91.10 | 91.09 |
+| MNIST | UE6M2 four6 | 91.64 | 91.64 | 91.64 | 91.65 | 91.65 |
+| MNIST | UE5M3 amax/6 | 91.73 | 91.73 | 91.73 | 91.73 | 91.75 |
+| MNIST | UE5M3 four6 | 91.40 | 91.40 | 91.40 | 91.40 | 91.41 |
+| MNIST-1D | UE6M2 amax/6 | 54.21 | 54.21 | 54.21 | 54.21 | 54.21 |
+| MNIST-1D | UE6M2 four6 | 55.78 | 55.78 | 55.78 | 55.78 | 55.78 |
+| MNIST-1D | UE5M3 amax/6 | 53.06 | 53.06 | 53.06 | 53.06 | 53.08 |
+| MNIST-1D | UE5M3 four6 | 53.50 | 53.50 | 53.50 | 53.49 | 53.49 |
+
+Isolated error of layer 1 against E0, mean over 3 seeds and 4 configs:
+
+| Variant | MNIST max abs | MNIST SQNR dB | MNIST-1D max abs | MNIST-1D SQNR dB |
+|-|-:|-:|-:|-:|
+| E3-48 | 0 | exact | 0 | exact |
+| E3-24 | 3.7e-6 | 149.1 | 6.0e-5 | 124.0 |
+| E3-20 | 2.1e-4 | 103.3 | 1.9e-3 | 91.1 |
+| E3-16 | 6.1e-3 | 70.1 | 3.6e-2 | 65.1 |
+
+**What it shows.** A 48 bit fixed point accumulator gives the same layer-1 output as float64, with zero difference, on both datasets and all four configs. The accuracy equals E0 to the second decimal in every cell.
+
+**What it does not show.** This is the forward pass of a model that float arithmetic trained. No gradient and no weight update ran through a fixed point accumulator in this experiment. The training ladder L3 to L10b multiplies in float32. The all-integer training run is the experiment that closes that gap, and `python/intmodel.py` is the first piece of it.
+
+**An unexplained difference.** The E0 column here differs from section 7 (MNIST, UE6M2 amax/6: 91.10 here, 90.85 there). I did not find the cause. Inside this run every variant uses the same weights, so the comparison between the columns stays valid. Do not compare this table with section 7 cell by cell.

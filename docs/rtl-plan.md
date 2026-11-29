@@ -36,7 +36,7 @@ Dzemo, the order of the earlier plan is sound. Its scope is too small, and its b
 | The earlier plan said | The docs say | Source |
 |-|-|-|
 | The only real multiplier is `(S/4) × P`, 11 bits by 14 bits | The multiplier is `S × x`. `S` has 13 bits. `x` is the significand of `P`, with 8 bits (UE5M3) or 6 bits (UE6M2). The exponent of `P` is a shift | `datapath.md` 4.5, 9.4 |
-| `S/4` is a shift | The 1/4 sits inside the format constant `K0` (−36 for UE5M3, −66 for UE6M2). No hardware exists for it. A real shift would delete the two low bits of `S` and break exactness | 4.5 |
+| `S/4` is a shift | The 1/4 sits in the format offset (38 for UE5M3, 68 for UE6M2, spec 5.3), which is `K0 − 2`. **Corrected 2026-11-29: this row said the 1/4 sits inside `K0` itself, and `K0` is −36 and −66, the scale part alone. The exact-arithmetic model `python/intmodel.py` caught it.** No hardware exists for it. A real shift would delete the two low bits of `S` and break exactness | 4.5 |
 | Term is 21 bits because 11 + 14 | 11 + 14 is 25. The term significand is 13 + 8 = 21 bits | 4.5 |
 | "About 28 LUT6 per node" | 28 is LUT6 per payload-MAC. One lane has 16 payload-MACs. It costs about 450 LUT6 (range 350 to 550) plus about 275 for its accumulator | `engine.md` 4, `datapath.md` 4.5 |
 | 10.4 ns, about 96 MHz | That estimate belongs to the 4-term tile, which L5 dropped. The one-term estimate is 125 MHz, and it is an assumption until E9 | `engine.md` 8 |
@@ -294,6 +294,128 @@ The comparisons in 5.1 to 5.4 used the old counter. The `align_shift` margin (11
 `acc48` margin (98 against 74) are larger than the distortion, so those conclusions stand. **The block_sum16
 shape comparison is the fragile one: its margin was 5 LUT6, which is inside the counting distortion, so the
 four-addend win must be re-measured with the corrected counter before it is quoted again.**
+
+### 5.7 The lane: the five stages joined, gated 2026-11-29
+
+The lane is one output element of a GEMM. It takes one block of A, one block of B and their two scale codes,
+and it adds that block's contribution into a 48 bit accumulator. It repeats over every block along the
+reduction axis. The RTL is `rtl/lane.sv`, 165 lines, and it imports the six blocks of 5.1 to 5.5.
+
+| stage | what | block | register after it |
+|-|-|-|-|
+| 0 | sixteen products, and the scale product | `payload_mul16`, `scale_prod` | R1 |
+| 1 | the signed block sum | `block_sum16` | R2 |
+| 2 | the term, S times N_a times N_w | `term_mul` | R3 |
+| 3 | the align into the layer point | `align_shift` | R4 |
+| 4 | the saturating add | `acc48` | the accumulator itself |
+
+Latency is five clock cycles, throughput is one block per clock cycle. `K0` cancels in the exponent: the term
+exponent is `Y + K0` and the layer point is `P_EXP + K0`, so the lane subtracts raw exponent sums and no
+constant costs logic.
+
+**Area, out of context on `xc7z020clg400-1`, `-max_dsp 0`, measured 2026-11-29.** The tool reads Vivado's own
+`Slice LUTs` row.
+
+| block | LUT6 | FF | DSP48E1 | path | levels |
+|-|-:|-:|-:|-:|-:|
+| `payload_dec` | 5 | 0 | 0 | 2.070 ns | 1 |
+| `payload_mul`, signed | 24 | 0 | 0 | | |
+| `payload_mul16`, sixteen of them | 384 | 0 | 0 | 3.096 ns | 2 |
+| `block_sum16`, signed, four addends | 136 | 0 | 0 | 7.318 ns | 8 |
+| `scale_prod` | 24 | 0 | 0 | 4.534 ns | 3 |
+| `term_mul` | 124 | 0 | 0 | 7.908 ns | 11 |
+| `align_shift` | 111 | 0 | 0 | 5.399 ns | 5 |
+| `acc48`, saturates | 73 | 48 | 0 | 4.344 ns | 14 |
+| **`lane`, all of it** | **738** | **308** | **0** | **6.598 ns** | **8** |
+
+The FF count is what the four register banks cost: R1 holds sixteen 9 bit products (144), R2 holds the 13 bit
+sum with its exponent and significands (30), R3 holds the 21 bit term with its exponent (30), R4 holds the 48
+bit aligned term (50), the accumulator is 48, the two flags are 2. The blocks do not add up to the lane,
+because the tool shares logic across the boundaries. The lane is the number that counts.
+
+**The sign is the largest single cost in the lane.** `payload_mul` measures 24 LUT6 with the sign and 8
+without it. Sixteen copies therefore spend about 256 LUT6 on the negation, which is 35 percent of the lane.
+Two's complement negation is an inversion plus one, and the sixteen "plus one" terms can become one counted
+constant at the top of the adder tree. Section 5.8 measures that.
+
+**The gate.** A vector file holds the answer, not the testbench. `python/intmodel.py` computes each expected
+value, `python/lane_vectors.py` writes the file, and `rtl/tb/tb_lane.sv` compares. Two files, one per format:
+
+| format | `P_EXP` | blocks | checks | result |
+|-|-:|-:|-:|-|
+| UE6M2 | 40 | 8,205 | 34,548 | 0 failures |
+| UE5M3 | 24 | 8,013 | 30,558 | 0 failures |
+
+The scenarios are a sweep of every code pair, the extreme exponent pairs, typical 49 block reductions with
+idle cycles between them, the arithmetic rails, a wild group that pushes `E` to 34, and zero payloads.
+
+**Three planted faults, to prove the gate can see a fault.** Each one is a one word change to a shipping
+block, compiled and run against the UE6M2 vector file.
+
+| planted fault | failures the gate reported |
+|-|-:|
+| drop the payload sign again (the bug of 2026-11-29) | 13,040 |
+| let `acc48` wrap instead of saturate | 109 |
+| delete the right shift of `align_shift` | 9,761 |
+
+**The right shift stays.** A variant with the right shift deleted measures 105 LUT6 against 111, so it saves
+6 LUT6, which is 0.01 percent of the device, and it drops the low bits of every term that sits between one and
+twenty octaves below the point. 13 percent of the blocks in the vector files sit below the point, so the loss
+is not hypothetical.
+
+**One number in this section contradicts another and I do not know why.** `term_mul` alone measures 7.908 ns,
+and stage 2 of the lane is exactly `term_mul` between two registers, so the lane should report at least that.
+It reports 6.598 ns. Until place and route answers, treat 6.598 ns as an estimate that may be optimistic, and
+use 8.0 ns as the working period.
+
+### 5.8 Three experiments on the lane, all gated, measured 2026-11-29
+
+**1. The sign without the sixteen carriers.** A sum of sixteen signed numbers needs one inversion per term, but
+it needs the "plus one" of the two's complement only ONCE, at the top of the tree. `payload_mul16_sm` inverts
+each magnitude and `block_sum16_c` adds the sixteen values and then adds the count of the negatives:
+
+    sum of signed terms = sum of the inverted values + (number of negative terms)
+
+The inversion must be taken at the width of the sum and not at the width of the product. At nine bits the
+complement of `m` is `511 - m`, so the "plus one" adds `512 - m` instead of `-m` and `512` leaks into the
+answer. At thirteen bits it is `8191 - m`, and `8191 + 1 = 8192 = 0` modulo the register, so the identity
+holds. The top four bits of the complement are the sign bit repeated, which costs no LUT.
+
+| form | LUT6 | path | levels | gate |
+|-|-:|-:|-:|-|
+| `payload_mul16` + `block_sum16`, ships | 417 | 10.157 ns | 11 | reference |
+| `payload_mul16_sm` + `block_sum16_c` | **347** | 11.100 ns | 12 | 20,260 checks, 0 failures |
+| one `payload_mul` with the sign | 24 | | | |
+| one `payload_mul` without the sign | 8 | | | |
+
+The sign costs 16 LUT6 per term, so 256 LUT6 in a block of sixteen, and the trick takes 70 of them back
+(16.8 percent of the pair). It also adds 0.94 ns and one logic level to the block-sum stage, which is the stage
+that already sits closest to the 8 ns period. So the trick is not free and it is not taken yet: the useful form
+is the trick PLUS a register between the two levels of the tree, which halves that path. That is the next
+measurement.
+
+**2. `first` instead of `clr`.** `lane2` carries a `first` flag down its own pipeline and the accumulator LOADS
+the first term of an element instead of adding it. Elements then follow with no idle cycle.
+
+| form | LUT6 | FF | path | gate |
+|-|-:|-:|-:|-|
+| `lane` with `clr`, one idle cycle per element | 738 | 308 | 6.598 ns | 65,106 checks, 0 failures |
+| `lane2` with `first`, no idle cycle | 768 | 312 | 6.598 ns | 50,114 checks, 0 failures |
+| `acc48` alone | 73 | 48 | 4.344 ns | |
+| `acc48_f` alone, load instead of reset | 98 | 48 | 4.344 ns | |
+
+The load costs 25 LUT6 in the accumulator and 30 LUT6 in the lane, because a flip flop has a synchronous reset
+but no load input. One idle cycle per output element costs 2 percent of the throughput of layer 1, which is 49
+blocks. So the trade is 4 percent more area for 2 percent more throughput. The ranking is area first, so the
+answer today is: keep `clr`. The other side of the trade is a sequencer that no longer has to know the depth of
+the pipeline, and that is worth something that LUT6 does not measure.
+
+**3. The sticky `nan` flag.** A fixed point register cannot hold a NaN, so the flag is the only carrier.
+`lane2` raises it when either scale code is 255, holds it for the whole element, and clears it on `first`. The
+gate checks the flag on every block of 16,218 blocks in two formats, including 240 blocks that carry a NaN
+scale. Spec D1 says a NaN block makes the output element NaN, which is why the flag is sticky and not per
+block. After a NaN block the accumulator value is not defined, so the vector file stops checking it until the
+next element starts.
 
 ## 6. Area on the PYNQ-Z2, step by step
 

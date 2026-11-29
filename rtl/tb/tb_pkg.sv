@@ -9,6 +9,7 @@ module tb_pkg;
 
   integer checks = 0;
   integer fails  = 0;
+  longint off6, off5;
 
   logic [7:0]  block, payload_w, scale_w, nan_code, exp_w, man_w, bias, term_w, s_w, acc_w;
   logic [7:0]  m_bits, v_exp_w, v_code_w, frac, e_max, mul_a_w, mul_b_w, mul_w, lr_shift;
@@ -48,8 +49,16 @@ module tb_pkg;
     chk_int("TERM_W",  TERM_W, 21, "spec 5.5, [21|7] = 28 settled");
     chk_int("S_W",     S_W,    13, "spec 5.5");
     chk_int("ACC_W",   ACC_W,  48, "spec 5.7, ADR-014");
-    chk_int("K0 UE6M2", K0_UE6M2, -66, "rtl-plan 2, the 1/4 lives in K0");
-    chk_int("K0 UE5M3", K0_UE5M3, -36, "rtl-plan 2");
+    chk_int("K0 UE6M2", K0_UE6M2, -66, "datapath.md 3: K0 = -(2*bias + 2*M), the scale part only");
+    chk_int("K0 UE5M3", K0_UE5M3, -36, "datapath.md 3");
+    chk_int("OFFSET UE6M2", OFFSET_UE6M2, 68, "spec 5.3: 2*(bias + M + 1), includes the 1/4");
+    chk_int("OFFSET UE5M3", OFFSET_UE5M3, 38, "spec 5.3");
+    // The sum goes through a variable first. Written directly as a task argument, xsim gave -4294967228 for
+    // "-K0 + 2" (2026-11-29). The same expression in an assignment gives 68. I do not know why.
+    off6 = -K0_UE6M2 + 2;
+    off5 = -K0_UE5M3 + 2;
+    chk_int("OFFSET = -K0 + 2 (UE6M2)", OFFSET_UE6M2, off6, "the 1/4 is two octaves outside K0");
+    chk_int("OFFSET = -K0 + 2 (UE5M3)", OFFSET_UE5M3, off5, "the 1/4 is two octaves outside K0");
 
     // ---- the optimizer state ----------------------------------------------------------------------
     chk_int("M_BITS",       M_BITS,    16, "spec 5.9, ADR-040");

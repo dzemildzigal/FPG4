@@ -458,11 +458,15 @@ forms through the same 40,215-vector gate, so the safer rule is also the smaller
 circuit. The saturating add costs 1.16 ns on a path of 4.344 ns, which still fits the
 8 ns period with 3.7 ns to spare. The measurement is in `rtl-plan.md` section 5.5.
 
-**There is no Python reference for this rule, and the reason is structural.** The
-Python ladder accumulates in float64, which holds these sums exactly, so no run ever
-overflowed. The fixed point model in `l1e_sweep.py` chooses its binary point after it
-sees the data, so its limit is never reached either. A hardware register fixes one
-point per layer and must therefore defend the limit, and that defence is this rule.
+**The reference for this rule is `python/intmodel.py`.** The training ladder
+(rungs L3 to L10b) multiplies in float32 and the L1 sweeps accumulate in float64.
+Neither can overflow a 48 bit register, so no ladder run ever tested the rule. The
+fixed point sweep `l1e_sweep.py` variant E3 chooses its binary point after it sees
+the data, so its limit is never reached either. `intmodel.py` fixes the point per
+layer, saturates at 2^47, raises the sticky flag, and clamps the shift at 27. It
+agrees with exact rational arithmetic (`python/tests/test_intmodel.py`, 820 checks)
+and it writes the vectors that the RTL lane reproduces bit for bit
+(`python/lane_vectors.py`, 16,218 blocks, both formats).
 
 **The insurance form: a reference exponent from a pre-scan.** The block with the
 largest E in the group sets the reference, every other block aligns to it, and a
@@ -974,7 +978,7 @@ A randomized Hadamard transform **is in scope**, as of version 0.16. It is the a
 
 | Version | Date | Change |
 | :--- | :--- | :--- |
-| 0.17 | 2026-11-29 | Two amendments on Dzemo's instruction. Section 5.6 decides the accumulator: it saturates and raises a sticky flag. The rule was open, and saturate is now chosen because a wrapping accumulator corrupts the output silently and because the saturating form measures 73 LUT6 against 97. The section also records that this rule has no Python reference, because float64 never overflows and the fixed point model of `l1e_sweep.py` chooses its point after it sees the data. Section 5.10 widens the injection bound from 2 payload levels to 64, which is 32 block scales, because the store error measures up to 32 block scales and the narrow bound costs 1.32 points over ten seeds, 10 of 10 worse. The bound is now a runaway guard only. |
+| 0.17 | 2026-11-29 | Two amendments on Dzemo's instruction. Section 5.6 decides the accumulator: it saturates and raises a sticky flag. The rule was open, and saturate is now chosen because a wrapping accumulator corrupts the output silently and because the saturating form measures 73 LUT6 against 97. The section also names the reference of the rule, `python/intmodel.py`, because no earlier Python run could overflow the register. Section 5.10 widens the injection bound from 2 payload levels to 64, which is 32 block scales, because the store error measures up to 32 block scales and the narrow bound costs 1.32 points over ten seeds, 10 of 10 worse. The bound is now a runaway guard only. |
 | 0.16 | 2026-11-27 | The training datapath enters the document. Section 5.9 is the optimizer state format, which stores `r = 1/sqrt(v)` on a logarithmic grid so the square root and the division leave the datapath. Section 5.10 is the optimizer arithmetic, with `FRAC` 14, `E_MAX` 24 in place of `eps`, the 16 by 20 into 36 multiply, the arithmetic shift, and the six counters. Section 5.11 states that all six rules are built and the user chooses one, at the Adam budget. Section 5.12 is the learning rate scalar, which is `c_t` from a 1,280-entry table the PS writes, with `lr` outside the table as one register. Section 4.7 puts the forward activation rotation in the format and reverses section 12 of version 0.15. Section 7.1 streams the store and the state from DDR and makes BRAM a cache. Section 9.1 is the PS boundary. Section 9.2 is the build order. Section 1.1 records the status. The records are ADR-037, ADR-039 to ADR-043. |
 | 0.1 | 2026-10-07 | The format, the exact integer datapath, the error budget, and the experiments. |
 | 0.2 | 2026-10-09 | Experiment E5 sets the guard budget at 12 and the accumulator at T_bits + G + ceil(log2 NB) bits. Experiment E2 sets the rule at `four6` with the absolute-error test. Experiment E8 rejects delayed scaling and keeps the block buffer. The alignment reference is a pre-scan of the group scale codes. The RTL plan is added. |

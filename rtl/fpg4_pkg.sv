@@ -42,7 +42,7 @@ package fpg4_pkg;
 
   // One payload magnitude times one payload magnitude. The magnitudes are halves from 0 to 12, so the
   // largest product is 12 times 12 = 144, which is 8 bits. The factor of 1/4 that turns halves squared back
-  // into payload units is NOT here: it lives in the exponent K0, so there is no divider anywhere.
+  // into payload units is NOT here: it lives in the exponent OFFSET (K0 - 2), so there is no divider anywhere.
   localparam int unsigned PROD_W = 9;      // SIGNED, -144 to +144
 
   // The sum of one block of sixteen products. The largest single product is 144, so the largest block sum
@@ -97,8 +97,15 @@ package fpg4_pkg;
   typedef logic signed [U_W-1:0]    u_t;
   typedef logic signed [TERM_W-1:0] term_t;
   localparam int unsigned ACC_W = 48;                         // the layer accumulator (ADR-014)
-  localparam int         K0_UE6M2 = -66;                      // the 1/4 of the payload grid, no hardware
-  localparam int         K0_UE5M3 = -36;
+  // THE EXPONENT CONSTANTS. K0 is the SCALE part: s_A * s_W = N * 2^(Y + K0) with K0 = -(2*bias + 2*M)
+  // (datapath.md section 3). The payloads are stored in halves, so a block sum is four times the real
+  // payload sum, and one more factor of 1/4 sits OUTSIDE K0. The OFFSET is the whole constant, E = Y - OFFSET,
+  // and it is K0 - 2 (spec section 5.3: 68 and 38). python/intmodel.py and tests/test_intmodel.py prove the
+  // OFFSET with exact arithmetic. No hardware holds either number: both cancel in the alignment.
+  localparam int         K0_UE6M2     = -66;
+  localparam int         K0_UE5M3     = -36;
+  localparam int         OFFSET_UE6M2 = 68;
+  localparam int         OFFSET_UE5M3 = 38;
 
   // ===============================================================================================
   // 5. The optimizer state (spec section 5.9, ADR-037, ADR-040).

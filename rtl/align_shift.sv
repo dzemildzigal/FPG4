@@ -3,7 +3,7 @@
 // One building block: it moves ONE term from its own exponent to the one binary point of the layer
 // accumulator. It has no clock, no multiplier and no divide.
 //
-// WHAT THE SHIFT IS. A term carries the value T * 2^y, where y = Y + K0. The layer sums at ONE point p, which
+// WHAT THE SHIFT IS. A term carries the value T * 2^y, where y = Y - OFFSET (68 for UE6M2). The layer sums at ONE point p, which
 // is a field of the layer descriptor. So the term must be multiplied by 2^(y - p) = 2^E. A power of two
 // multiply is a shift, so this block is a shifter, and spec section 5.6 calls it that.
 //

@@ -1,120 +1,156 @@
 // tb/tb_lane.sv
 //
-// The gate for the whole lane: six measured parts, four registers, one 48-bit saturating accumulator.
-// THE REFERENCE IS 64 BITS AND IT IS WRITTEN FROM THE SPECIFICATION, not from the blocks: it decodes the
-// payloads from the E2M1 grid, forms the signed block sum, multiplies the two significands, shifts by
-// E = Y - point, and saturates the accumulator. Every step is an integer, so nothing can be off by a rounding.
+// The gate for the whole lane. It holds NO reference model. Every expected number comes from the Python
+// integer model (python/intmodel.py) through a vector file (python/lane_vectors.py), so the RTL is checked
+// against code that this file does not share.
+//
+// HOW THE TWO PROCESSES WORK TOGETHER
+//   The DRIVER reads one block per line and puts it on the input at a falling clock edge. It also pushes the
+//   expected answer of that block into a queue.
+//   The MONITOR looks at the outputs one nanosecond after every rising edge. When `acc_valid` is high it
+//   pops the queue and compares. When it is low the register must still hold what it held before.
+//   The driver changes signals only on the falling edge and the monitor reads only just after the rising edge,
+//   so the two never touch the same signal in the same instant. My first version of this bench lost to exactly
+//   that race.
+//
+// ONE FILE, TWO FORMATS. `tb_lane` takes the format and the file as parameters. The two small modules at the
+// bottom are the tops that xelab builds.
 `timescale 1ns/1ps
 
-module tb_lane;
+module tb_lane
   import fpg4_pkg::*;
+#(
+    parameter scale_fmt_e        FMT   = SCALE_UE6M2,
+    parameter logic signed [8:0] P_EXP = 9'sd40,
+    parameter string             VEC   = "tb/vec_lane_UE6M2.txt",
+    parameter string             NAME  = "LANE UE6M2"
+);
 
-  localparam int YMIN = 62;                      // the lowest raw exponent sum in this test, ea + eb
-  localparam logic signed [8:0] YMIN_Q = 9'sd62; // the same number as the lane's parameter. A sized literal
-                                                 // cannot take a parenthesised value, so it is a localparam.
-  localparam longint ACC_MAX =  64'sh7FFFFFFFFFFF;
-  localparam longint ACC_MIN = -64'sh800000000000;
-
-  logic                    clk = 0;
-  logic                    clr = 1, in_valid = 0;
+  logic                    clk = 1'b0;
+  logic                    clr = 1'b0, in_valid = 1'b0;
   payload_t                ia[BLOCK], iw[BLOCK];
-  scale_t                  sc_a, sc_w;
+  scale_t                  sc_a = '0, sc_w = '0;
   logic signed [ACC_W-1:0] acc;
   logic                    ovf, acc_valid;
 
-  lane #(.FMT(SCALE_UE6M2), .P_EXP(YMIN_Q)) dut (
-      .clk(clk), .clr(clr), .in_valid(in_valid),
-      .ia(ia), .iw(iw), .sc_a(sc_a), .sc_w(sc_w),
-      .acc(acc), .ovf(ovf), .acc_valid(acc_valid)
-  );
-
-  localparam int MAG[8] = '{0, 1, 2, 3, 4, 6, 8, 12};   // the payload grid in halves
-
-  int     checks = 0;
-  int     fails  = 0;
-  longint model;
+  lane #(.FMT(FMT), .P_EXP(P_EXP)) dut (.*);
 
   always #5 clk = ~clk;
 
-  function automatic longint sat48(input longint v);
-    return (v > ACC_MAX) ? ACC_MAX : (v < ACC_MIN) ? ACC_MIN : v;
-  endfunction
+  // ------------------------------------------------------------------------------------ the monitor
+  logic [ACC_W-1:0] q_acc[$];      // the expected accumulator of every block still in the pipeline
+  bit               q_ovf[$];      // and its expected flag
+  logic [ACC_W-1:0] now_acc = '0;  // what the register must show right now
+  bit               now_ovf = 1'b0;
+  bit               armed   = 1'b0;
+  int               checks  = 0;
+  int               fails   = 0;
+  int               blocks  = 0;
 
-  // Pushes one block and checks the accumulator after the five-cycle latency.
-  task automatic push(input int ea, input int eb, input int ma, input int mb, input string what);
-    longint s, t, av, add;
-    int     e, want_ovf;
-    s = 0;
-    for (int i = 0; i < BLOCK; i++) begin
-      ia[i] = payload_t'({$urandom_range(1, 0), 3'($urandom_range(7, 0))});
-      iw[i] = payload_t'({$urandom_range(1, 0), 3'($urandom_range(7, 0))});
-      s += ((ia[i][3] ? -1 : 1) * MAG[ia[i][2:0]]) * ((iw[i][3] ? -1 : 1) * MAG[iw[i][2:0]]);
+  always @(posedge clk) begin
+    #1;
+    if (armed) begin
+      if (clr) begin
+        now_acc = '0;
+        now_ovf = 1'b0;
+      end else if (acc_valid) begin
+        if (q_acc.size() == 0) begin
+          fails++;
+          $display("FAIL %s: acc_valid is high and no block is in flight (t=%0t)", NAME, $time);
+        end else begin
+          now_acc = q_acc.pop_front();
+          now_ovf = q_ovf.pop_front();
+          blocks++;
+        end
+      end
+      checks += 2;
+      if (acc !== now_acc) begin
+        fails++;
+        if (fails <= 10) $display("FAIL %s block %0d: acc got %h want %h (t=%0t)", NAME, blocks, acc, now_acc, $time);
+      end
+      if (ovf !== now_ovf) begin
+        fails++;
+        if (fails <= 10) $display("FAIL %s block %0d: ovf got %b want %b (t=%0t)", NAME, blocks, ovf, now_ovf, $time);
+      end
     end
-    sc_a = scale_t'({6'(ea), 2'(ma)});
-    sc_w = scale_t'({6'(eb), 2'(mb)});
+  end
 
-    t   = s * longint'(4 + ma) * longint'(4 + mb);      // the significand product, exact
-    e   = (ea + eb) - YMIN;
-    want_ovf = (e > 27) ? 1 : 0;
-    if (e > 27)      add = 0;                            // not checked, the flag is
-    else if (e >= 0) add = t <<< e;
-    else             add = t >>> (-e);
-    model = sat48(model + add);
-
-    // THE STIMULUS MOVES ON THE NEGEDGE ONLY. My first version raised in_valid just before a posedge and
-    // dropped it in the same time step as that posedge, which is a race: the register could sample the drop.
-    // Every transition below sits half a cycle away from an edge, so there is no race to lose.
-    in_valid = 1;
-    @(negedge clk);                 // in_valid stays high across exactly one posedge
-    in_valid = 0;
-    repeat (5) @(posedge clk);      // five edges: four pipeline registers and the accumulator's own
-    @(negedge clk);
-
-    checks++;
-    if (longint'(acc) !== model) begin
-      fails++;
-      $display("FAIL %s: acc got %0d want %0d (S %0d, t %0d, e %0d)", what, longint'(acc), model, s, t, e);
-    end
-    checks++;
-    if (ovf !== want_ovf[0]) begin
-      fails++;
-      $display("FAIL %s: ovf got %0d want %0d", what, ovf, want_ovf);
-    end
-  endtask
+  // ------------------------------------------------------------------------------------ the driver
+  int          fd, n, lines = 0;
+  int          vclr, vgap, vovf;
+  logic [63:0] va, vw;
+  logic [7:0]  vsa, vsw;
+  logic [47:0] vacc;
 
   initial begin
+    foreach (ia[i]) begin
+      ia[i] = '0;
+      iw[i] = '0;
+    end
+
+    fd = $fopen(VEC, "r");
+    if (fd == 0) $fatal(1, "%s: cannot open %s. Run it from the rtl/ directory.", NAME, VEC);
+
+    // Power up. Eight cycles of clear are more than the five of the pipeline, so no stale valid bit survives.
+    clr = 1'b1;
+    repeat (8) @(negedge clk);
+    clr = 1'b0;
+    armed = 1'b1;
+
+    while (!$feof(fd)) begin
+      n = $fscanf(fd, "%d %d %h %h %h %h %h %d\n", vclr, vgap, va, vw, vsa, vsw, vacc, vovf);
+      if (n == 8) begin
+        lines++;
+        if (vclr != 0) begin
+          in_valid = 1'b0;
+          repeat (8) @(negedge clk);       // every block in flight reaches the accumulator first
+          clr = 1'b1;
+          @(negedge clk);
+          clr = 1'b0;
+        end else if (vgap > 0) begin
+          in_valid = 1'b0;
+          repeat (vgap) @(negedge clk);
+        end
+        foreach (ia[i]) begin
+          ia[i] = va[4*i +: 4];
+          iw[i] = vw[4*i +: 4];
+        end
+        sc_a = vsa;
+        sc_w = vsw;
+        q_acc.push_back(vacc);
+        q_ovf.push_back(vovf != 0);
+        in_valid = 1'b1;
+        @(negedge clk);
+      end
+    end
+
+    in_valid = 1'b0;
+    repeat (10) @(negedge clk);
+    $fclose(fd);
+
+    if (q_acc.size() != 0) begin
+      fails++;
+      $display("FAIL %s: %0d blocks never came out of the pipeline", NAME, q_acc.size());
+    end
+    if (blocks != lines) begin
+      fails++;
+      $display("FAIL %s: sent %0d blocks, saw %0d", NAME, lines, blocks);
+    end
+
     $display("");
-    $display("=== lane: directed blocks, then 49-block reductions and one saturating reduction ===");
-
-    clr = 1; in_valid = 0;
-    repeat (2) @(negedge clk);
-    clr = 0;
-    model = 0;
-    @(negedge clk);
-
-    // e = 0, the whole block at the point.
-    push(YMIN, 0, 3, 3, "lowest exponent, mantissas max");
-    // e = 27, the top of the alignment range.
-    push(YMIN + 20, 7, 0, 0, "exponent offset 27");
-    // e = 28, above the range, so the flag must rise.
-    push(YMIN + 20, 8, 0, 0, "exponent offset 28 is past the range");
-
-    // A whole 49-block reduction, the real length of layer 1, with the exponents inside the range.
-    clr = 1; @(negedge clk); clr = 0; model = 0;
-    for (int b = 0; b < 49; b++)
-      push(YMIN + (b % 20), $urandom_range(7, 0), $urandom_range(3, 0), $urandom_range(3, 0),
-           $sformatf("49-block reduction %0d", b));
-
-    // A reduction that must saturate: every block at the top of the range.
-    clr = 1; @(negedge clk); clr = 0; model = 0;
-    for (int b = 0; b < 49; b++)
-      push(YMIN + 20, 7, 3, 3, $sformatf("saturating reduction %0d", b));
-
-    $display("");
-    if (fails == 0) $display("LANE PASS: %0d checks, 0 failures", checks);
-    else            $display("LANE FAIL: %0d checks, %0d failures", checks, fails);
-    if (fails != 0) $fatal(1, "lane gate failed");
+    if (fails == 0) $display("%s PASS: %0d blocks, %0d checks, 0 failures", NAME, blocks, checks);
+    else            $display("%s FAIL: %0d blocks, %0d checks, %0d failures", NAME, blocks, checks, fails);
+    if (fails != 0) $fatal(1, "%s gate failed", NAME);
     $finish;
   end
 
+endmodule
+
+// The two tops. UE6M2 sits at point 40 and UE5M3 at point 24, as in python/lane_vectors.py.
+module tb_lane_ue6m2;
+  tb_lane #(.FMT(fpg4_pkg::SCALE_UE6M2), .P_EXP(9'sd40), .VEC("tb/vec_lane_UE6M2.txt"), .NAME("LANE UE6M2")) t();
+endmodule
+
+module tb_lane_ue5m3;
+  tb_lane #(.FMT(fpg4_pkg::SCALE_UE5M3), .P_EXP(9'sd24), .VEC("tb/vec_lane_UE5M3.txt"), .NAME("LANE UE5M3")) t();
 endmodule

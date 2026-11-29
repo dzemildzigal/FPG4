@@ -13,7 +13,8 @@
 // a conditional negate of 9 bits.
 //
 // WHY THERE IS NO FACTOR OF 1/4 HERE. The magnitude is in halves, so a product of magnitudes is four times the
-// product of the payloads. That factor of 1/4 is the constant exponent K0, so nothing divides.
+// product of the payloads. That factor of 1/4 is two octaves of the constant exponent OFFSET (K0 - 2, which
+// is 68 for UE6M2), so nothing divides.
 //
 // WORKED EXAMPLE: code 1101 on a is magnitude 6 and negative, code 0011 on b is magnitude 3 and positive.
 // The magnitude product is 18 and the signs differ, so the output is -18.
