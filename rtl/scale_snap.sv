@@ -54,14 +54,46 @@ module scale_snap
     localparam int signed  G     = (FMT == SCALE_UE6M2) ? 4 : 5;     // floor(log2(6 * 2^M))
 
     // ---------------------------------------------------------------- 1. the octave of amax
-    logic [5:0] b;
-    integer     k;
+    // A balanced tree, not a chain. The chain over forty eight bits was fifteen levels deep and the whole block
+    // measured 15.482 ns because of it. The tree is three levels: the highest non zero group of sixteen bits, then
+    // eight, four, two and one inside that group, all in parallel.
+    logic [2:0]  gor;                       // gor[i] is one when the sixteen bits of group i are not all zero
+    logic [2:0]  gsel;                      // the highest non zero group, named gsel because g3 is a rung below
+    logic [15:0] gwin;                      // that group's bits
+    logic [7:0]  w8;
+    logic [3:0]  w4;
+    logic [1:0]  w2;
+    // Four bits each, because eight does not fit in three. This is the third time in this project that a sized
+    // literal too small for its value silently became zero: `3'd8` is 0, and the octave of every amax above 255
+    // came out as zero with it.
+    logic [3:0]  o8, o4, o2, o1;
+
+    assign gor[0] = |amax[15:0];
+    assign gor[1] = |amax[31:16];
+    assign gor[2] = |amax[47:32];
+
     always_comb begin
-        b = 6'd0;
-        for (k = 0; k < ACC_W; k++) begin
-            if (amax[k]) b = 6'(k);
-        end
+        if (gor[2])      begin gsel = 3'd2; gwin = amax[47:32]; end
+        else if (gor[1]) begin gsel = 3'd1; gwin = amax[31:16]; end
+        else             begin gsel = 3'd0; gwin = amax[15:0];  end
     end
+
+    always_comb begin
+        if (|gwin[15:8]) begin w8 = gwin[15:8]; o8 = 4'd8; end
+        else             begin w8 = gwin[7:0];  o8 = 4'd0; end
+    end
+    always_comb begin
+        if (|w8[7:4]) begin w4 = w8[7:4]; o4 = 4'd4; end
+        else          begin w4 = w8[3:0]; o4 = 4'd0; end
+    end
+    always_comb begin
+        if (|w4[3:2]) begin w2 = w4[3:2]; o2 = 4'd2; end
+        else          begin w2 = w4[1:0]; o2 = 4'd0; end
+    end
+    assign o1 = w2[1] ? 4'd1 : 4'd0;
+
+    logic [5:0] b;
+    assign b = 6'((6'(gsel) << 4) + 6'(o8) + 6'(o4) + 6'(o2) + 6'(o1));   // 0 to 47
 
     // ---------------------------------------------------------------- 2. the mantissa window and the sticky bit
     // The size cast comes FIRST. `signed'(b)` is a six bit signed value, so every b above thirty one is negative

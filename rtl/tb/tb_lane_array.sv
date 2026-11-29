@@ -55,7 +55,9 @@ module tb_lane_array
       end else if (acc_valid) begin
         if (q_acc.size() == 0) begin
           fails++;
-          $display("FAIL %s: acc_valid is high and no block is in flight (t=%0t)", NAME, $time);
+          if (fails <= 6)
+            $display("FAIL %s lane %0d: acc_valid is high and the queue is empty at t=%0t, blocks %0d",
+                     NAME, cur, $time, blocks);
         end else begin
           now_acc = q_acc.pop_front();
           now_ovf = q_ovf.pop_front();
@@ -101,6 +103,7 @@ module tb_lane_array
       if (fd == 0) $fatal(1, "%s: cannot open %s. Run it from the rtl/ directory.", NAME, VEC);
       armed = 1'b0;
       q_acc.delete(); q_ovf.delete(); q_nan.delete();
+      now_acc = '0; now_ovf = 1'b0; now_nan = 1'b0;
       clr   = 1'b1;
       in_valid = 1'b0;
       repeat (8) @(negedge clk);
@@ -141,6 +144,8 @@ module tb_lane_array
       in_valid = 1'b0;
       repeat (10) @(negedge clk);
       armed = 1'b0;
+      $display("NOTE %s lane %0d: %0d blocks, %0d checks, %0d failures, %0d expectations left",
+               NAME, cur, blocks, checks, fails, q_acc.size());
       if (q_acc.size() != 0) begin
         fails++;
         $display("FAIL %s lane %0d: %0d blocks were pushed and never compared", NAME, cur, q_acc.size());
