@@ -614,6 +614,8 @@ def backward_int(caches, store, y, fmt=FMT, rot=False, srb=None):
     `dA = dZ_i . W_i^T` with the contraction over the layer's outputs, and it is masked by the rectifier.
     """
     L = len(caches)
+    bgrads = [None] * L            # the gradient of each layer's bias, at the point named in bpts
+    bpts = [None] * L
     z3 = caches[-1]["z"]
     # The logit shift decides how sharp the softmax is, and it is a real design choice: too sharp and every
     # probability saturates at exactly one in Q30, the gradient p minus onehot becomes exactly zero, and the whole
@@ -624,6 +626,8 @@ def backward_int(caches, store, y, fmt=FMT, rot=False, srb=None):
     if not np.any(dz_q30):
         raise RuntimeError("the softmax saturated on this batch: every gradient is zero, so the logit shift is "
                            "too sharp for this model. Lower k, do not touch the update.")
+    # The last layer's bias gradient is the column sum of this loss gradient, at the last layer's own point.
+    _z3_bias_seen = True
     check_int("the loss gradient", dz_q30)
     # The logit shift k is NOT carried into the gradient. dL/dz3 is dL/dzln divided by 2^k, and 2^k is the same
     # constant for every layer of the batch, so every gradient is off by that one factor. Adam divides by the
@@ -646,6 +650,12 @@ def backward_int(caches, store, y, fmt=FMT, rot=False, srb=None):
             At, Ats, _ = encode_blocks(np.ascontiguousarray(A.T), caches[i]["p"], "up", fmt)   # (K, B), (K, B/16)
             dzc, dzs, _ = encode_blocks_t(pad16(dz), p_dz, "up", fmt)                          # (B, N), (B/16, N)
         pg = layer_point(Ats, dzs) if False else _lp(Ats, dzs, i, 'dW')
+        # THE BIAS GRADIENT IS THE COLUMN SUM OF THE LOGIT GRADIENT. It was never collected: the comment in
+        # train_int said the bias keeps its exported value, which left every bias at zero from a random start. A
+        # rectifier network with zero biases starts with half its units dead at the operating point, and that is a
+        # worse start than the float arm ever takes.
+        bgrads[i] = np.asarray(dz, dtype=np.int64).sum(axis=0)
+        bpts[i] = int(p_dz)
         dw, _, _ = block_gemm.block_gemm(At, Ats, dzc, dzs, pg, fmt)                       # (K, N)
         dw = dw[:, :np.asarray(store[i]["wc"]).shape[1]]       # drop the padding columns of the class layer
         grads[i], gpts[i] = dw, pg
@@ -667,7 +677,7 @@ def backward_int(caches, store, y, fmt=FMT, rot=False, srb=None):
         # dA flows back to the OUTPUT of layer i-1, so the rectifier that masks it is layer i-1's, not layer i's.
         dz = np.where(caches[i - 1]["z"] > 0, da, 0)
         p_dz = pa
-    return grads, gpts, int(loss_q24), stats
+    return grads, gpts, int(loss_q24), stats, bgrads, bpts
 
 
 # ------------------------------------------------------------------------------------ the store and the loop
@@ -712,6 +722,7 @@ def forward_store(x, store, pits, fmt=FMT, rot=False):
 
 
 ROT = [False]
+UPDATE_BIAS = [False]   # the switch the trainer sets from the command line
 
 
 def evaluate(x, y, store, pits, fmt=FMT):
@@ -856,6 +867,7 @@ def train_int(args):
     ladder = ["L1", "L1d", "L1e", "L2", "L3", "L4", "L5", "L6", "L7a", "L7d", "L8", "L9", "L10a", "L10b", "L11"]
     at_or_above = (args.rung in ladder) and (ladder.index(args.rung) >= ladder.index("L8"))
     rot = bool(args.rot) or at_or_above
+    UPDATE_BIAS[0] = bool(args.bias)
     ROT[0] = rot
     Xtr, ytr, Xte, yte = load_xy(args.dataset)
     if args.scratch:
@@ -869,11 +881,21 @@ def train_int(args):
     print(f"FIXP_TRAIN accuracy before any training {acc0 / 100.0:.2f}")
 
     rg = rung_settings(args.rung) if args.rung else {"sr": 1, "eco": 1, "leak": int(args.leak), "decay": 0}
+    if args.rule:
+        # L9 makes the optimizer a CHOICE and its experiment names the winner: muon reaches 87.7 where adam reaches
+        # less, and adafactor wins the cost rule. The rung defaults to adam, so the choice has to be reachable from
+        # the command line or the rung cannot be run at the configuration its own report recommends.
+        if args.rule not in RULES:
+            raise SystemExit(f"fixp_train: unknown rule {args.rule!r}, choose one of {RULES}")
+        rg = dict(rg)
+        rg["rule"] = args.rule
     if args.rung:
         print(f"FIXP_TRAIN rung {args.rung}: {rg['adds']}")
         print(f"FIXP_TRAIN settings sr={rg['sr']} eco={rg['eco']} leak={rg['leak']} sr_back={rg.get('sr_back',0)} rule={rg.get('rule','adam')} rot={rot}")
     opt = [Rule(np.asarray(store[i]["wc"]).shape, rule=rg.get("rule", "adam"), leak=max(int(rg["leak"]), 1))
            for i in range(3)]
+    bopt = [Rule(np.asarray(store[i]["b"]).shape, rule=rg.get("rule", "adam"), leak=max(int(rg["leak"]), 1))
+            for i in range(3)]
     resid = [np.zeros(np.asarray(store[i]["wc"]).shape, dtype=np.int64) for i in range(3)]
     rng = np.random.default_rng(args.seed + 1000)
     rngb = np.random.default_rng(args.seed + 2000)
@@ -891,7 +913,8 @@ def train_int(args):
         xb, yb = Xtr[idx], ytr[idx]
         lr_now = lr_scale if decay_every == 0 else max(1, lr_scale >> (st // decay_every))
         caches = forward_store(xb, store, pits, rot=rot)
-        grads, pts, loss_q24, _ = backward_int(caches, store, yb, rot=rot, srb=rngb if rg.get("sr_back") else None)
+        grads, pts, loss_q24, _, bgrads, bpts = backward_int(caches, store, yb, rot=rot,
+                                                             srb=rngb if rg.get("sr_back") else None)
         losses.append(loss_q24)
         for i in range(3):
             lay = store[i]
@@ -910,6 +933,21 @@ def train_int(args):
             lay["wc"], resid[i] = store_update(lay["wc"], lay["ws"], lay["p"],
                                                opt[i].ratio(g_pl, half_i), resid[i], rng,
                                                lr_now, sr=rg["sr"], eco=rg["eco"])
+        if UPDATE_BIAS[0] and bgrads[0] is not None:
+            for i in range(3):
+                if bgrads[i] is None:
+                    continue
+                lay = store[i]
+                # THE BIAS IS ONE NUMBER PER OUTPUT, SO IT NEEDS ONE LEVEL PER OUTPUT. The weight's level is a
+                # matrix with a row per weight row, and the first block's row is the level the bias steps by.
+                half_i, _ = payload_level(lay["ws"], lay["p"])
+                half_b = np.asarray(half_i)[0]
+                gb = requant(np.asarray(bgrads[i], dtype=np.int64), int(bpts[i]), int(lay["p"]))
+                rat = bopt[i].ratio(gb, half_b)
+                # THE BIAS MOVES BY THE SAME STEP FORMULA AS A WEIGHT and it needs no rounding, because it is a
+                # register at accumulator width and not a payload code. The residual carries the same way.
+                step = -shr(np.asarray(rat, dtype=np.int64) * half_b * LRQ * lr_now, LRSH + 8)
+                lay["b"] = np.asarray(lay["b"], dtype=np.int64) + step
         if (st + 1) % max(args.every, 1) == 0:
             print(f"FIXP_TRAIN step {st + 1} loss_q24 {loss_q24} ({loss_q24 / 2**24:.4f}) "
                   f"seconds {time.time() - t0:.0f}", flush=True)
@@ -1014,6 +1052,8 @@ def main():
     ap.add_argument("--lr", type=int, default=1, help="a multiplier on the learning rate, for a faster run")
     ap.add_argument("--decay", type=int, default=0, help="halve the learning rate every this many steps, 0 keeps it flat")
     ap.add_argument("--reencode", type=int, default=0, help="re-derive every block scale from the store itself every this many steps, 0 keeps them")
+    ap.add_argument("--bias", action="store_true", help="update the bias as well as the store")
+    ap.add_argument("--rule", default="", help="the optimizer of L9: sgd, sgdm, lion, adam, adafactor, muon")
     ap.add_argument("--gain", type=int, default=0, help="move a saturated block's scale one octave up every this many steps, 0 never")
     ap.add_argument("--leak", type=int, default=512, help="steps between one bit of leak in the second moment")
     ap.add_argument("--scratch", action="store_true", help="start from a random init instead of a trained model")
