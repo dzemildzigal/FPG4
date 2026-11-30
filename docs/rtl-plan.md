@@ -830,3 +830,23 @@ bit. That is a design decision for the block, and it is named here so it cannot 
 with the same function the loop calls, and it checks itself against the float rule before it writes a line. A line
 is: `m_mant m_exp r_mant r_exp ct e_blk p_exp step`. The testbench drives one line per clock and compares. A planted
 fault run is part of accepting the gate.
+
+## 5.13 The block design: the one thing Vivado refuses
+
+`rtl/bd_top.tcl` builds the processing system, an AXI interconnect and `fwd_top` as an AXI4-Lite slave, then
+synthesises, places, routes and writes `fwd.bit`. Two runs found two refusals, both in the tool and not in the design:
+
+1. **`Module references are not supported in manual compile order mode`** and then `Unable to resolve module-source`.
+   The SystemVerilog must be in the project file set before the block design references it, and the compile order
+   must not be manual. Fixed with `source_mgmt_mode All` and `add_files` before the block design is built.
+2. **`Reference 'fwd_top' contains top file ... of type SystemVerilog. This type is not allowed as the top file in the
+   reference.`** Vivado 2024.1 will not take a SystemVerilog module as a module reference in a block design.
+
+**The two ways past the second one, and I recommend the first.**
+
+| Way | Work | Note |
+|-|-|-|
+| package `fwd_top` as an IP with `ipx::package_project` and `ipx::infer_bus_interface s_axil_* axi4lite` | 2 h | the proper route. PYNQ loads IP, reads its address from the `.hwh`, and the register map stays one source |
+| a thin Verilog wrapper file that instantiates `fwd_top` | 0.5 h | fast, and adds forty lines of port boilerplate that will drift from the module it wraps |
+
+The IP route also gives the address map to the driver for free, which the wrapper route does not.

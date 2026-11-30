@@ -1,0 +1,113 @@
+// fwd_top.sv
+//
+// One building block: the whole forward engine seen from the processing system. It is `fwd_engine` plus
+// `axil_regs`, and nothing else. Everything the processing system can do is a register write or a register read.
+//
+// WHY NO CHANGE TO `fwd_engine` WAS NEEDED. The engine already takes its store as a byte stream on `s_valid` and
+// `s_data`, and `dma_bridge` turns that stream into tile memory writes. So a register write of one byte into a
+// FIFO-shaped pulse is already the store load path, and the counting is already done by `words_loaded`. An AXI write
+// is about a microsecond, so 374 bytes of store take under half a millisecond, ONCE per layer, and never per image.
+//
+// WHY THE POINT IS STILL A PARAMETER IN THIS FILE. Making it a runtime value means changing `lane`, which is the
+// adopted block with 102,219 checks behind it. That change is one subtract that already exists, but it must be
+// re-gated before it ships, and this file is the first light on the board. Section 5.12 of the plan records it.
+//
+// ONE RULE OF THIS FILE. Every input that comes from the processing system crosses into the clock domain of the
+// processing system's own AXI clock. On this part the PS clock and the fabric clock are the same 100 MHz source in
+// the block design that instantiates this module, so there is no synchroniser here and there is nothing to
+// synchronise. If the block design ever uses a different fabric clock, this comment becomes wrong and the design
+// becomes wrong with it.
+`timescale 1ns/1ps
+
+module fwd_top
+  import fpg4_pkg::*;
+#(
+    parameter int unsigned AW    = 8,
+    parameter int unsigned DEPTH = 256,
+    parameter int unsigned LANES = 4,
+    parameter logic signed [8:0] P_EXP = 9'sd40
+)(
+    input  logic        clk,
+    input  logic        clr,
+
+    // ------------------------------------------------------------------ AXI4-Lite from the processing system
+    input  logic [5:0]  s_axil_awaddr,
+    input  logic        s_axil_awvalid,
+    output logic        s_axil_awready,
+    input  logic [31:0] s_axil_wdata,
+    input  logic [3:0]  s_axil_wstrb,
+    input  logic        s_axil_wvalid,
+    output logic        s_axil_wready,
+    output logic [1:0]  s_axil_bresp,
+    output logic        s_axil_bvalid,
+    input  logic        s_axil_bready,
+    input  logic [5:0]  s_axil_araddr,
+    input  logic        s_axil_arvalid,
+    output logic        s_axil_arready,
+    output logic [31:0] s_axil_rdata,
+    output logic [1:0]  s_axil_rresp,
+    output logic        s_axil_rvalid,
+    input  logic        s_axil_rready
+);
+
+    // ------------------------------------------------------------------ the register file to the engine
+    logic [7:0] d_kb, d_n, d_m;
+    logic [AW-1:0] d_ac_base, d_wc_base;
+    logic signed [8:0] d_p_exp;
+    logic start, eng_clr;
+    logic busy, done, acc_we_seen;
+    logic [7:0] fires;
+
+    logic        st_we;
+    logic [AW-1:0] st_addr;
+    logic [31:0] st_data;
+
+    logic        o_req;
+    logic [AW-1:0] o_addr;
+    logic signed [ACC_W-1:0] o_data[LANES];
+
+    // ------------------------------------------------------------------ the engine to the register file
+    logic        s_ready;
+    logic [31:0] words_loaded;
+    logic        o_valid;
+    logic [AW-1:0] o_addr_out;
+
+    axil_regs #(.AW(AW), .LANES(LANES)) u_regs (
+        .clk(clk), .clr(clr),
+        .s_axil_awaddr(s_axil_awaddr), .s_axil_awvalid(s_axil_awvalid), .s_axil_awready(s_axil_awready),
+        .s_axil_wdata(s_axil_wdata), .s_axil_wstrb(s_axil_wstrb), .s_axil_wvalid(s_axil_wvalid),
+        .s_axil_wready(s_axil_wready), .s_axil_bresp(s_axil_bresp), .s_axil_bvalid(s_axil_bvalid),
+        .s_axil_bready(s_axil_bready),
+        .s_axil_araddr(s_axil_araddr), .s_axil_arvalid(s_axil_arvalid), .s_axil_arready(s_axil_arready),
+        .s_axil_rdata(s_axil_rdata), .s_axil_rresp(s_axil_rresp), .s_axil_rvalid(s_axil_rvalid),
+        .s_axil_rready(s_axil_rready),
+        .d_kb(d_kb), .d_n(d_n), .d_m(d_m), .d_ac_base(d_ac_base), .d_wc_base(d_wc_base), .d_p_exp(d_p_exp),
+        .start(start), .eng_clr(eng_clr), .busy(busy), .done(done), .acc_we_seen(acc_we_seen), .fires(fires),
+        .st_we(st_we), .st_addr(st_addr), .st_data(st_data),
+        .o_req(o_req), .o_addr(o_addr), .o_data(o_data));
+
+    // THE STORE LOAD IS ONE BYTE AT A TIME, AND THE BRIDGE ASSIGNS THE ADDRESSES. The engine's stream takes the
+    // sixteen payload codes first and then the scale code, seventeen bytes per block, and `dma_bridge` counts them.
+    // So the processing system writes one byte per ST_DATA write and never touches an address.
+    logic s_valid;
+    assign s_valid = st_we;
+
+    // The bias, for the first light, is disabled: the bench case exercises it, the board case starts without it.
+    logic bw_en = 1'b0;
+    logic [AW-1:0] bw_addr = '0;
+    logic signed [ACC_W-1:0] bw_data[LANES];
+
+    always_comb begin
+        for (int k = 0; k < LANES; k++) bw_data[k] = '0;
+    end
+
+    fwd_engine #(.AW(AW), .DEPTH(DEPTH), .LANES(LANES), .P_EXP(P_EXP)) u_engine (
+        .clk(clk), .clr(eng_clr), .s_valid(s_valid), .s_data(st_data[7:0]), .s_ready(s_ready),
+        .base_addr('0), .words_loaded(words_loaded),
+        .d_kb(d_kb), .d_n(d_n), .d_m(d_m), .d_ac_base(d_ac_base), .d_wc_base(d_wc_base),
+        .start(start), .busy(busy), .done(done),
+        .bw_en(bw_en), .bw_addr(bw_addr), .bw_data(bw_data),
+        .o_req(o_req), .o_addr(o_addr), .o_valid(o_valid), .o_addr_out(o_addr_out), .o_data(o_data),
+        .fires(fires), .acc_we_seen(acc_we_seen));
+
+endmodule
