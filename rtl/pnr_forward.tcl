@@ -5,13 +5,19 @@
 # are, and it does not claim a working input output interface. `-max_dsp 0` keeps the promise that the datapath is
 # pure logic.
 set part xc7z020clg400-1
-create_clock -period 10.000 -name clk [get_ports clk]
 # THE FILE LIST IS EXPLICIT. `glob ./*.sv` picks up testbenches and stale copies that happen to sit in the same
 # directory, and a testbench has no clock port, so the run dies on an unrelated file.
 read_verilog -sv fpg4_pkg.sv payload_dec.sv payload_carry16.sv align_shift.sv scale_prod.sv term_mul.sv \
                acc48.sv block_sum_tree.sv lane.sv lane_array.sv tile_mem.sv dma_bridge.sv \
                forward_seq.sv acc_store.sv out_path.sv fwd_engine.sv
-synth_design -top fwd_engine -part $part -max_dsp 0 -generic AW=8 -generic DEPTH=256 -generic LANES=4 -generic P_EXP=40
+# OUT OF CONTEXT, because the engine has 515 ports and the part has 200 pins. Out of context marks every port
+# internal, so placement is about the fabric and not about a board that does not exist yet. The first attempt
+# without it stopped with `IO Placement failed due to overutilization`.
+synth_design -top fwd_engine -part $part -max_dsp 0 -mode out_of_context \
+             -generic AW=8 -generic DEPTH=256 -generic LANES=4 -generic P_EXP=40
+# THE CLOCK IS CREATED AFTER THE DESIGN EXISTS. `create_clock` on a port needs an elaborated design, and before
+# `synth_design` there is none: the run stopped with "No open project".
+create_clock -period 10.000 -name clk [get_ports clk]
 opt_design
 place_design
 route_design

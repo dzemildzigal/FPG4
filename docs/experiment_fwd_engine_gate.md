@@ -122,3 +122,26 @@ The always-positive plus 1 to plus 3 was exactly minus the true accumulator, bec
 zero. There was no rounding fault in `align_shift` and no tie rule difference. I named a plausible cause and it was
 wrong. The measurement was right and I should have trusted it: the six store words equalled the bias, and that is
 only possible if the store holds zero.
+
+## Place and route, xc7z020clg400-1, `-max_dsp 0 -mode out_of_context`
+
+    PNR | Slice LUTs      | 2769 | 5.20 percent of 53200
+    PNR | Slice Registers | 2149 | 2.02 percent of 106400
+    PNR | Block RAM Tile  |    9 | 6.43 percent of 140
+    PNR | DSPs            |    0 | 0.00 percent
+    PNR PATH worst slack 0.169 ns, levels 12
+    PNR DONE
+
+The design closes a 10.000 ns clock with 0.169 ns of slack, so it runs at 100 MHz and no faster without more work.
+The datapath is pure logic: zero DSP48E1, as the rule requires.
+
+Two run faults of my own, both in the script and not in the design:
+
+- `create_clock` was called before `synth_design`, and there is no design at that point. It moved after it.
+- placement failed with `IO Placement failed due to overutilization` because the engine has 515 ports and the part
+  has 200 pins. `-mode out_of_context` marks every port internal, and placement then succeeded.
+
+## The RTL STOPS HERE, as ordered
+
+The forward engine is gated bit-identical and placed and routed. The four training blocks are planned in
+`rtl-plan.md` section 5.12 and not built.
