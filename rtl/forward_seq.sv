@@ -70,6 +70,10 @@ module forward_seq
     logic [7:0]            m;
     logic                  running;
     logic                  hold;      // the walk is paused until the lanes answer
+    // THE LAST WRITE MUST LAND BEFORE `done`. The store write is registered, so it happens one clock after the
+    // valid that asks for it. Setting `done` at the valid let the last write happen after the engine said it was
+    // finished, and the bench read a word that was not written yet. This flag holds the answer until the write.
+    logic                  last_pend;
     logic [AW-1:0]         rd_addr_q;
 
     // Everything the lanes will see, latched as the memory answers.
@@ -146,6 +150,7 @@ module forward_seq
             fires   <= 8'd0;
         end else begin
             acc_we <= 1'b0;
+            if (clr) last_pend <= 1'b0;
             if (fire) fires <= fires + 8'd1;
             if (start && !running) begin
                 running  <= 1'b1;
@@ -173,9 +178,12 @@ module forward_seq
                         if (m + 8'd1 < m_count) begin
                             m <= m + 8'd1;
                         end else begin
-                            running <= 1'b0;
-                            busy    <= 1'b0;
-                            done    <= 1'b1;
+                            // ONLY THE FINAL TILE raises the flag that holds `done` back until the write lands.
+                            // Setting it on every tile made `done` rise after the first one: measured, 2 fires and
+                            // 1 accumulator write where the case needs 12 and 6.
+                            last_pend <= 1'b1;
+                            running   <= 1'b0;
+                            busy      <= 1'b0;
                         end
                     end
                 end
@@ -202,6 +210,10 @@ module forward_seq
             // one write that holds the finished accumulator and drops the partial one before it.
             if (acc_valid && hold) begin
                 acc_we <= 1'b1;
+            end
+            if (acc_we && last_pend) begin
+                last_pend <= 1'b0;
+                done      <= 1'b1;
             end
         end
     end

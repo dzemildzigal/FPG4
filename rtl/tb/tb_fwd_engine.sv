@@ -54,9 +54,13 @@ module tb_fwd_engine
   int                        M_ELEM = 3, groups_dbg = 2;
 
   // EVERY WRITE, ON THE RECORD. The address and the four lane values at the clock the write happens.
+  logic signed [ACC_W-1:0] wr_snap[LANES] = '{default: '0};
   always @(posedge clk) if (dut.acc_we) begin
+    for (int k = 0; k < LANES; k++) wr_snap[k] <= dut.acc[k];
+  end
+  always @(negedge clk) if (dut.acc_we) begin
     $display("NOTE %s WRITE addr %0d = %0d %0d %0d %0d at %0t",
-             NAME, dut.acc_addr, dut.acc[0], dut.acc[1], dut.acc[2], dut.acc[3], $time);
+             NAME, dut.acc_addr, wr_snap[0], wr_snap[1], wr_snap[2], wr_snap[3], $time);
     $fflush();
   end
 
@@ -69,6 +73,16 @@ module tb_fwd_engine
       .o_data(o_data), .fires(fires), .acc_we_seen(acc_we_seen));
 
   always @(posedge clk) if (acc_we_seen) acc_writes++;
+
+  // O_VALID IS A ONE CLOCK PULSE THREE CLOCKS AFTER THE REQUEST. The bench used to sample it six clocks later and
+  // therefore never saw it, which produced "no o_valid" on every address while the data was correct. This latch
+  // remembers that it arrived and the address it came with.
+  logic seen_valid = 1'b0;
+  logic [7:0] seen_addr = '0;
+  always @(posedge clk) if (o_valid) begin
+    seen_valid <= 1'b1;
+    seen_addr  <= o_addr_out;
+  end
 
   always #5 clk = ~clk;
 
@@ -221,19 +235,21 @@ module tb_fwd_engine
       $display("NOTE %s read back %0d groups of four after %0d bias groups", NAME, M * groups, groups);
       for (int grp = 0; grp < M * groups; grp++) begin
         addr = grp;
+        seen_valid = 1'b0;
+        seen_addr  = '0;
         o_addr = AW'(addr);
         o_req  = 1'b1;
         @(negedge clk);
         o_req  = 1'b0;
         repeat (6) @(negedge clk);
         checks += 1 + LANES;
-        if (!o_valid) begin
+        if (!seen_valid) begin
           fails++;
           $display("FAIL %s: no o_valid for address %0d", NAME, addr);
         end
-        if (o_addr_out !== AW'(addr)) begin
+        if (seen_addr !== AW'(addr)) begin
           fails++;
-          $display("FAIL %s: address got %0d want %0d", NAME, o_addr_out, addr);
+          $display("FAIL %s: the valid came for address %0d, want %0d", NAME, seen_addr, addr);
         end
         for (int k = 0; k < LANES; k++) begin
           n = $fscanf(fd, "%d %d %d\n", m_i, n_i, want);

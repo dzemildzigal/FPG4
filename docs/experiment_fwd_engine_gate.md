@@ -68,3 +68,28 @@ slow machine. It now has a global watchdog at 500,000 clocks and five `marker` l
    sixteen exact integer products cannot be off by a small positive number unless one term is rounded, and every
    lane term rounds in `align_shift`. So the candidate is the rounding of one aligned term, or a tie rule that
    differs between the lane and `block_gemm` on the payload nearest rounding.
+
+## Third run: the write handshake is now correct
+
+    NOTE done after 568 clocks, 12 fires, 6 accumulator writes
+    NOTE after the run, word 0 = 3750 -39 2771 -1583
+    NOTE after the run, word 1 = 1368 -3567 1311 1823
+    NOTE after the run, word 2 = x x x x      and words 3, 4, 5 also x
+    FWD_ENGINE FAIL: 30 checks, 23 failures
+
+Fixed in this run:
+
+- `done` now waits for the store write. It rises at 568 clocks and the count is exactly 6 writes, one per tile, at
+  addresses 0 to 5. Before this, `done` rose one tile early and the last write landed after it.
+- `last_pend` was set on every tile, which made `done` rise after the FIRST tile: measured 2 fires and 1 write. It
+  is now set only on the final tile.
+- the bench latched `o_valid` instead of sampling it late. `o_valid` is a one clock pulse three clocks after the
+  request, and the bench sampled six clocks later, so it never saw it. `no o_valid` is gone from the failures.
+
+Still open, both named:
+
+- words 2 to 5 answer `x`, so four of the six store words never answer. The write side says it wrote addresses 0 to
+  5. The read side answers 0 and 1 only.
+- the numeric error remains and it is ALWAYS POSITIVE: plus 1, plus 2, plus 1 on word 0 and plus 3, plus 3, plus 1,
+  plus 2 on word 1. A sum of exact integer products cannot be off by a small positive number unless one term is
+  rounded, so the candidate is `align_shift`'s rounding of one aligned term, or the payload tie rule.
