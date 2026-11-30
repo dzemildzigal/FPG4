@@ -64,6 +64,21 @@ module tb_fwd_engine
 
   always #5 clk = ~clk;
 
+  // THE GLOBAL WATCHDOG. A testbench that waits on a handshake with no bound hangs instead of failing, and a hang
+  // costs a whole run and looks like a slow machine. This ends the run at 500,000 clocks and prints nothing more,
+  // so the last NOTE line of the log names the phase that stuck.
+  initial begin
+    #5000000;
+    $display("FAIL %s: GLOBAL WATCHDOG fired at %0t, the last NOTE line names the stuck phase", NAME, $time);
+    $fflush();
+    $fatal(1, "%s: watchdog", NAME);
+  end
+
+  task automatic marker(input string what);
+    $display("NOTE %s %s at %0t", NAME, what, $time);
+    $fflush();
+  endtask
+
   int checks = 0, fails = 0;
   int fd, n;
   int m_i, n_i;
@@ -87,6 +102,7 @@ module tb_fwd_engine
       int a, sc, pv [BLOCK];
       int nblocks = 0;
       while (!$feof(fd)) begin
+        if (nblocks > 4000) $fatal(1, "%s: the store file ran away", NAME);
         n = $fscanf(fd, "%d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d\n",
                     a, sc, pv[0], pv[1], pv[2], pv[3], pv[4], pv[5], pv[6], pv[7],
                     pv[8], pv[9], pv[10], pv[11], pv[12], pv[13], pv[14], pv[15]);
@@ -115,6 +131,7 @@ module tb_fwd_engine
     $fclose(fd);
     repeat (4) @(negedge clk);
 
+    marker("phase 1 done, the store is loaded");
     // ------------------------------------------------------------------ 2 the case and the bias
     fd = $fopen(VEC, "r");
     if (fd == 0) $fatal(1, "%s: cannot open %s", NAME, VEC);
@@ -129,6 +146,7 @@ module tb_fwd_engine
         $display("FAIL %s: the case was computed at point %0d and the lane is built at %0d", NAME, pe, P_EXP_CASE);
       end
       d_m = 8'(M);  d_n = 8'(N);  d_kb = 8'(kb);  d_ac_base = AW'(acb);  d_wc_base = AW'(wcb);
+      marker("the case line parsed");
       // the bias, four at a time
       for (int g = 0; g < (N + 3) / 4; g++) begin
         int bv [LANES];
@@ -144,6 +162,7 @@ module tb_fwd_engine
     $fclose(fd);
     repeat (3) @(negedge clk);
 
+    marker("phase 2 done, the bias and the descriptor are set");
     // ------------------------------------------------------------------ 3 the run
     start = 1'b1;
     @(negedge clk);
@@ -162,6 +181,7 @@ module tb_fwd_engine
                dut.u_acc.bank[0][a], dut.u_acc.bank[1][a], dut.u_acc.bank[2][a], dut.u_acc.bank[3][a]);
     end
     repeat (4) @(negedge clk);
+    marker("phase 3 done");
 
     // ------------------------------------------------------------------ 4 the read back
     fd = $fopen(VEC, "r");

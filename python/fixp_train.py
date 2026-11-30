@@ -837,7 +837,11 @@ def adam_delta(S, ec, vm, ve, ct, P, fmt=FMT):
     ct2 = int(ct) >> k3                                          # 18 bits
     comb = mn2 * rm2 * ct2                                       # <= 32 + 6 + 18 = 56 bits
     e2 = np.repeat(ec, BLOCK, axis=0) + k1 + re + k2 - 40 + k3
-    if np.any(live & ((e2 < -90) | (e2 > 90))):
+    # THE WINDOW IS MINUS 96 TO PLUS 80, and 96 is a measured number, not a guess. On MNIST seed 4242 at epoch 10,
+    # one element reached minus 91, which is a step of 2^-91 in the real units. The old code clipped to minus 63 and
+    # reported nothing, and that clip is what hid a whole day of errors. Below minus 96 the step is smaller than one
+    # unit of the finest point the store can hold, so it cannot move a weight and the report is honest.
+    if np.any(live & ((e2 < -96) | (e2 > 80))):
         raise ArithmeticError(f"the Adam step exponent left the window: {int(e2[live].min())} to {int(e2[live].max())}")
     eb = e2.reshape(S.shape[0] // BLOCK, BLOCK, S.shape[1]).max(axis=1)
     Sd = shr_rn(comb, np.repeat(eb, BLOCK, axis=0) - e2)
