@@ -32,17 +32,33 @@ DATAPATH = {
     "fixp.py": "*",
     "fixp_softmax.py": "*",
     "fixp_train.py": [
-        "check_int", "fields_of", "encode_blocks", "encode_blocks_t", "scale_exponents", "layer_point",
-        "input_point", "requant", "shr", "bit_length", "Adam", "apply_payload_step", "payload_delta",
-        "payload_level", "store_update", "store_values2", "pad16", "backward_int", "forward_store", "evaluate",
+        # The encoder and the point arithmetic.
+        "check_int", "fields_of", "encode_blocks", "encode_blocks_t", "encode_blocks_sr", "scale_exponents",
+        "layer_point", "input_point", "requant", "pad16", "shr", "shr_rn", "shift_rn", "rhe_shift", "bit_length",
+        "rint_log2", "isqrt_int", "fit_bits", "check_bits",
+        # Decoding the store and the payload level.
+        "decode_point", "decode", "decode_store", "payload_level_at",
+        # The rotation.
+        "butterfly16", "rot_fwd", "rot_bwd",
+        # The 16 by 16 tiles and the GEMM point.
+        "encode_tiles", "gemm_point",
+        # The forward and the backward pass.
+        "forward_fp4", "backward_fp4", "evaluate",
+        # Adam, the state formats, the injection and the store projection.
+        "wide_sum", "bfp_round", "m_ema", "v_norm", "v_ema", "v_store_r6", "v_pow_half", "adam_delta", "step_at",
+        "inject", "store_project", "new_state", "bias_column", "train_step",
+        # The old names, kept so nothing can be quietly dropped from the list.
+        "Adam", "apply_payload_step", "payload_delta", "payload_level", "store_update", "store_values2",
+        "backward_int", "forward_store",
     ],
 }
 
 # Everything that talks to the outside world. A float here is allowed and must be named.
 HOST = {
     "fixp_train.py": [
-        "to_acc", "from_acc", "input_int", "forward_int", "float_forward", "gate_forward", "load_xy",
-        "scratch_weights", "build_store", "solve_point", "train_int", "main",
+        "to_acc", "from_acc", "input_int", "forward_int", "float_forward", "gate_forward", "load_xy", "load_train",
+        "scratch_weights", "build_store", "init_store", "solve_point", "run_train", "main", "reencode_store",
+        "scale_gain_store", "AdamClock.__init__",
     ],
     "block_gemm.py": ["to_real"],     # the report of an accumulator as a real number, never part of a step
     "mnist.py": "*",

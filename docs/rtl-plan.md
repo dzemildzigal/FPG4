@@ -805,3 +805,28 @@ one that lied: `fix5.bat` copied `tb_lane_array.sv` from the wrong directory and
 
 `payload_quant`'s stochastic rounding is not in the RTL yet. `rng` produces the draw and the compare needs a
 12 by 12 multiply, which is the next block. The forward pass does not need it; the backward pass does.
+
+## 5.12 The training datapath: four blocks, their Python reference, and the gate
+
+The integer loop of `python/fixp_train.py` trains from scratch (MNIST-1D 74.56 in one epoch, `--rung full`). Every
+block below already has a working integer reference in Python. None of them exists in SystemVerilog. Each one gets
+the same treatment as the encoder chain of section 5.11: the Python model first, then a vector file that the model
+itself checks, then a testbench that compares the RTL on that file, then a synthesis with `-max_dsp 0`.
+
+| Block | Python reference | Interface | Note |
+|-|-|-|-|
+| `backward_tile.sv` | `backward_fp4` | `lane_array` reuse plus the tile encoder | the tile encoder is `amax16` over a 16 by 16 tile, so `amax16` needs a 16-cycle walk or 16 parallel trees |
+| `adam_step.sv` | `adam_delta`, `step_at` | `m_mant[31:0]`, `m_exp`, `r_mant[5:0]`, `r_exp`, `ct[39:0]`, `e_blk`, `p_exp` in, `step[47:0]` out | the point conversion is `2^(OFFSET - P)`, and that sign is the fault that cost a whole day |
+| `store_update.sv` | `store_project`, `inject` | codes, scales, step in, codes, scales, error out | the drawn payload reuses `rng.sv` and the encoder chain |
+| `softmax_q16.sv` | `fixp_softmax.softmax_ce_int(..., frac=16)` | logits `int64` in Q16, `p` and `dz` out | the 256-entry exp table is 256 by 31 bits, one block RAM |
+
+**The two multiplications that decide the area of `adam_step`, and they must be measured before the block is called
+done.** The step is `m 2^em * r 2^er * CT 2^-40`, so with `m` at 32 bits, `r` at 6 and `CT` at 20, the block holds a
+32 by 6 and a 24 by 20 multiply. `CT_t` is a per-step scalar, so on the fabric it belongs in the processing system
+or in a per-step constant multiplier, and a shift-and-add decomposition of a 20-bit constant is one adder per set
+bit. That is a design decision for the block, and it is named here so it cannot be discovered at the end.
+
+**The vector-file convention, exactly as section 5.11 uses it.** `python/adam_step_vectors.py` computes each line
+with the same function the loop calls, and it checks itself against the float rule before it writes a line. A line
+is: `m_mant m_exp r_mant r_exp ct e_blk p_exp step`. The testbench drives one line per clock and compares. A planted
+fault run is part of accepting the gate.
