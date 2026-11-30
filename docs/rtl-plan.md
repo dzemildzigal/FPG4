@@ -850,3 +850,21 @@ synthesises, places, routes and writes `fwd.bit`. Two runs found two refusals, b
 | a thin Verilog wrapper file that instantiates `fwd_top` | 0.5 h | fast, and adds forty lines of port boilerplate that will drift from the module it wraps |
 
 The IP route also gives the address map to the driver for free, which the wrapper route does not.
+
+## 5.14 The IP packaging, as far as it got
+
+`ipx::infer_bus_interface s_axil xilinx.com:interface:aximm_rtl:1.0` is the correct call: the first argument is the
+BUS PREFIX and not a port name. Passing `s_axil_awaddr` made the tool look for signals called `s_axil_awaddr_awvalid`
+and it printed `Not inferring AXIMM interface ... due to missing slave write-channel signals AWVALID AWREADY WDATA
+WVALID WREADY BVALID BREADY`.
+
+With the prefix it still fails, and the write channel is the part it cannot see while the read channel is fine. That
+is the one open question. The candidate, in the order I would check it:
+
+1. `ipx::package_project -import_files` may be dropping ports whose declaration uses a SystemVerilog `logic` with a
+   packed range on two lines, or the packaging snapshot may predate the last edit of `fwd_top.sv`.
+2. The port order or the grouping of the AXI signals may not match what `infer_bus_interface` expects.
+3. A thin Verilog wrapper around `fwd_top` makes the packaging trivial and costs forty lines of boilerplate.
+
+Nothing else is blocked on it. The register file and the top level compile, the engine is gated and placed and
+routed, and the Python side is closed.

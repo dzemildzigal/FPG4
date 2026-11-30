@@ -28,7 +28,7 @@ update_compile_order -fileset sources_1
 # reset, active high, which is what the module takes.
 ipx::package_project -root_dir ./ip_repo -vendor user.org -library user -taxonomy /UserIP -import_files -force
 set core [ipx::current_core]
-ipx::infer_bus_interface s_axil_awaddr xilinx.com:interface:aximm_rtl:1.0 $core
+ipx::infer_bus_interface s_axil xilinx.com:interface:aximm_rtl:1.0 $core
 ipx::infer_bus_interface clk xilinx.com:signal:clock_rtl:1.0 $core
 set clkif [ipx::get_bus_interfaces clk -of_objects $core]
 set_property -dict [list CONFIG.FREQ_HZ {100000000} ASSOCIATED_BUSIF {s_axil}] [ipx::add_bus_parameter ASSOCIATED_BUSIF $clkif]
