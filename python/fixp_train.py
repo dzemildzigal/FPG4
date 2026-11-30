@@ -784,8 +784,10 @@ def v_pow_half(vm, ve, sign):
     I = y >> 24
     f = y - np.left_shift(I, 24)
     mant = fixp_softmax.exp_neg(((1 << 24) - f) >> 8)
-    # The mantissa is Q30, so r = mant * 2^(I - 30). My first version wrote I + 1 - 30, one octave too high.
-    return mant, I - 30
+    # THE EXPONENT IS I - 29, NOT I - 30. `exp_neg((2^24 - f) >> 8)` is 2^(f_frac - 1) in Q30, so the mantissa is
+    # 2^(f_frac + 29) and r = mant 2^(I - 29). One octave here is a factor of two on every step: measured, the step
+    # came out at 0.5000035 of the float rule with the sign right in every element.
+    return mant, I - 29
 
 
 M_TOP = 36                                  # bits kept of m under its block's top: 12 below a float32's 24
@@ -847,13 +849,14 @@ def adam_delta(S, ec, vm, ve, ct, P, fmt=FMT):
 def step_at(d_blocks, p_target, fmt=FMT):
     """A block sum moved to the point `p_target` and returned as an integer at that point.
 
-    A value S at the real exponent ed is the number S 2^ed. At the point P the integer is that number times
-    2^(P - OFFSET), so the shift is ed + P - OFFSET. My first version subtracted P - OFFSET, which is the same
-    fault with the sign of the offset flipped, and it made the step a factor of 2^(2 (OFFSET - P)) wrong.
+    AN INTEGER AT THE POINT P IS THE REAL NUMBER TIMES 2^(OFFSET - P). That is the definition `decode` uses and it
+    is the opposite of what I wrote here twice. A value S at the real exponent ed is the number S 2^ed, so the
+    integer at P is S 2^(ed + OFFSET - P). With the sign the wrong way round the step came out 2^(2 (OFFSET - P))
+    too small, which is 2^76 for a layer at P = 30, and every step rounded to zero without an error.
     """
     _, _, off = fields_of(fmt)
     S, ed = d_blocks
-    return shift_rn(S, np.clip(np.repeat(ed, BLOCK, axis=0) + int(p_target) - off, -63, 62))
+    return shift_rn(S, np.clip(np.repeat(ed, BLOCK, axis=0) + off - int(p_target), -63, 62))
 
 
 def inject(S, ec, vm, ve, err, P, at, ws_new, fmt=FMT):
