@@ -868,3 +868,19 @@ is the one open question. The candidate, in the order I would check it:
 
 Nothing else is blocked on it. The register file and the top level compile, the engine is gated and placed and
 routed, and the Python side is closed.
+
+## 5.15 The remote launch, and the fault that cost four runs
+
+**The ssh shell on the Ryzen is PowerShell, not cmd.** Every command of the form
+
+    ssh dzemo@192.168.0.50 'cmd /c a & cmd /c b'
+
+is rejected by the PowerShell parser with `The ampersand (&) character is not allowed`, and it is rejected BEFORE
+anything runs. Four verification runs printed nothing and I read that as a slow machine and then as a broken tool
+chain. The working form is ONE command, with the cmd operators inside a quoted string:
+
+    ssh dzemo@192.168.0.50 'cmd /c "cd /d C:\Users\dzemi\fpg4\rtl && D:\Xilinx\Vivado\2024.1\bin\xvlog.bat -sv ..."'
+
+With that form, `xvlog` output comes back on stdout and needs no log file. Measured: the whole file set of the engine,
+nineteen files including `axis_gearbox.sv`, `axil_regs.sv` and `fwd_top.sv`, compiles with **zero errors and zero
+warnings**.
