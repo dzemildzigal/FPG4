@@ -29,7 +29,9 @@ ONE = 1 << Q
 FRAC_BITS = 8                             # the table holds 256 entries over one octave
 FRAC_N = 1 << FRAC_BITS
 MASK = FRAC_N - 1
-LOG2E_Q16 = 94570                         # log2(e) * 2^16, rounded
+LOG2E_Q16 = 94548                         # log2(e) * 2^16 = 94548.46, rounded. The value here was 94570
+                                          # until 2026-11-30, 22 units too large, a 0.023% error on the
+                                          # temperature of every softmax. Opus found it, on the record.
 LN2_Q24 = 11629080                        # ln(2) * 2^24, rounded
 OCTAVE_LIMIT = 32                         # below this many octaves an exponential is zero
 
@@ -127,19 +129,25 @@ def log2_q24(x):
     return (b << 24) + lo + (((hi - lo) * w) >> 8)
 
 
-def softmax_ce_int(z, target, batch=None):
+def softmax_ce_int(z, target, batch=None, frac=0):
     """Softmax and cross entropy of integer logits. One row of logits per sample.
 
     z       (n, classes) integer logits, all at the same point
     target  (n,) the true class of each row
     batch   the divisor of the gradient, n by default
+    frac    the fraction bits of the logits: the integer z stands for z / 2^frac nats
 
-    THE LOGITS ARE IN NATURAL LOG UNITS, one integer per nat. The exponential is `2^(d log2 e)` so one unit of
-    `d` becomes 2^-1.4427, and the Q30 exponential holds down to about twenty octaves below the row maximum. A
-    caller that keeps its logits in accumulator units must scale them to this domain first, because the
-    accumulator can hold a spread of 40 octaves and Q30 cannot.
+    THE LOGITS ARE IN NATURAL LOG UNITS, and `frac` says how many fraction bits they carry. With frac = 0 one
+    integer is one nat, which is the form the 52 checks of tests/test_fixp_softmax.py gate. A training loop must
+    pass frac = 16: with one integer per nat a logit has no fraction, and the caller of 2026-11-29 shifted its
+    logits down to two bits of spread to fit, so every logit reached this function as an integer in -3 to 3.
+    `logit_shift_probe.py` measured what that does to a float network that has nothing else wrong: MNIST-1D
+    stops at 20.49 percent and MNIST at 70.59, where the true softmax reaches 73.99 and 96.11.
 
-    Returns (p_q30, dz_q30, loss_q24, stats).
+    The exponential is `2^(d log2 e)`, and the Q30 exponential holds down to about twenty octaves below the row
+    maximum.
+
+    Returns (p_q30, dz_q30, loss_q24, stats). The loss is in Q24 nats whatever frac is.
     """
     z = np.asarray(z, dtype=np.int64)
     if z.ndim != 2:
@@ -151,8 +159,11 @@ def softmax_ce_int(z, target, batch=None):
     # STEP 1. The row maximum.
     d = z - z.max(axis=1, keepdims=True)
 
-    # STEP 2. exp(d) = 2^(d log2 e), with the exponent counted in Q16 of an octave.
-    k = ((-d) * LOG2E_Q16)
+    # STEP 2. exp(d) = 2^(d log2 e), with the exponent counted in Q16 of an octave. With `frac` fraction bits on
+    # d, the product carries 16 + frac fraction bits, so it is shifted down by frac to land in Q16 octaves.
+    if np.any(-d > (1 << 46) // LOG2E_Q16):
+        raise ValueError("a logit spread this wide overflows the exponent product in int64")
+    k = ((-d) * LOG2E_Q16) >> int(frac)
     e = exp_neg(k)
 
     # STEP 3. The normaliser, and the probability in Q30. The dead rows are the ones whose every exponential is
@@ -164,7 +175,11 @@ def softmax_ce_int(z, target, batch=None):
 
     e_true = np.maximum(e[rows, target], 1)
     loss = ((log2_q24(s_safe[:, 0]) - log2_q24(e_true)) * LN2_Q24) >> 24
-    loss = np.where(dead, 0, loss)
+    # `dead` is (n, 1), so it is cut to (n,) here. With the (n, 1) mask numpy broadcast the loss to (n, n), and
+    # `loss.mean()` hid it because every column then held the same row losses. The integer mean below exposed
+    # it on 2026-11-30: the loss came out exactly n times too large. A dead row zeroed a whole row of the
+    # square, so the old mean was also wrong whenever a row was dead.
+    loss = np.where(dead[:, 0], 0, loss)
 
     # The gradient with respect to the logits is p - onehot, divided by the batch.
     dz = p.copy()
@@ -179,4 +194,6 @@ def softmax_ce_int(z, target, batch=None):
         "tiny_true": int((e[rows, target] == 0).sum()),
         "spread": int((z.max(axis=1) - z.min(axis=1)).max()) if n else 0,
     }
-    return p, dz, int(np.round(loss.mean())), stats
+    # The mean loss as an integer division. `loss.mean()` returns a float, which the audit does not catch because
+    # it is a method call, so it is written out in integers here.
+    return p, dz, (int(loss.sum()) // max(int(n), 1)), stats
