@@ -23,7 +23,28 @@ add_files -norecurse [list \
     out_path.sv fwd_engine.sv axil_regs.sv fwd_top.sv ]
 update_compile_order -fileset sources_1
 
+# ------------------------------------------------------------------ the IP, packaged once
+# THE CLOCK IS DECLARED AS A CLOCK because the block design must connect it. The reset is declared as a signal of type
+# reset, active high, which is what the module takes.
+ipx::package_project -root_dir ./ip_repo -vendor user.org -library user -taxonomy /UserIP -import_files -force
+set core [ipx::current_core]
+ipx::infer_bus_interface s_axil_awaddr xilinx.com:interface:aximm_rtl:1.0 $core
+ipx::infer_bus_interface clk xilinx.com:signal:clock_rtl:1.0 $core
+set clkif [ipx::get_bus_interfaces clk -of_objects $core]
+set_property -dict [list CONFIG.FREQ_HZ {100000000} ASSOCIATED_BUSIF {s_axil}] [ipx::add_bus_parameter ASSOCIATED_BUSIF $clkif]
+ipx::infer_bus_interface clr xilinx.com:signal:reset_rtl:1.0 $core
+set rstif [ipx::get_bus_interfaces clr -of_objects $core]
+set_property -dict [list POLARITY {ACTIVE_HIGH}] [ipx::add_bus_parameter POLARITY $rstif]
+ipx::add_memory_map s_axil $core
+ipx::add_address_block s_axil $core
+ipx::associate_bus_interfaces -busif s_axil -clock clk $core
+ipx::save_core $core
+close_project
+
 # ------------------------------------------------------------------ the block design
+create_project -in_memory -part $part
+set_property ip_repo_paths [list ./ip_repo] [current_project]
+update_ip_catalog -rebuild
 create_bd_design "fwd"
 
 # The processing system. One master port, one clock at 100 MHz, which is the clock every block was measured at.
@@ -35,8 +56,10 @@ set_property -dict [list \
     CONFIG.PCW_EN_CLK0_PORT {1} \
 ] [get_bd_cells ps]
 
-# The engine, as a module reference. Vivado reads the SystemVerilog itself.
-create_bd_cell -type module -reference fwd_top fwdtop
+# The engine, as a PACKAGED IP. Vivado 2024.1 refuses a SystemVerilog module reference in a block design:
+# `This type is not allowed as the top file in the reference`. Packaging makes an IP whose top file may be
+# SystemVerilog, and it also gives the driver the address map through the handoff file.
+create_bd_cell -type ip -vlnv user.org:user:fwd_top:1.0 fwdtop
 
 # The interconnect carries one master to one slave, so it is depth one and needs no arbitration.
 create_bd_cell -type ip -vlnv xilinx.com:ip:axi_interconnect:2.1 ic
