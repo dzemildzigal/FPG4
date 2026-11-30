@@ -196,7 +196,11 @@ module forward_seq
             // they raise is what tells this sequencer the four numbers are final. The address is latched at the
             // fire that closes the tile, because by the time the lanes answer, the row and the column counters
             // have already moved on to the next tile and a live address would write the wrong place.
-            if (acc_valid) begin
+            // ONE WRITE PER TILE, AND ONLY THE CLOSING FIRE COUNTS. The lanes raise their valid once per fire,
+            // so a tile fires its valid twice and the store was written twice for every tile: eleven writes where
+            // six tiles exist. `hold` is set only after the fire that closes the tile, so gating on it keeps the
+            // one write that holds the finished accumulator and drops the partial one before it.
+            if (acc_valid && hold) begin
                 acc_we <= 1'b1;
             end
         end

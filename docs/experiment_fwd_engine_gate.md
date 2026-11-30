@@ -46,3 +46,25 @@ The gate is NOT green. Three faults are named and none is fixed yet.
 The bench had no bound on its handshake waits, so the first two attempts hung with no message and looked like a
 slow machine. It now has a global watchdog at 500,000 clocks and five `marker` lines that print the phase, with
 `$fflush` after each, so a hang names where it stopped.
+
+## Second run, after gating the write on `hold`
+
+    NOTE WRITE addr 0 = ... at 4725000      six writes, addresses 0 to 5, one per tile
+    NOTE done after 567 clocks, 12 fires, 5 accumulator writes
+    NOTE WRITE addr 5 = ... at 5675000      AFTER `done`
+    NOTE after the run, word 0 = 3750 -39 2771 -1583
+    NOTE after the run, word 1 = 1368 -3567 1311 1823
+    NOTE after the run, word 2 = x x x x    words 2 to 5 never answer
+
+## What this run established
+
+1. The store write side is correct. Six writes exist, one per tile, at addresses 0 to 5. The duplicate write is
+   gone.
+2. `done` rises ONE TILE EARLY. The closing fire's valid arrives after `done`, so the last store write happens
+   after the engine says it is finished. `done` must wait for that write.
+3. Words 2 to 5 never answer on the read port. `o_valid` is missing for addresses 0, 1 and 2, and the read path
+   answers word 0 and word 1 only. The read handshake is wrong, not the memory.
+4. THE ERROR IS ALWAYS POSITIVE. Word 0: plus 1, plus 2, plus 1. Word 1: plus 3, plus 3, plus 1, plus 2. A sum of
+   sixteen exact integer products cannot be off by a small positive number unless one term is rounded, and every
+   lane term rounds in `align_shift`. So the candidate is the rounding of one aligned term, or a tie rule that
+   differs between the lane and `block_gemm` on the payload nearest rounding.

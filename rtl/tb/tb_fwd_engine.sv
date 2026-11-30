@@ -51,6 +51,14 @@ module tb_fwd_engine
   logic [7:0]                fires;
   logic                      acc_we_seen;
   int                        acc_writes = 0;
+  int                        M_ELEM = 3, groups_dbg = 2;
+
+  // EVERY WRITE, ON THE RECORD. The address and the four lane values at the clock the write happens.
+  always @(posedge clk) if (dut.acc_we) begin
+    $display("NOTE %s WRITE addr %0d = %0d %0d %0d %0d at %0t",
+             NAME, dut.acc_addr, dut.acc[0], dut.acc[1], dut.acc[2], dut.acc[3], $time);
+    $fflush();
+  end
 
   localparam logic signed [8:0] P_EXP_CASE = 9'sd40;   // the point python/fwd_vectors.py computed at
   fwd_engine #(.AW(AW), .DEPTH(DEPTH), .LANES(LANES), .P_EXP(P_EXP_CASE)) dut (
@@ -145,6 +153,7 @@ module tb_fwd_engine
         fails++;
         $display("FAIL %s: the case was computed at point %0d and the lane is built at %0d", NAME, pe, P_EXP_CASE);
       end
+      M_ELEM = M;  groups_dbg = (N + 3) / 4;
       d_m = 8'(M);  d_n = 8'(N);  d_kb = 8'(kb);  d_ac_base = AW'(acb);  d_wc_base = AW'(wcb);
       marker("the case line parsed");
       // the bias, four at a time
@@ -176,9 +185,17 @@ module tb_fwd_engine
       end
     end
     $display("NOTE %s done after %0d clocks, %0d fires, %0d accumulator writes", NAME, $time / 10, fires, acc_writes);
-    for (int a = 0; a < 7; a++) begin
-      $display("NOTE %s store[%0d] = %0d %0d %0d %0d", NAME, a,
-               dut.u_acc.bank[0][a], dut.u_acc.bank[1][a], dut.u_acc.bank[2][a], dut.u_acc.bank[3][a]);
+    // THE READ BACK IS THE TRUTH, NOT A PEEK INTO A MEMORY. That peek named a signal that does not exist in that
+    // shape, so it printed zeros and told me nothing. What is needed is the write side: every store write, with its
+    // address and its four values, so a wrong element can be traced to the tile that produced it.
+    for (int a = 0; a < M_ELEM * groups_dbg; a++) begin
+      o_addr = AW'(a);
+      o_req  = 1'b1;
+      @(negedge clk);
+      o_req  = 1'b0;
+      repeat (10) @(negedge clk);
+      $display("NOTE %s after the run, word %0d = %0d %0d %0d %0d",
+               NAME, a, o_data[0], o_data[1], o_data[2], o_data[3]);
     end
     repeat (4) @(negedge clk);
     marker("phase 3 done");
