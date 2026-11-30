@@ -6,8 +6,12 @@
 # pure logic.
 set part xc7z020clg400-1
 create_clock -period 10.000 -name clk [get_ports clk]
-read_verilog -sv [glob ./*.sv]
-synth_design -top fwd_engine -part $part -max_dsp 0 -generic AW=8 -generic DEPTH=256
+# THE FILE LIST IS EXPLICIT. `glob ./*.sv` picks up testbenches and stale copies that happen to sit in the same
+# directory, and a testbench has no clock port, so the run dies on an unrelated file.
+read_verilog -sv fpg4_pkg.sv payload_dec.sv payload_carry16.sv align_shift.sv scale_prod.sv term_mul.sv \
+               acc48.sv block_sum_tree.sv lane.sv lane_array.sv tile_mem.sv dma_bridge.sv \
+               forward_seq.sv acc_store.sv out_path.sv fwd_engine.sv
+synth_design -top fwd_engine -part $part -max_dsp 0 -generic AW=8 -generic DEPTH=256 -generic LANES=4 -generic P_EXP=40
 opt_design
 place_design
 route_design

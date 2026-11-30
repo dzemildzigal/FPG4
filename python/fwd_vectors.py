@@ -56,10 +56,15 @@ def main():
             addr += 1
     (OUT / "vec_fwd_store.txt").write_text("\n".join(lines) + "\n")
 
-    # The bias is stored four elements per address, the same shape the store uses for accumulators.
+    # THE BIAS IS STORED ROW MAJOR, ONE LINE PER ROW AND COLUMN GROUP, AND IT REPEATS. The engine reads the bias
+    # at the same word address as the accumulator, because one address drives both memories. A bias of one word per
+    # column group therefore answers only the first row: the words of row one and row two read uninitialised memory
+    # and the bench compared against `x`. Repeating the bias for every row costs M times N over 4 words, which for
+    # this part is a few hundred words, and it makes one address correct for both.
     out = [f"{M} {K} {N} {kb_count} {ac_base} {wc_base} {P_W}"]
-    for n0 in range(0, N, 4):
-        out.append(" ".join(str(int(bias[n])) for n in range(n0, n0 + 4)))
+    for _m in range(M):
+        for n0 in range(0, N, 4):
+            out.append(" ".join(str(int(bias[n])) for n in range(n0, n0 + 4)))
     for m in range(M):
         for n in range(N):
             out.append(f"{m} {n} {int(acc[m, n] + bias[n])}")

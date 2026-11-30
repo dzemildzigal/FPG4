@@ -87,6 +87,13 @@ module forward_seq
     // The extra pass after the last block exists only to fire the lanes one last time: it reads nothing.
     wire fire        = (ph == 3'd0) && running && !first_block && !(kb > kb_count);
 
+    // THE WRITE MUST COINCIDE WITH THE VALID, NOT TRAIL IT. The lanes hold their accumulators only while `acc_valid`
+    // is high: one clock later they have cleared. A registered `acc_we` therefore wrote ZERO into every word of the
+    // store, and the whole bench read back the bias and nothing else. Measured: every word of the store equalled the
+    // bias, and the difference from the expected answer was exactly minus the true accumulator. `acc_we` is now
+    // combinational and one clock wide, exactly as wide as the valid, so the store latches the number it should.
+    assign acc_we    = acc_valid && hold;
+
     assign rd_en  = running && (ph <= 3'd4) && (kb < kb_count);
     assign rd_addr = rd_addr_q;
 
@@ -149,7 +156,6 @@ module forward_seq
             acc_addr <= '0;
             fires   <= 8'd0;
         end else begin
-            acc_we <= 1'b0;
             if (clr) last_pend <= 1'b0;
             if (fire) fires <= fires + 8'd1;
             if (start && !running) begin
@@ -181,7 +187,6 @@ module forward_seq
                             // ONLY THE FINAL TILE raises the flag that holds `done` back until the write lands.
                             // Setting it on every tile made `done` rise after the first one: measured, 2 fires and
                             // 1 accumulator write where the case needs 12 and 6.
-                            last_pend <= 1'b1;
                             running   <= 1'b0;
                             busy      <= 1'b0;
                         end
@@ -195,6 +200,10 @@ module forward_seq
                     // The tile is finished: the last fire has happened, so stop and wait for the answer.
                     kb   <= 8'd0;
                     hold <= 1'b1;
+                    // THE LAST TILE IS KNOWN HERE, BEFORE THE ANSWER ARRIVES, and it must be. `acc_we` now coincides
+                    // with `acc_valid`, so a flag set when the valid arrives is one clock too late to hold `done`
+                    // back and `done` never rose at all: measured, six correct writes and then `done never arrived`.
+                    if ((n0 + 8'(LANES)) >= n_count && (m + 8'd1) >= m_count) last_pend <= 1'b1;
                 end
             end else if (running) begin
                 ph <= ph + 3'd1;
@@ -208,12 +217,11 @@ module forward_seq
             // so a tile fires its valid twice and the store was written twice for every tile: eleven writes where
             // six tiles exist. `hold` is set only after the fire that closes the tile, so gating on it keeps the
             // one write that holds the finished accumulator and drops the partial one before it.
-            if (acc_valid && hold) begin
-                acc_we <= 1'b1;
-            end
+
             if (acc_we && last_pend) begin
                 last_pend <= 1'b0;
                 done      <= 1'b1;
+                busy      <= 1'b0;
             end
         end
     end

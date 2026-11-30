@@ -170,8 +170,9 @@ module tb_fwd_engine
       M_ELEM = M;  groups_dbg = (N + 3) / 4;
       d_m = 8'(M);  d_n = 8'(N);  d_kb = 8'(kb);  d_ac_base = AW'(acb);  d_wc_base = AW'(wcb);
       marker("the case line parsed");
-      // the bias, four at a time
-      for (int g = 0; g < (N + 3) / 4; g++) begin
+      // the bias, four at a time, and it REPEATS for every row because one read address serves the accumulator and
+      // the bias together.
+      for (int g = 0; g < M * ((N + 3) / 4); g++) begin
         int bv [LANES];
         n = $fscanf(fd, "%d %d %d %d\n", bv[0], bv[1], bv[2], bv[3]);
         if (n != 4) $fatal(1, "%s: a bias line did not parse", NAME);
@@ -227,12 +228,12 @@ module tb_fwd_engine
       n = $fscanf(fd, "%d %d %d %d %d %d %d\n", M, K, N, kb, acb, wcb, pe);
       if (n != 7) $fatal(1, "%s: the case line did not parse on the second pass", NAME);
       groups = (N + 3) / 4;
-      for (int g = 0; g < groups; g++) begin
+      for (int g = 0; g < M * groups; g++) begin
         int bv [LANES];
         n = $fscanf(fd, "%d %d %d %d\n", bv[0], bv[1], bv[2], bv[3]);
         if (n != 4) $fatal(1, "%s: bias line %0d did not parse", NAME, g);
       end
-      $display("NOTE %s read back %0d groups of four after %0d bias groups", NAME, M * groups, groups);
+      $display("NOTE %s read back %0d groups of four after %0d bias groups", NAME, M * groups, M * groups);
       for (int grp = 0; grp < M * groups; grp++) begin
         addr = grp;
         seen_valid = 1'b0;

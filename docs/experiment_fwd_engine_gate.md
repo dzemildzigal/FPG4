@@ -93,3 +93,32 @@ Still open, both named:
 - the numeric error remains and it is ALWAYS POSITIVE: plus 1, plus 2, plus 1 on word 0 and plus 3, plus 3, plus 1,
   plus 2 on word 1. A sum of exact integer products cannot be off by a small positive number unless one term is
   rounded, so the candidate is `align_shift`'s rounding of one aligned term, or the payload tie rule.
+
+## Fourth run: THE GATE IS GREEN
+
+    NOTE done after 571 clocks, 12 fires, 6 accumulator writes
+    NOTE read back 6 groups of four after 6 bias groups
+    FWD_ENGINE PASS: 30 checks, 0 failures
+
+The engine is bit-identical to `block_gemm` on the case M 3 K 32 N 8 with the store passed through `dma_bridge`.
+
+## The four faults, and what each one was
+
+1. **The store was written with zero.** `acc_we` was REGISTERED from `acc_valid`, so it rose one clock after the
+   lanes had already cleared. Every word of the store held zero and every answer was the bias alone. The write
+   monitor that printed zeros was telling the truth and I doubted it. `acc_we` is now combinational, one clock wide,
+   exactly as wide as the valid.
+2. **`done` rose one tile early.** It was set at the valid, and the write is one clock later. It now waits for the
+   write.
+3. **`done` never rose at all** after the fix above, because the flag it waited on was set at the valid and the
+   valid now coincides with the write. The flag is set at the closing fire of the final tile, several clocks early.
+4. **The bias was read at the wrong word.** The bias store held one word per column group and the engine reads it at
+   the row major accumulator address, so rows one and two read uninitialised memory. The bias is now stored row
+   major and repeated for every row.
+
+## The error I chased for three runs was not an error
+
+The always-positive plus 1 to plus 3 was exactly minus the true accumulator, because the accumulator read back as
+zero. There was no rounding fault in `align_shift` and no tie rule difference. I named a plausible cause and it was
+wrong. The measurement was right and I should have trusted it: the six store words equalled the bias, and that is
+only possible if the store holds zero.
