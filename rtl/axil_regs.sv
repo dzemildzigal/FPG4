@@ -1,0 +1,206 @@
+// axil_regs.sv
+//
+// One building block: the register file the processing system writes and reads with AXI4-Lite.
+//
+// WHY THIS EXISTS. `fwd_engine` has plain ports. The processing system cannot reach a plain port. It reaches an
+// address, an address reaches this block, and this block drives the engine's ports. That is the whole job.
+//
+// WHAT AXI4-LITE IS, in the fewest words that are true. Five channels, each with a valid and a ready wire:
+//   AW write address   W write data   B write response   AR read address   R read data and response
+// A transfer happens on a clock when its valid and its ready are both high. This slave takes one outstanding
+// write and one outstanding read, which the specification allows and the processing system waits for.
+//
+// THE REGISTER MAP, sixteen words inside a 64 byte window:
+//
+//   0x00  ID        read   the constant 0x46504734, the four letters FPG4, so a driver can see what it found
+//   0x04  CTRL      write  bit 0 starts a run, bit 1 clears
+//   0x08  STATUS    read   bit 0 busy, bit 1 done, bit 2 an accumulator write was seen
+//   0x0C  D_KB      write  blocks along the reduction axis
+//   0x10  D_N       write  outputs in this layer
+//   0x14  D_M       write  rows
+//   0x18  D_AC_BASE write  first activation block address
+//   0x1C  D_WC_BASE write  first weight block address
+//   0x20  D_P_EXP   write  the layer's point, SIGNED, low nine bits
+//   0x24  ST_ADDR   write  which store word the next ST_DATA lands in
+//   0x28  ST_DATA   write  one store word, and writing it loads that word
+//   0x2C  FIRES     read   how many times the lanes were told to add
+//   0x30  OUT_SEL   write  which accumulator word to read, and writing it asks the engine for it
+//   0x34  OUT0      read   accumulator lane 0, low 32 bits
+//   0x38  OUT1      read   accumulator lane 1
+//   0x3C  OUT2      read   accumulator lane 2
+//   (the read mux also answers 0x40 with lane 3, which is outside the sixteen word window on purpose)
+//
+// WHY THE POINT IS A REGISTER. It is written once per layer and used a thousand times per layer, so a register costs
+// one address and nothing else. In `lane.sv` the point is a SUBTRACT and not a shift amount, so a runtime value
+// costs the subtractor that is already in the design and no throughput at all.
+`timescale 1ns/1ps
+
+module axil_regs
+  import fpg4_pkg::*;
+#(
+    parameter int unsigned AW = 8,
+    parameter int unsigned LANES = 4
+)(
+    input  logic        clk,
+    input  logic        clr,
+
+    input  logic [5:0]  s_axil_awaddr,
+    input  logic        s_axil_awvalid,
+    output logic        s_axil_awready,
+    input  logic [31:0] s_axil_wdata,
+    input  logic [3:0]  s_axil_wstrb,
+    input  logic        s_axil_wvalid,
+    output logic        s_axil_wready,
+    output logic [1:0]  s_axil_bresp,
+    output logic        s_axil_bvalid,
+    input  logic        s_axil_bready,
+    input  logic [5:0]  s_axil_araddr,
+    input  logic        s_axil_arvalid,
+    output logic        s_axil_arready,
+    output logic [31:0] s_axil_rdata,
+    output logic [1:0]  s_axil_rresp,
+    output logic        s_axil_rvalid,
+    input  logic        s_axil_rready,
+
+    output logic [7:0]  d_kb,
+    output logic [7:0]  d_n,
+    output logic [7:0]  d_m,
+    output logic [AW-1:0] d_ac_base,
+    output logic [AW-1:0] d_wc_base,
+    output logic signed [8:0] d_p_exp,
+    output logic        start,
+    output logic        eng_clr,
+    input  logic        busy,
+    input  logic        done,
+    input  logic        acc_we_seen,
+    input  logic [7:0]  fires,
+
+    output logic        st_we,
+    output logic [AW-1:0] st_addr,
+    output logic [31:0] st_data,
+
+    output logic        o_req,
+    output logic [AW-1:0] o_addr,
+    input  logic signed [ACC_W-1:0] o_data[LANES]
+);
+
+    localparam logic [31:0] ID_VALUE = 32'h4650_4734;   // "FPG4"
+
+    logic [31:0] regs[16];
+
+    // ------------------------------------------------------------------ the two handshakes
+    // The address and the data of a write arrive on two channels, so the slave holds whichever came first.
+    logic        aw_held, w_held;
+    logic [5:0]  aw_addr_q;
+    logic [31:0] w_data_q;
+    logic [3:0]  w_strb_q;
+
+    // THE WRITE HAPPENS WHEN BOTH HALVES ARE PRESENT. This wire is declared before the block that reads it, because
+    // SystemVerilog rejects a name used before its declaration: measured, `identifier 'do_write' is used before its
+    // declaration`.
+    wire do_write = aw_held && w_held;
+
+    always_ff @(posedge clk) begin
+        if (clr) begin
+            aw_held  <= 1'b0;
+            w_held   <= 1'b0;
+            aw_addr_q <= '0;
+            w_data_q <= '0;
+            w_strb_q <= '0;
+        end else begin
+            if (s_axil_awvalid && s_axil_awready) begin
+                aw_held   <= 1'b1;
+                aw_addr_q <= s_axil_awaddr;
+            end
+            if (s_axil_wvalid && s_axil_wready) begin
+                w_held   <= 1'b1;
+                w_data_q <= s_axil_wdata;
+                w_strb_q <= s_axil_wstrb;
+            end
+            if (do_write) begin
+                aw_held <= 1'b0;
+                w_held  <= 1'b0;
+            end
+        end
+    end
+
+    assign s_axil_awready = !aw_held && !s_axil_bvalid;
+    assign s_axil_wready  = !w_held  && !s_axil_bvalid;
+
+    assign s_axil_bresp = 2'b00;                                 // OKAY, and there is no error path here, because
+    assign s_axil_rresp = 2'b00;                                 // inventing one would hide a wrong address
+
+    // ------------------------------------------------------------------ the register file and the two pulses
+    logic st_pend, req_pend;
+
+    always_ff @(posedge clk) begin
+        if (clr) begin
+            s_axil_bvalid <= 1'b0;
+            st_pend       <= 1'b0;
+            req_pend      <= 1'b0;
+            for (int i = 0; i < 16; i++) regs[i] <= '0;
+        end else begin
+            s_axil_bvalid <= do_write && !s_axil_bvalid;
+            st_pend       <= 1'b0;
+            req_pend      <= 1'b0;
+            if (do_write) begin
+                // BYTE STROBES ARE HONOURED, because a driver that writes one byte must not clear the other three.
+                for (int b = 0; b < 4; b++) begin
+                    if (w_strb_q[b]) regs[aw_addr_q[5:2]][8*b+:8] <= w_data_q[8*b+:8];
+                end
+                // THE TWO PULSES. Writing the store data loads one store word, and writing the accumulator select
+                // asks the engine for one output word. Each pulse is one clock wide and follows its write by one.
+                st_pend  <= (aw_addr_q[5:2] == 6'd10);
+                req_pend <= (aw_addr_q[5:2] == 6'd12);
+            end
+        end
+    end
+
+    assign st_we   = st_pend;
+    assign st_addr = regs[9][AW-1:0];
+    assign st_data = w_data_q;
+
+    assign o_req   = req_pend;
+    assign o_addr  = regs[12][AW-1:0];
+
+    assign start    = regs[1][0];                                // held, so a driver clears it or rewrites CTRL
+    assign eng_clr  = regs[1][1] | clr;
+
+    assign d_kb      = regs[3][7:0];
+    assign d_n       = regs[4][7:0];
+    assign d_m       = regs[5][7:0];
+    assign d_ac_base = regs[6][AW-1:0];
+    assign d_wc_base = regs[7][AW-1:0];
+    assign d_p_exp   = regs[8][8:0];
+
+    // ------------------------------------------------------------------ the read channel
+    assign s_axil_arready = !s_axil_rvalid;
+
+    logic [5:0] ar_addr_q;
+
+    always_ff @(posedge clk) begin
+        if (clr) begin
+            s_axil_rvalid <= 1'b0;
+            ar_addr_q     <= '0;
+        end else if (s_axil_arvalid && s_axil_arready) begin
+            ar_addr_q     <= s_axil_araddr;
+            s_axil_rvalid <= 1'b1;
+        end else if (s_axil_rready) begin
+            s_axil_rvalid <= 1'b0;
+        end
+    end
+
+    // THE READ MUX. Only the status word and the four accumulator words change without the processing system
+    // writing them. Everything else is the register file itself.
+    always_comb begin
+        if (ar_addr_q[5:2] == 6'd0)       s_axil_rdata = ID_VALUE;
+        else if (ar_addr_q[5:2] == 6'd2)  s_axil_rdata = {29'd0, acc_we_seen, done, busy};
+        else if (ar_addr_q[5:2] == 6'd11) s_axil_rdata = {24'd0, fires};
+        else if (ar_addr_q[5:2] == 6'd13) s_axil_rdata = o_data[0][31:0];
+        else if (ar_addr_q[5:2] == 6'd14) s_axil_rdata = o_data[1][31:0];
+        else if (ar_addr_q[5:2] == 6'd15) s_axil_rdata = o_data[2][31:0];
+        else if (ar_addr_q      == 6'h10) s_axil_rdata = o_data[3][31:0];   // 0x40, lane 3
+        else                              s_axil_rdata = regs[ar_addr_q[5:2]];
+    end
+
+endmodule
