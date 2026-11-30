@@ -729,6 +729,52 @@ def evaluate(x, y, store, pits, fmt=FMT):
     return (10000 * right) // n
 
 
+def reencode_store(store, fmt=FMT):
+    """Re-derive every block scale from the store's own values, in integers, and re-quantise the payloads at it.
+
+    THE SCALE IS FROZEN AT EXPORT AND THAT IS A CEILING ON GROWTH. A block of sixteen weights shares one scale and
+    a payload can only sit between minus seven and plus seven of it, so a weight can move about one octave and no
+    further. A network trained from a random start has to grow its weights three times over, and the codes clamp
+    before it can. This function moves each block's scale to wherever that block's own maximum is now, which is
+    exactly the chain the fabric carries: amax16 finds the maximum, scale_snap finds the scale, payload_quant
+    re-quantises. It changes the value of the weights by at most one payload level.
+
+    IT IS INTEGER ONLY. Each block's real scale is a power of two times its mantissa, so one exponent common to the
+    whole tensor turns every stored value into an integer, and the tensor is simply declared at the point that
+    exponent corresponds to. The auditor checks this function with the rest of the datapath.
+    """
+    M, bias, off = fields_of(fmt)
+    for lay in store:
+        c = np.asarray(lay["wc"])
+        ws = np.asarray(lay["ws"])
+        # THE STORE IS (K, N) AND THE BLOCK STRUCTURE IS IMPLICIT: rows 0 to 15 are the first block, 16 to 31 the
+        # second, and the scale array has one row per block. My first version assumed (blocks, 16, N) and asked for
+        # a third axis that does not exist. The scale is repeated down the reduction axis, sixteen times, which is
+        # what turns a per block scale into a per weight one.
+        mag = np.asarray(im.MAG, dtype=np.int64)[c & 7]
+        sgn = np.where(((c >> 3) & 1) == 1, -1, 1).astype(np.int64)
+        e = (ws.astype(np.int64) >> M)
+        ns = (1 << M) + (ws.astype(np.int64) & ((1 << M) - 1))
+        # THE POINT THAT MAKES THE SMALLEST BLOCK AN INTEGER. A stored value is mantissa times the mantissa of
+        # its scale times two to the power (exponent minus bias minus M). Declaring the tensor at the point
+        # bias + M - min(exponent) turns every one of them into an integer and keeps the point as large as it can
+        # be, which matters because a smaller point means bigger integers and a saturated accumulator. My first
+        # version subtracted that instead of adding it and every layer saturated on the first pass.
+        emin = int(e.min())
+        p_new = bias + M - emin
+        scale = ns << (e - emin)                               # an integer scale per block and column
+        Sfull = np.repeat(scale, BLOCK, axis=0)                 # (K, N)
+        V = sgn * mag * Sfull                                   # (K, N) integers at p_new
+        wc, ws_new, _ = encode_blocks_t(V, p_new, "nearest", fmt)
+        if wc.shape != c.shape or ws_new.shape != ws.shape:
+            raise RuntimeError(f"reencode_store changed the layout: {wc.shape} {ws_new.shape} "
+                               f"against {c.shape} {ws.shape}")
+        shift = p_new - int(lay["p"])
+        lay["b"] = (np.asarray(lay["b"]) * (1 << shift)) if shift >= 0 else (np.asarray(lay["b"]) >> -shift)
+        lay["wc"], lay["ws"], lay["p"] = wc, ws_new, p_new
+    return store
+
+
 def train_int(args):
     rg_pre = rung_settings(args.rung) if args.rung else {}
     # A rung can fix its own step budget. L1 is post training quantization, which is the encode and the measure and
@@ -752,7 +798,13 @@ def train_int(args):
         Ws = [z["W1"], z["W2"], z["W3"]]
         bs = [z["b1"], z["b2"], z["b3"]]
     t0 = time.time()
-    rot = bool(args.rot) or (args.rung == "L8")
+    # A LADDER IS CUMULATIVE AND MINE WAS NOT. The rotation arrives at L8 and every rung above it kept the
+    # settings but LOST the rotation, because the test was equality against "L8" and not a position in the
+    # ladder. That is why the rungs above L8 always measured worse than L8: they were running without one of the
+    # mechanisms they were supposed to contain. Every rung from L8 upward now carries the rotation.
+    ladder = ["L1", "L1d", "L1e", "L2", "L3", "L4", "L5", "L6", "L7a", "L7d", "L8", "L9", "L10a", "L10b", "L11"]
+    at_or_above = (args.rung in ladder) and (ladder.index(args.rung) >= ladder.index("L8"))
+    rot = bool(args.rot) or at_or_above
     ROT[0] = rot
     Xtr, ytr, Xte, yte = load_xy(args.dataset)
     if args.scratch:
@@ -777,6 +829,9 @@ def train_int(args):
     order = np.arange(Xtr.shape[0])
     losses = []
     for st in range(step_budget):
+        if args.reencode and st and st % args.reencode == 0:
+            reencode_store(store)
+            print(f"FIXP_TRAIN re-encoded the block scales at step {st}", flush=True)
         if st % (Xtr.shape[0] // args.batch) == 0:
             np.random.default_rng(args.seed + st).shuffle(order)
         idx = order[(st % (Xtr.shape[0] // args.batch)) * args.batch:(st % (Xtr.shape[0] // args.batch) + 1) * args.batch]
@@ -905,6 +960,7 @@ def main():
     ap.add_argument("--batch", type=int, default=64, help="samples per step, a multiple of sixteen")
     ap.add_argument("--lr", type=int, default=1, help="a multiplier on the learning rate, for a faster run")
     ap.add_argument("--decay", type=int, default=0, help="halve the learning rate every this many steps, 0 keeps it flat")
+    ap.add_argument("--reencode", type=int, default=0, help="re-derive every block scale from the store itself every this many steps, 0 keeps them")
     ap.add_argument("--leak", type=int, default=512, help="steps between one bit of leak in the second moment")
     ap.add_argument("--scratch", action="store_true", help="start from a random init instead of a trained model")
     ap.add_argument("--rung", default="", help="L5 L6 L7a L7d L8 L9 L10a L10b L11: the mechanism set to run")
