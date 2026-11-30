@@ -254,3 +254,19 @@ counter at bound 64 reads **0.0000%**, so at that bound the injection does not c
 **This is a measurement and not a decision.** The bound is a specification section 5.10 amendment and Dzemo
 signs it. The evidence: a two-level bound cuts 3.86% of injection errors and costs 1.32 points, and the store
 error it is cutting reaches 32 block scales, not one.
+
+---
+
+## ERRATUM, 2026-11-30: the arithmetic of this rung
+
+**The rule of this rung was integer and the arithmetic around it was float32.** `python/l3.py` selects an
+integer update rule through `ARMS["int"]`, and that switch reaches `intupd.py` only. The forward pass, the
+backward pass, the block scales, the accumulator and the optimizer state of this rung are all float32 arrays.
+So the label "integer" on this rung names the rule and not the datapath, and a reader may take the rung as
+evidence that a float free datapath works, which it is not. The float free evidence is
+`python/fixp_train.py --rung full` and nothing else: it trains MNIST-1D from scratch to 87.58 percent on three
+seeds with zero float tokens in forty four audited datapath functions.
+
+**What this erratum does not change.** The comparison of this rung still holds, because every arm of it ran the
+same float32 datapath and differed only in the rule. The conclusion about the rule stands. The conclusion about
+the datapath does not, and this document never claimed one.
