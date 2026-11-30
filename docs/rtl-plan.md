@@ -884,3 +884,24 @@ chain. The working form is ONE command, with the cmd operators inside a quoted s
 With that form, `xvlog` output comes back on stdout and needs no log file. Measured: the whole file set of the engine,
 nineteen files including `axis_gearbox.sv`, `axil_regs.sv` and `fwd_top.sv`, compiles with **zero errors and zero
 warnings**.
+
+## 5.16 The gearbox gate, and the three bench faults of mine it took
+
+    AXIS_GEARBOX PASS: 33 checks, 0 failures
+
+`axis_gearbox.sv` delivers four bytes per beat in order, survives a seven clock stall without losing a byte, holds
+`s_axis_tready` low while a byte is still held, counts its beats and sticks its last flag.
+
+**Three faults, all three in the testbench and none in the block.**
+
+1. `tvalid` was set and then the task waited for a NEGEDGE. The gearbox sampled the beat at the posedge between them,
+   took it, and then the task waited again and took the SAME data a second time. Measured: `beats 2` after the first
+   send, the first beat repeated, and the fifth beat never taken. The bench now sets `tvalid` at a negedge and waits
+   for the design's OWN beat counter to move, so it cannot disagree with the hardware about when a take happened.
+2. The consumer ran only between sends. The gearbox delivers bytes on the clocks the sender is idle, so a bench that
+   collects afterwards sees nothing at all. The bytes are now captured in an `always @(posedge clk)` as they come.
+3. `logic [31:0] before;` is a syntax error, because **`before` is a reserved SystemVerilog keyword**. Renamed to
+   `n0`. That makes this the third reserved word to bite this project, after `ref`.
+
+**The order of a beat.** A beat of `32'h44332211` delivers `11`, `22`, `33`, `44`, low byte first. That is the order
+the store needs, because `dma_bridge` expects payload codes 0 to 15 and then the scale byte.

@@ -49,7 +49,17 @@ module fwd_top
     output logic [31:0] s_axil_rdata,
     output logic [1:0]  s_axil_rresp,
     output logic        s_axil_rvalid,
-    input  logic        s_axil_rready
+    input  logic        s_axil_rready,
+
+    // ------------------------------------------------------------------ AXI-Stream in, for the DMA
+    // THE STREAM IS THE REAL STORE LOAD PATH. The register byte is kept for a single poke during bring up, and the
+    // stream carries the model: sixteen payload bytes then one scale byte per block, four bytes per beat.
+    input  logic [31:0] s_axis_tdata,
+    input  logic        s_axis_tvalid,
+    output logic        s_axis_tready,
+    input  logic        s_axis_tlast,
+    output logic [31:0] axis_beats,
+    output logic        axis_last_seen
 );
 
     // ------------------------------------------------------------------ the register file to the engine
@@ -90,9 +100,25 @@ module fwd_top
 
     // THE STORE LOAD IS ONE BYTE AT A TIME, AND THE BRIDGE ASSIGNS THE ADDRESSES. The engine's stream takes the
     // sixteen payload codes first and then the scale code, seventeen bytes per block, and `dma_bridge` counts them.
-    // So the processing system writes one byte per ST_DATA write and never touches an address.
+    //
+    // TWO SOURCES, ONE STREAM. The AXI-Stream gearbox is the real path and it delivers a byte per clock at four
+    // bytes per beat. The register byte stays for a single poke during bring up. The stream wins when both are
+    // present, because a model load and a poke must never interleave inside a block.
+    logic        gb_valid, gb_ready;
+    logic [7:0]  gb_byte;
+
+    axis_gearbox u_gearbox (
+        .clk(clk), .clr(clr),
+        .s_axis_tdata(s_axis_tdata), .s_axis_tvalid(s_axis_tvalid), .s_axis_tready(s_axis_tready),
+        .s_axis_tlast(s_axis_tlast),
+        .m_byte(gb_byte), .m_valid(gb_valid), .m_ready(gb_ready),
+        .beats(axis_beats), .last_seen(axis_last_seen));
+
     logic s_valid;
-    assign s_valid = st_we;
+    logic [7:0] s_byte;
+    assign s_valid = gb_valid | st_we;
+    assign s_byte  = gb_valid ? gb_byte : st_data[7:0];
+    assign gb_ready = s_ready;
 
     // The bias, for the first light, is disabled: the bench case exercises it, the board case starts without it.
     logic bw_en = 1'b0;
@@ -104,7 +130,7 @@ module fwd_top
     end
 
     fwd_engine #(.AW(AW), .DEPTH(DEPTH), .LANES(LANES), .P_EXP(P_EXP)) u_engine (
-        .clk(clk), .clr(eng_clr), .s_valid(s_valid), .s_data(st_data[7:0]), .s_ready(s_ready),
+        .clk(clk), .clr(eng_clr), .s_valid(s_valid), .s_data(s_byte), .s_ready(s_ready),
         .base_addr('0), .words_loaded(words_loaded),
         .d_kb(d_kb), .d_n(d_n), .d_m(d_m), .d_ac_base(d_ac_base), .d_wc_base(d_wc_base),
         .start(start), .busy(busy), .done(done),

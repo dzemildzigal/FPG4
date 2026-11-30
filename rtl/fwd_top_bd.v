@@ -41,7 +41,14 @@ module fwd_top_bd #(
     output wire [31:0] s_axil_rdata,
     output wire [1:0]  s_axil_rresp,
     output wire        s_axil_rvalid,
-    input  wire        s_axil_rready
+    input  wire        s_axil_rready,
+
+    input  wire [31:0] s_axis_tdata,
+    input  wire        s_axis_tvalid,
+    output wire        s_axis_tready,
+    input  wire        s_axis_tlast,
+    output wire [31:0] axis_beats,
+    output wire        axis_last_seen
 );
 
     fwd_top #(
@@ -67,7 +74,13 @@ module fwd_top_bd #(
         .s_axil_rdata(s_axil_rdata),
         .s_axil_rresp(s_axil_rresp),
         .s_axil_rvalid(s_axil_rvalid),
-        .s_axil_rready(s_axil_rready)
+        .s_axil_rready(s_axil_rready),
+        .s_axis_tdata(s_axis_tdata),
+        .s_axis_tvalid(s_axis_tvalid),
+        .s_axis_tready(s_axis_tready),
+        .s_axis_tlast(s_axis_tlast),
+        .axis_beats(axis_beats),
+        .axis_last_seen(axis_last_seen)
     );
 
 endmodule
