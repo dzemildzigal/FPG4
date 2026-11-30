@@ -775,6 +775,57 @@ def reencode_store(store, fmt=FMT):
     return store
 
 
+def scale_gain_store(store, fmt=FMT):
+    """LET A BLOCK'S SCALE MOVE ONE OCTAVE UP WHEN ITS CODES REACH THE TOP.
+
+    THE CEILING THIS REMOVES. A payload code sits between minus seven and plus seven of its block's scale, and the
+    exporter sets that scale from the block's largest weight at the start. So a weight can travel one octave and no
+    further, while a network trained from a random start grows layer one fourfold in four hundred steps. The codes
+    clamp and the run stalls. This step watches each block column: when its largest code is already the top of the
+    grid, the scale moves one octave up and the codes halve, which keeps every value the same and frees half the
+    grid for the next octave of growth. The fabric carries every part of it: the top-of-grid test is the payload
+    comparator, and the octave move is one increment of the scale's exponent field.
+
+    The halving rounds to the nearest grid code and does not carry a remainder, because the value it lands on is
+    the rounded value of the weight that was just written, and the block scale is about to move again.
+    """
+    M, bias, off = fields_of(fmt)
+    MAG = np.asarray(im.MAG, dtype=np.int64)          # the grid in halves: 0, 1, 2, 3, 4, 6, 8, 12
+    top = int(MAG.max())
+    for lay in store:
+        c = np.asarray(lay["wc"])
+        ws = np.asarray(lay["ws"])
+        nblk, N = ws.shape
+        mag = MAG[c & 7]
+        sgn = ((c >> 3) & 1).astype(np.uint8)
+        cm = c.copy()
+        wsm = ws.copy()
+        for b in range(nblk):
+            rows = np.s_[b * BLOCK:(b + 1) * BLOCK]
+            colmax = mag[rows].max(axis=0)
+            for j in range(N):
+                e = int(wsm[b, j]) >> M
+                if colmax[j] >= top:
+                    # THE BLOCK IS AT THE TOP OF THE GRID: the scale moves one octave up and the codes halve.
+                    if e >= (1 << (8 - M)) - 1:
+                        continue                          # the scale is at the top of its field
+                    wsm[b, j] = np.uint8((int(wsm[b, j]) + (1 << M)) & 0xFF)
+                    half = mag[rows, j] >> 1
+                    idx = np.abs(MAG[None, :] - half[:, None]).argmin(axis=1).astype(np.uint8)
+                    cm[rows, j] = (sgn[rows, j] << 3) | idx
+                elif colmax[j] <= int(MAG[1]) and e > 0:
+                    # THE BLOCK IS AT THE BOTTOM OF THE GRID, which is the same fault in the other direction: the
+                    # weights have shrunk and the codes are piled on zero and one, so most of the grid is idle.
+                    # The scale moves one octave DOWN and the codes double. Doubling is exact while the largest
+                    # code is one half, because the grid is a doubling chain below its top two codes.
+                    wsm[b, j] = np.uint8((int(wsm[b, j]) - (1 << M)) & 0xFF)
+                    dbl = mag[rows, j] << 1
+                    idx = np.abs(MAG[None, :] - dbl[:, None]).argmin(axis=1).astype(np.uint8)
+                    cm[rows, j] = (sgn[rows, j] << 3) | idx
+        lay["wc"], lay["ws"] = cm, wsm
+    return store
+
+
 def train_int(args):
     rg_pre = rung_settings(args.rung) if args.rung else {}
     # A rung can fix its own step budget. L1 is post training quantization, which is the encode and the measure and
@@ -829,6 +880,8 @@ def train_int(args):
     order = np.arange(Xtr.shape[0])
     losses = []
     for st in range(step_budget):
+        if args.gain and (st + 1) % args.gain == 0:
+            scale_gain_store(store)
         if args.reencode and st and st % args.reencode == 0:
             reencode_store(store)
             print(f"FIXP_TRAIN re-encoded the block scales at step {st}", flush=True)
@@ -961,6 +1014,7 @@ def main():
     ap.add_argument("--lr", type=int, default=1, help="a multiplier on the learning rate, for a faster run")
     ap.add_argument("--decay", type=int, default=0, help="halve the learning rate every this many steps, 0 keeps it flat")
     ap.add_argument("--reencode", type=int, default=0, help="re-derive every block scale from the store itself every this many steps, 0 keeps them")
+    ap.add_argument("--gain", type=int, default=0, help="move a saturated block's scale one octave up every this many steps, 0 never")
     ap.add_argument("--leak", type=int, default=512, help="steps between one bit of leak in the second moment")
     ap.add_argument("--scratch", action="store_true", help="start from a random init instead of a trained model")
     ap.add_argument("--rung", default="", help="L5 L6 L7a L7d L8 L9 L10a L10b L11: the mechanism set to run")
