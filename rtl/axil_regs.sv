@@ -45,6 +45,9 @@ module axil_regs
     input  logic        clr,
 
     input  logic [5:0]  s_axil_awaddr,
+    // PROT IS MAPPED BUT UNUSED. The standard calls it the protection type and it marks a privileged or secure
+    // access. This slave has one address space and one page, so there is nothing to protect and the bits are dropped.
+    input  logic [2:0]  s_axil_awprot,
     input  logic        s_axil_awvalid,
     output logic        s_axil_awready,
     input  logic [31:0] s_axil_wdata,
@@ -55,6 +58,7 @@ module axil_regs
     output logic        s_axil_bvalid,
     input  logic        s_axil_bready,
     input  logic [5:0]  s_axil_araddr,
+    input  logic [2:0]  s_axil_arprot,
     input  logic        s_axil_arvalid,
     output logic        s_axil_arready,
     output logic [31:0] s_axil_rdata,

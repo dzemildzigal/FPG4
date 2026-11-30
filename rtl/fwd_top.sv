@@ -22,8 +22,8 @@
 module fwd_top
   import fpg4_pkg::*;
 #(
-    parameter int unsigned AW    = 8,
-    parameter int unsigned DEPTH = 256,
+    parameter int unsigned AW    = 10,
+    parameter int unsigned DEPTH = 1024,
     parameter int unsigned LANES = 4,
     parameter logic signed [8:0] P_EXP = 9'sd40
 )(
@@ -32,6 +32,7 @@ module fwd_top
 
     // ------------------------------------------------------------------ AXI4-Lite from the processing system
     input  logic [5:0]  s_axil_awaddr,
+    input  logic [2:0]  s_axil_awprot,
     input  logic        s_axil_awvalid,
     output logic        s_axil_awready,
     input  logic [31:0] s_axil_wdata,
@@ -42,6 +43,7 @@ module fwd_top
     output logic        s_axil_bvalid,
     input  logic        s_axil_bready,
     input  logic [5:0]  s_axil_araddr,
+    input  logic [2:0]  s_axil_arprot,
     input  logic        s_axil_arvalid,
     output logic        s_axil_arready,
     output logic [31:0] s_axil_rdata,
@@ -74,11 +76,11 @@ module fwd_top
 
     axil_regs #(.AW(AW), .LANES(LANES)) u_regs (
         .clk(clk), .clr(clr),
-        .s_axil_awaddr(s_axil_awaddr), .s_axil_awvalid(s_axil_awvalid), .s_axil_awready(s_axil_awready),
+        .s_axil_awaddr(s_axil_awaddr), .s_axil_awprot(s_axil_awprot), .s_axil_awvalid(s_axil_awvalid), .s_axil_awready(s_axil_awready),
         .s_axil_wdata(s_axil_wdata), .s_axil_wstrb(s_axil_wstrb), .s_axil_wvalid(s_axil_wvalid),
         .s_axil_wready(s_axil_wready), .s_axil_bresp(s_axil_bresp), .s_axil_bvalid(s_axil_bvalid),
         .s_axil_bready(s_axil_bready),
-        .s_axil_araddr(s_axil_araddr), .s_axil_arvalid(s_axil_arvalid), .s_axil_arready(s_axil_arready),
+        .s_axil_araddr(s_axil_araddr), .s_axil_arprot(s_axil_arprot), .s_axil_arvalid(s_axil_arvalid), .s_axil_arready(s_axil_arready),
         .s_axil_rdata(s_axil_rdata), .s_axil_rresp(s_axil_rresp), .s_axil_rvalid(s_axil_rvalid),
         .s_axil_rready(s_axil_rready),
         .d_kb(d_kb), .d_n(d_n), .d_m(d_m), .d_ac_base(d_ac_base), .d_wc_base(d_wc_base), .d_p_exp(d_p_exp),

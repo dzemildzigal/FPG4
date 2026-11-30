@@ -16,8 +16,8 @@
 module fwd_engine
   import fpg4_pkg::*;
 #(
-    parameter int unsigned AW    = 8,
-    parameter int unsigned DEPTH = 256,
+    parameter int unsigned AW    = 10,
+    parameter int unsigned DEPTH = 1024,
     parameter int unsigned LANES = 4,
     parameter scale_fmt_e FMT    = SCALE_UE6M2,
     parameter logic signed [8:0] P_EXP = 9'sd40   // the point the case's vectors were computed at
