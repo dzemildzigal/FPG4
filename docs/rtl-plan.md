@@ -1098,3 +1098,30 @@ Result: `IP_LIST ['dma', 'fwdtop', 'ps']`, which is exactly the block design.
 3. I ran every attempt as the wrong user, in the wrong shell, from the wrong directory, with the wrong environment. One line, sourced twice, as root, does all of it.
 
 **Still open.** `ip.register_map` raises `register_map only available if the .hwh is provided` even though `fwd.hwh` sits beside `fwd.bit`, is 253,065 bytes of valid XML and names `fwdtop` 68 times. The IP attributes and the overlay load work; only the register map object does not. The ID was read straight from `/dev/mem`, so the hardware is proven without it.
+
+## 5.24 First silicon comparison: it does not match, and one real bug is found, 2026-12-01
+
+    CASE      m 3  k 32  n 8  blocks 2  ac_base 0  wc_base 6  point 40
+    STORE     374 bytes, 22 blocks
+    DMA       transfer completed in 1.403 ms
+    STATUS    0x00000001   busy, never done
+    RESULT    MISMATCH, 24 of 24 elements wrong
+
+**Bug one, found and certain: the AXI address port is six bits wide and the register file needs seven.**
+`X_INTERFACE_PARAMETER` on `fwd_top_bd.v` declares `ADDR_WIDTH 6`, so the address is truncated to `0x3F`. The register
+`OUT3` lives at `0x40`, which becomes `0x00` on the wire, so reading lane 3 returns the **identifier register**.
+Measured: `got 1179666228`, which is `0x46504734`. The fix is `ADDR_WIDTH 7` and `awaddr`/`araddr` widened to seven
+bits, which the register file at `0x40` has needed all along.
+
+**Bug two, suspected, not proven: the fire counter is not monotonic.** Sampling `FIRES` ten times gave
+255, 235, 121, 220, 30, 50, 216, 252, 26. A counter cannot go down, so either the register captures fewer bits than the
+counter has, or the read path is unstable. `FIRES` is therefore **not** usable as a progress indicator until this is
+resolved.
+
+**The hang.** The byte path and the DMA path both start the sequencer and neither reaches `done`. The byte path proves
+the store arrived, because `STATUS` is clean before the start, and proves the sequencer ran, because `FIRES` moves. So
+the stall is in the sequencer, in a phase that waits for a handshake, and the next experiment is to sample the phase
+register itself through a bench-only register output rather than to guess from outside.
+
+**What is proven on silicon today.** The overlay loads, the handoff gives the right base, the identifier reads back,
+the DMA moves 374 bytes into the store stream, and the sequencer starts.
