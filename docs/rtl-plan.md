@@ -1125,3 +1125,35 @@ register itself through a bench-only register output rather than to guess from o
 
 **What is proven on silicon today.** The overlay loads, the handoff gives the right base, the identifier reads back,
 the DMA moves 374 bytes into the store stream, and the sequencer starts.
+
+## 5.25 Seven faults found on silicon, the store now loads, the answer is still wrong, 2026-12-01
+
+| # | Fault | Symptom on silicon | State |
+|-|-|-|-|
+| 1 | `BVALID` pulsed for one clock instead of held until `BREADY` | **two of 374 store writes completed** | **fixed.** Measured after: `words 22  pulses 374  bytes 374` |
+| 2 | `acc_we` had two drivers, the assign and the reset branch | `done` never rose, sequencer looped | **fixed.** `STATUS 0x00000002`, done rises |
+| 3 | `OUT3` at `0x40` hit the `[5:2] == 0` branch first | reading lane 3 returned `0x46504734`, the identifier | **fixed.** reads `0x00000000` |
+| 4 | `ADDR_WIDTH 6` truncated the register address | `0x40` arrived as `0x00` | **fixed**, seven bits |
+| 5 | the gearbox ignored `TKEEP` | 374 bytes arrived as 376 and no block completed | **fixed**, and a partial-beat test added: 41 checks |
+| 6 | the address used two multiplies | `FWD_TOP_WNS` fell to **minus 0.446 ns** | **fixed** with running bases. Now **plus 1.848 ns** |
+| 7 | `axil_regs` exposed live `o_data` on the read mux | the answer was only valid for one clock | **fixed**, latched on `o_valid` |
+
+**Proven on silicon now.**
+
+| Check | Value |
+|-|-|
+| identifier | `0x46504734` |
+| store words packed, DMA path | **22** |
+| stream bytes accepted, DMA path | **374** |
+| store strobes, register path | **374** |
+| store words packed, register path | **22** |
+| status after a run | `0x00000002`, **done** |
+| `FWD_TOP_WNS` | **+1.848 ns** |
+
+**Still wrong.** Every element reads `minus 1`, `minus 5`, `0`, `0` where the simulator holds `3749`, `minus 39`, `2769`,
+`minus 1582`. The same values appear across seven different builds, so they do not depend on the store any more: the load
+is now **proven good** and the fault is in the arithmetic or in the store's word packing, not in the transfer.
+
+**Instruments left in the design, and they are permanent features, not scaffolding.** `0x44` phase, `0x48` store words,
+`0x4C` store strobes, `0x50` accepted stream bytes, `0x54` completed writes, `0x58` last decoded address. Without them
+this day would have been guesswork; with them each fault named itself.

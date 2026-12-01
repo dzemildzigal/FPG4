@@ -25,6 +25,7 @@ module axis_gearbox (
     input  logic        s_axis_tvalid,
     output logic        s_axis_tready,
     input  logic        s_axis_tlast,
+    input  logic [3:0]  s_axis_tkeep,
 
     // ------------------------------------------------------------------ one byte per clock out
     output logic [7:0]  m_byte,
@@ -36,9 +37,16 @@ module axis_gearbox (
     output logic        last_seen
 );
 
+    // THE BYTE ENABLES ARE NOT OPTIONAL. A store load is 17 bytes per block, so a load of 22 blocks is 374 bytes, and
+    // 374 is not a multiple of four. The DMA's LAST beat therefore carries two valid bytes and two dead ones, signalled
+    // only in `s_axis_tkeep`. Ignoring it delivered two phantom bytes, `dma_bridge` counted 376 instead of 374, the
+    // twenty-two blocks were never complete, and the sequencer cycled its six phases forever without reaching done.
+    // Measured on silicon: hundreds of fires, phase moving, never done.
     logic [31:0] hold;
+    logic [3:0]  keep_q;
     logic [1:0]  pos;           // which byte of `hold` is being delivered
     logic        have;          // `hold` holds a beat that is not finished
+    logic        close_now;     // this byte is the last one of its beat
 
     // THE LAST FLAG STICKS once the beat marked last has been delivered, so the driver can tell a finished load from
     // a stalled one without counting bytes itself. Both flags are declared before the assigns that read them, because
@@ -47,8 +55,9 @@ module axis_gearbox (
     logic last_q;
 
     assign s_axis_tready = !have;
-    assign m_valid       = have;
+    assign m_valid       = have && keep_q[pos];
     assign m_byte        = hold[8*pos +: 8];
+    assign close_now     = (pos == 2'd3) || !keep_q[pos + 2'd1];
     assign last_seen     = last_seen_q;
 
     always_ff @(posedge clk) begin
@@ -61,18 +70,26 @@ module axis_gearbox (
             last_seen_q  <= 1'b0;
         end else begin
             if (s_axis_tvalid && s_axis_tready) begin
-                hold  <= s_axis_tdata;
-                pos   <= 2'd0;
-                have  <= 1'b1;
-                beats <= beats + 32'd1;
+                hold   <= s_axis_tdata;
+                // A BEAT WHOSE BYTE ENABLES ARE ALL ZERO IS TREATED AS ALL LIVE. `TKEEP` is optional on an AXI-Stream
+                // interface, and a source that does not drive it leaves it low. Gating delivery on it with no fallback
+                // then delivers nothing at all, and the store stays empty: measured on silicon as an accumulator of
+                // minus one and minus five where the simulator held 3749 and minus 39.
+                keep_q <= (s_axis_tkeep == 4'b0000) ? 4'hF : s_axis_tkeep;
+                pos    <= 2'd0;
+                have   <= 1'b1;
+                beats  <= beats + 32'd1;
                 last_q <= s_axis_tlast;
-            end else if (have && m_ready) begin
-                if (pos == 2'd3) begin
-                    have <= 1'b0;               // the four bytes are gone, take the next beat
+            end else if (have && m_valid && m_ready) begin
+                if (close_now) begin
+                    have <= 1'b0;               // the live bytes are gone, take the next beat
                     if (last_q) last_seen_q <= 1'b1;
                 end else begin
                     pos <= pos + 2'd1;
                 end
+            end else if (have && !m_valid) begin
+                have <= 1'b0;                   // a beat whose first live byte is already past cannot happen, and this
+                                                // leaves no way to stall forever if it did
             end
         end
     end

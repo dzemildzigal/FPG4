@@ -54,6 +54,7 @@ module fwd_engine
     output logic [AW-1:0]           o_addr_out,
     output logic signed [ACC_W-1:0] o_data[LANES],
     output logic [7:0]              fires,      // how many fires the sequencer issued, for the bench
+    output logic [2:0]              phase,      // the sequencer phase, for the bench
     output logic                    acc_we_seen // one pulse per accumulator write, for the bench
 );
 
@@ -94,7 +95,7 @@ module fwd_engine
         .ac_base(d_ac_base), .wc_base(d_wc_base), .rd_en(rd_en), .rd_addr(rd_addr),
         .rd_block(rd_block), .rd_scale(rd_scale), .lane_clr(lane_clr), .lane_valid(lane_valid),
         .ia(ia), .iw(iw), .sc_a(sc_a), .sc_w(sc_w), .acc_valid(acc_valid),
-        .acc_we(acc_we), .acc_addr(acc_addr), .busy(busy), .done(done), .fires(fires));
+        .acc_we(acc_we), .acc_addr(acc_addr), .busy(busy), .done(done), .fires(fires), .phase(phase));
 
     lane_array #(.FMT(FMT), .P_EXP(P_EXP), .LANES(LANES)) u_lanes (
         .clk(clk), .clr(lane_clr), .in_valid(lane_valid), .ia(ia), .iw(iw),

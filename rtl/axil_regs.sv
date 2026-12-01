@@ -28,7 +28,11 @@
 //   0x34  OUT0      read   accumulator lane 0, low 32 bits
 //   0x38  OUT1      read   accumulator lane 1
 //   0x3C  OUT2      read   accumulator lane 2
-//   (the read mux also answers 0x40 with lane 3, which is outside the sixteen word window on purpose)
+//   0x40  OUT3      read   accumulator lane 3
+//   0x44  PHASE     read   which of the six sequencer phases is running, for a stall
+//
+// THE ADDRESS PORT IS SEVEN BITS because 0x40 and 0x44 are above the sixteen word window. It was six bits, and the
+// consequence on silicon was that a read of 0x40 arrived as 0x00 and returned the identifier register.
 //
 // WHY THE POINT IS A REGISTER. It is written once per layer and used a thousand times per layer, so a register costs
 // one address and nothing else. In `lane.sv` the point is a SUBTRACT and not a shift amount, so a runtime value
@@ -44,7 +48,7 @@ module axil_regs
     input  logic        clk,
     input  logic        clr,
 
-    input  logic [5:0]  s_axil_awaddr,
+    input  logic [6:0]  s_axil_awaddr,
     // PROT IS MAPPED BUT UNUSED. The standard calls it the protection type and it marks a privileged or secure
     // access. This slave has one address space and one page, so there is nothing to protect and the bits are dropped.
     input  logic [2:0]  s_axil_awprot,
@@ -57,7 +61,7 @@ module axil_regs
     output logic [1:0]  s_axil_bresp,
     output logic        s_axil_bvalid,
     input  logic        s_axil_bready,
-    input  logic [5:0]  s_axil_araddr,
+    input  logic [6:0]  s_axil_araddr,
     input  logic [2:0]  s_axil_arprot,
     input  logic        s_axil_arvalid,
     output logic        s_axil_arready,
@@ -78,6 +82,7 @@ module axil_regs
     input  logic        done,
     input  logic        acc_we_seen,
     input  logic [7:0]  fires,
+    input  logic [2:0]  phase,      // the sequencer phase, so a stall has an address
 
     output logic        st_we,
     output logic [AW-1:0] st_addr,
@@ -85,7 +90,11 @@ module axil_regs
 
     output logic        o_req,
     output logic [AW-1:0] o_addr,
-    input  logic signed [ACC_W-1:0] o_data[LANES]
+    input  logic signed [ACC_W-1:0] o_data[LANES],
+    input  logic                    o_valid,
+    input  logic [31:0]             words_loaded,
+    input  logic [31:0]             st_pulses,
+    input  logic [31:0]             acc_bytes
 );
 
     localparam logic [31:0] ID_VALUE = 32'h4650_4734;   // "FPG4"
@@ -95,7 +104,7 @@ module axil_regs
     // ------------------------------------------------------------------ the two handshakes
     // The address and the data of a write arrive on two channels, so the slave holds whichever came first.
     logic        aw_held, w_held;
-    logic [5:0]  aw_addr_q;
+    logic [6:0]  aw_addr_q;
     logic [31:0] w_data_q;
     logic [3:0]  w_strb_q;
 
@@ -137,14 +146,27 @@ module axil_regs
     // ------------------------------------------------------------------ the register file and the two pulses
     logic st_pend, req_pend;
 
+    // THE INSTRUMENT SITS WHERE THE DECODE IS. A write to 0x28 read back correctly from its register while a counter in
+    // `fwd_top` stayed at zero, so the next question is whether `do_write` fires at all and what address it saw. These
+    // two words answer it from inside the block that makes the decision.
+    logic [31:0] dw_count;
+    logic [6:0]  aw_last;
+
     always_ff @(posedge clk) begin
         if (clr) begin
             s_axil_bvalid <= 1'b0;
             st_pend       <= 1'b0;
             req_pend      <= 1'b0;
+            dw_count <= '0;
+            aw_last  <= '0;
             for (int i = 0; i < 16; i++) regs[i] <= '0;
         end else begin
-            s_axil_bvalid <= do_write && !s_axil_bvalid;
+            // BVALID IS HELD UNTIL BREADY. AXI requires it, and pulsing it for one clock drops the response
+            // whenever the master is one cycle late. Measured on silicon: two of three hundred and seventy four store
+            // writes completed, the store never filled, and every comparison read zero. The read channel already held
+            // RVALID until RREADY; this is the same rule on the write channel.
+            if (do_write)                                 s_axil_bvalid <= 1'b1;
+            else if (s_axil_bvalid && s_axil_bready)       s_axil_bvalid <= 1'b0;
             st_pend       <= 1'b0;
             req_pend      <= 1'b0;
             if (do_write) begin
@@ -154,6 +176,8 @@ module axil_regs
                 end
                 // THE TWO PULSES. Writing the store data loads one store word, and writing the accumulator select
                 // asks the engine for one output word. Each pulse is one clock wide and follows its write by one.
+                dw_count <= dw_count + 32'd1;
+                aw_last  <= aw_addr_q;
                 st_pend  <= (aw_addr_q[5:2] == 6'd10);
                 req_pend <= (aw_addr_q[5:2] == 6'd12);
             end
@@ -180,7 +204,26 @@ module axil_regs
     // ------------------------------------------------------------------ the read channel
     assign s_axil_arready = !s_axil_rvalid;
 
-    logic [5:0] ar_addr_q;
+    logic [6:0] ar_addr_q;
+
+    // THE ACCUMULATOR ANSWER IS LATCHED, BECAUSE IT IS ONLY VALID FOR ONE CLOCK.
+    //
+    // The stores answer one clock after `o_req`, and `o_req` is a one clock pulse raised by the write to OUT_SEL. The
+    // read mux used to expose the live `o_data` bus, so a read of OUT0 that happened even a few clocks later returned
+    // whatever the bus held at that instant. Measured on silicon: minus one, minus five, then zeros, where the
+    // simulator read 3749 and minus 39. The answer is latched here on `o_valid` and stays until the next request.
+    logic signed [ACC_W-1:0] out_q[LANES];
+    always_ff @(posedge clk) begin
+        if (o_valid) begin
+            for (int k = 0; k < LANES; k++) out_q[k] <= o_data[k];
+        end
+    end
+
+    // THE PHASE IS REGISTERED BEFORE THE READ MUX. Read combinationally it ran from the sequencer's phase counter,
+    // across the whole read mux, to the AXI read data port, and the block design measured minus 0.347 ns. A debug value
+    // one clock stale is worth any amount of slack.
+    logic [2:0] phase_q;
+    always_ff @(posedge clk) phase_q <= phase;
 
     always_ff @(posedge clk) begin
         if (clr) begin
@@ -197,13 +240,24 @@ module axil_regs
     // THE READ MUX. Only the status word and the four accumulator words change without the processing system
     // writing them. Everything else is the register file itself.
     always_comb begin
-        if (ar_addr_q[5:2] == 6'd0)       s_axil_rdata = ID_VALUE;
+        // THE TWO ADDRESSES ABOVE THE SIXTEEN WORD WINDOW ARE TESTED FIRST, ON THE FULL ADDRESS. Testing them after
+        // the `[5:2]` cases was a fault, because 0x40 has bits [5:2] equal to zero and hit the identifier branch: the
+        // read of lane 3 returned 0x46504734 on silicon. The same would have happened to 0x44.
+        if      (ar_addr_q == 7'h40)      s_axil_rdata = out_q[3][31:0];
+        else if (ar_addr_q == 7'h44)      s_axil_rdata = {29'd0, phase_q};
+        // HOW MANY STORE WORDS THE BRIDGE HAS COUNTED. This is the number that says whether a load arrived at all,
+        // and it is the first thing to read when the engine answers zero.
+        else if (ar_addr_q == 7'h48)      s_axil_rdata = words_loaded;
+        else if (ar_addr_q == 7'h4C)      s_axil_rdata = st_pulses;
+        else if (ar_addr_q == 7'h50)      s_axil_rdata = acc_bytes;
+        else if (ar_addr_q == 7'h54)      s_axil_rdata = dw_count;
+        else if (ar_addr_q == 7'h58)      s_axil_rdata = {25'd0, aw_last};
+        else if (ar_addr_q[5:2] == 6'd0)  s_axil_rdata = ID_VALUE;
         else if (ar_addr_q[5:2] == 6'd2)  s_axil_rdata = {29'd0, acc_we_seen, done, busy};
         else if (ar_addr_q[5:2] == 6'd11) s_axil_rdata = {24'd0, fires};
-        else if (ar_addr_q[5:2] == 6'd13) s_axil_rdata = o_data[0][31:0];
-        else if (ar_addr_q[5:2] == 6'd14) s_axil_rdata = o_data[1][31:0];
-        else if (ar_addr_q[5:2] == 6'd15) s_axil_rdata = o_data[2][31:0];
-        else if (ar_addr_q      == 6'h10) s_axil_rdata = o_data[3][31:0];   // 0x40, lane 3
+        else if (ar_addr_q[5:2] == 6'd13) s_axil_rdata = out_q[0][31:0];
+        else if (ar_addr_q[5:2] == 6'd14) s_axil_rdata = out_q[1][31:0];
+        else if (ar_addr_q[5:2] == 6'd15) s_axil_rdata = out_q[2][31:0];
         else                              s_axil_rdata = regs[ar_addr_q[5:2]];
     end
 

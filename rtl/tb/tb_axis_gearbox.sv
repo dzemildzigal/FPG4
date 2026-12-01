@@ -13,6 +13,7 @@ module tb_axis_gearbox;
     logic        tvalid = 1'b0;
     logic        tready;
     logic        tlast = 1'b0;
+    logic [3:0]  tkeep = 4'hF;
     logic [7:0]  m_byte;
     logic        m_valid;
     logic        m_ready = 1'b1;
@@ -23,7 +24,7 @@ module tb_axis_gearbox;
 
     axis_gearbox dut (
         .clk(clk), .clr(clr),
-        .s_axis_tdata(tdata), .s_axis_tvalid(tvalid), .s_axis_tready(tready), .s_axis_tlast(tlast),
+        .s_axis_tdata(tdata), .s_axis_tvalid(tvalid), .s_axis_tready(tready), .s_axis_tlast(tlast), .s_axis_tkeep(tkeep),
         .m_byte(m_byte), .m_valid(m_valid), .m_ready(m_ready),
         .beats(beats), .last_seen(last_seen));
 
@@ -37,19 +38,21 @@ module tb_axis_gearbox;
     // edge arrives gets it wrong: my first version set `tvalid` and then waited a negedge, so the gearbox sampled the
     // beat ONE CLOCK BEFORE the task began checking, took it twice, and the last beat never arrived. The design
     // already counts beats, so the bench watches that counter and cannot disagree with the hardware.
-    task automatic send(input logic [31:0] d, input logic last);
+    task automatic send(input logic [31:0] d, input logic last, input logic [3:0] keep = 4'hF);
         logic [31:0] n0;
 
         @(negedge clk);                       // align to a negedge, so nothing is sampled mid drive
         tdata  = d;
         tlast  = last;
+        tkeep  = keep;
         tvalid = 1'b1;
         n0 = beats;
         @(posedge clk);
         while (beats == n0) @(posedge clk);
         #1 tvalid = 1'b0;
            tlast  = 1'b0;
-        for (int b = 0; b < 4; b++) exp_q.push_back((d >> (8*b)) & 32'hFF);
+           tkeep  = 4'hF;
+        for (int b = 0; b < 4; b++) if (keep[b]) exp_q.push_back((d >> (8*b)) & 32'hFF);
     endtask
 
     // THE BYTES ARE CAPTURED AS THEY COME, not collected afterwards. A consumer that runs only between sends sees
@@ -115,6 +118,22 @@ module tb_axis_gearbox;
         checks++;
         if (tready !== 1'b0) begin fails++; $display("FAIL tready was high while a byte was still held"); end
         collect(4);
+
+        // 4: a partial last beat. The store is 374 bytes, so the final beat carries two live bytes. Without the byte
+        // enables the gearbox delivers two phantom bytes and the bridge counts 376 instead of 374.
+        send(32'hAABBCCDD, 1'b0);
+        send(32'h11223344, 1'b1, 4'h3);          // only bytes 44 and 33 are live
+        collect(6);
+        checks++;
+        if (exp_q.size() != 0) begin
+            fails++;
+            $display("FAIL %0d bytes were never delivered after the partial beat", exp_q.size());
+        end
+        checks++;
+        if (got_q.size() != 0) begin
+            fails++;
+            $display("FAIL %0d phantom bytes were delivered after the partial beat", got_q.size());
+        end
 
         if (checks == 0) begin fails++; $display("FAIL nothing was compared"); end
         if (fails == 0) $display("AXIS_GEARBOX PASS: %0d checks, 0 failures", checks);

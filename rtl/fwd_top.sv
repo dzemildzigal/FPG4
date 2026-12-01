@@ -31,7 +31,7 @@ module fwd_top
     input  logic        clr,
 
     // ------------------------------------------------------------------ AXI4-Lite from the processing system
-    input  logic [5:0]  s_axil_awaddr,
+    input  logic [6:0]  s_axil_awaddr,
     input  logic [2:0]  s_axil_awprot,
     input  logic        s_axil_awvalid,
     output logic        s_axil_awready,
@@ -42,7 +42,7 @@ module fwd_top
     output logic [1:0]  s_axil_bresp,
     output logic        s_axil_bvalid,
     input  logic        s_axil_bready,
-    input  logic [5:0]  s_axil_araddr,
+    input  logic [6:0]  s_axil_araddr,
     input  logic [2:0]  s_axil_arprot,
     input  logic        s_axil_arvalid,
     output logic        s_axil_arready,
@@ -58,6 +58,7 @@ module fwd_top
     input  logic        s_axis_tvalid,
     output logic        s_axis_tready,
     input  logic        s_axis_tlast,
+    input  logic [3:0]  s_axis_tkeep,
     output logic [31:0] axis_beats,
     output logic        axis_last_seen
 );
@@ -69,6 +70,7 @@ module fwd_top
     logic start, eng_clr;
     logic busy, done, acc_we_seen;
     logic [7:0] fires;
+    logic [2:0] phase;
 
     logic        st_we;
     logic [AW-1:0] st_addr;
@@ -81,6 +83,8 @@ module fwd_top
     // ------------------------------------------------------------------ the engine to the register file
     logic        s_ready;
     logic [31:0] words_loaded;
+    logic [31:0] st_pulses;      // declared here because the register file reads it
+    logic [31:0] acc_bytes;
     logic        o_valid;
     logic [AW-1:0] o_addr_out;
 
@@ -94,9 +98,10 @@ module fwd_top
         .s_axil_rdata(s_axil_rdata), .s_axil_rresp(s_axil_rresp), .s_axil_rvalid(s_axil_rvalid),
         .s_axil_rready(s_axil_rready),
         .d_kb(d_kb), .d_n(d_n), .d_m(d_m), .d_ac_base(d_ac_base), .d_wc_base(d_wc_base), .d_p_exp(d_p_exp),
-        .start(start), .eng_clr(eng_clr), .busy(busy), .done(done), .acc_we_seen(acc_we_seen), .fires(fires),
+        .start(start), .eng_clr(eng_clr), .busy(busy), .done(done), .acc_we_seen(acc_we_seen), .fires(fires), .phase(phase),
         .st_we(st_we), .st_addr(st_addr), .st_data(st_data),
-        .o_req(o_req), .o_addr(o_addr), .o_data(o_data));
+        .o_req(o_req), .o_addr(o_addr), .o_data(o_data), .o_valid(o_valid), .words_loaded(words_loaded),
+        .st_pulses(st_pulses), .acc_bytes(acc_bytes));
 
     // THE STORE LOAD IS ONE BYTE AT A TIME, AND THE BRIDGE ASSIGNS THE ADDRESSES. The engine's stream takes the
     // sixteen payload codes first and then the scale code, seventeen bytes per block, and `dma_bridge` counts them.
@@ -110,12 +115,18 @@ module fwd_top
     axis_gearbox u_gearbox (
         .clk(clk), .clr(clr),
         .s_axis_tdata(s_axis_tdata), .s_axis_tvalid(s_axis_tvalid), .s_axis_tready(s_axis_tready),
-        .s_axis_tlast(s_axis_tlast),
+        .s_axis_tlast(s_axis_tlast), .s_axis_tkeep(s_axis_tkeep),
         .m_byte(gb_byte), .m_valid(gb_valid), .m_ready(gb_ready),
         .beats(axis_beats), .last_seen(axis_last_seen));
 
     logic s_valid;
     logic [7:0] s_byte;
+    // THE REGISTER BYTE PATH CANNOT LOAD A STORE AND IS KEPT ONLY FOR A SINGLE POKE.
+    //
+    // An AXI write cannot be held off once it has been accepted, and `dma_bridge` takes one byte per clock. So a byte
+    // written through ST_DATA while the bridge is busy is DROPPED, and a store loaded that way is silently short.
+    // Measured on silicon: the sequencer cycles its six phases forever and never reaches done, because the block
+    // count never finishes. A store load goes through the stream, where `s_axis_tready` provides the back pressure.
     assign s_valid = gb_valid | st_we;
     assign s_byte  = gb_valid ? gb_byte : st_data[7:0];
     assign gb_ready = s_ready;
@@ -129,6 +140,20 @@ module fwd_top
         for (int k = 0; k < LANES; k++) bw_data[k] = '0;
     end
 
+    // THE LOAD PATH IS COUNTED SO A FAILURE NAMES ITSELF. Three numbers answer it: how many times the register strobe
+    // fired, how many bytes the stream actually handed over, and how many words the bridge packed. Zero everywhere
+    // means the write never reached the strobe. Strobe without accepted bytes means the bridge held `s_ready` low.
+    // Accepted bytes without words means the packing is wrong.
+    always_ff @(posedge clk) begin
+        if (eng_clr) begin
+            st_pulses <= '0;
+            acc_bytes <= '0;
+        end else begin
+            if (st_we)              st_pulses <= st_pulses + 32'd1;
+            if (s_valid && s_ready) acc_bytes <= acc_bytes + 32'd1;
+        end
+    end
+
     fwd_engine #(.AW(AW), .DEPTH(DEPTH), .LANES(LANES), .P_EXP(P_EXP)) u_engine (
         .clk(clk), .clr(eng_clr), .s_valid(s_valid), .s_data(s_byte), .s_ready(s_ready),
         .base_addr('0), .words_loaded(words_loaded),
@@ -136,6 +161,6 @@ module fwd_top
         .start(start), .busy(busy), .done(done),
         .bw_en(bw_en), .bw_addr(bw_addr), .bw_data(bw_data),
         .o_req(o_req), .o_addr(o_addr), .o_valid(o_valid), .o_addr_out(o_addr_out), .o_data(o_data),
-        .fires(fires), .acc_we_seen(acc_we_seen));
+        .fires(fires), .phase(phase), .acc_we_seen(acc_we_seen));
 
 endmodule

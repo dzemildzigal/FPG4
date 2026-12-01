@@ -60,11 +60,17 @@ module forward_seq
 
     output logic                    busy,
     output logic                    done,
-    output logic [7:0]              fires          // how many times the lanes were told to add, for the bench
+    output logic [7:0]              fires,         // how many times the lanes were told to add, for the bench
+    output logic [2:0]              phase          // which of the six phases the sequencer is in, for the bench
 );
 
     // The six phases, the block index along the reduction axis, the four output columns and the input row.
     logic [2:0]            ph;
+
+    // THE PHASE IS EXPORTED SO A STALL CAN BE SEEN FROM THE PROCESSING SYSTEM INSTEAD OF GUESSED AT. On silicon the
+    // sequencer fires about 880 times a second and never finishes, which is a wait state, and a wait state has an
+    // address. This makes that address readable.
+    assign phase = ph;
     logic [7:0]            kb;
     logic [7:0]            n0;
     logic [7:0]            m;
@@ -75,6 +81,15 @@ module forward_seq
     // finished, and the bench read a word that was not written yet. This flag holds the answer until the write.
     logic                  last_pend;
     logic [AW-1:0]         rd_addr_q;
+
+    // RUNNING BASES INSTEAD OF MULTIPLIES. The address used to be `ac_base + kb + m * kb_count` and
+    // `wc_base + kb * n_count + n0 + phase`, and those two multiplies sat in the path from the phase register to the
+    // memory's address port. The block design measured that path at minus 0.446 ns over twelve levels. Both products
+    // only ever change when their counter changes, so each is kept in a register and stepped by a constant:
+    // `ac_row` steps by `kb_count` when the row advances, `w_row` steps by `n_count` when the block index advances.
+    // The address is then one eight bit add, and the latency is unchanged.
+    logic [AW-1:0]         ac_row;
+    logic [AW-1:0]         w_row;
 
     // Everything the lanes will see, latched as the memory answers.
     payload_t              ac_r[BLOCK];
@@ -92,6 +107,10 @@ module forward_seq
     // store, and the whole bench read back the bias and nothing else. Measured: every word of the store equalled the
     // bias, and the difference from the expected answer was exactly minus the true accumulator. `acc_we` is now
     // combinational and one clock wide, exactly as wide as the valid, so the store latches the number it should.
+    // ONE DRIVER ONLY. `acc_we` is also driven here by the walk's reset branch in the version that reached silicon,
+    // which is TWO drivers on one signal. A simulator resolves that one way and synthesis resolves it another, and the
+    // symptoms are exactly what the board showed: the gate passes 30 checks and the silicon never reaches done. The
+    // procedural assignment is deleted and the continuous assign stands alone.
     assign acc_we    = acc_valid && hold;
 
     assign rd_en  = running && (ph <= 3'd4) && (kb < kb_count);
@@ -99,8 +118,8 @@ module forward_seq
 
     always_comb begin
         // ph 0 reads the activation, ph 1 to 4 read the four weights in order.
-        if (ph == 3'd0) rd_addr_q = ac_base + AW'(kb) + AW'(m) * AW'(kb_count);
-        else            rd_addr_q = wc_base + AW'(kb) * AW'(n_count) + AW'(n0) + AW'(ph - 3'd1);
+        if (ph == 3'd0) rd_addr_q = ac_row + AW'(kb);
+        else            rd_addr_q = w_row + AW'(n0) + AW'(ph - 3'd1);
     end
 
     // The fire. The activation is the same for all four lanes: the four outputs differ in the weight.
@@ -149,10 +168,11 @@ module forward_seq
             kb      <= 8'd0;
             n0      <= 8'd0;
             m       <= 8'd0;
+            ac_row  <= '0;
+            w_row   <= '0;
             running <= 1'b0;
             busy    <= 1'b0;
             done    <= 1'b0;
-            acc_we  <= 1'b0;
             acc_addr <= '0;
             fires   <= 8'd0;
         end else begin
@@ -167,6 +187,8 @@ module forward_seq
                 kb       <= 8'd0;
                 n0       <= 8'd0;
                 m        <= 8'd0;
+                ac_row   <= ac_base;
+                w_row    <= wc_base;
             end else if (hold) begin
                 // THE WALK WAITS FOR THE LANES. The lane pipeline is several clocks deep, so the accumulator of
                 // the tile just finished is still travelling when the next tile begins. Clearing the lanes for
@@ -182,7 +204,8 @@ module forward_seq
                     end else begin
                         n0 <= 8'd0;
                         if (m + 8'd1 < m_count) begin
-                            m <= m + 8'd1;
+                            m      <= m + 8'd1;
+                            ac_row <= ac_row + AW'(kb_count);
                         end else begin
                             // ONLY THE FINAL TILE raises the flag that holds `done` back until the write lands.
                             // Setting it on every tile made `done` rise after the first one: measured, 2 fires and
@@ -195,11 +218,13 @@ module forward_seq
             end else if (running && ph == 3'd5) begin
                 ph <= 3'd0;
                 if (kb < kb_count) begin
-                    kb <= kb + 8'd1;
+                    kb    <= kb + 8'd1;
+                    w_row <= w_row + AW'(n_count);
                 end else begin
                     // The tile is finished: the last fire has happened, so stop and wait for the answer.
-                    kb   <= 8'd0;
-                    hold <= 1'b1;
+                    kb    <= 8'd0;
+                    w_row <= wc_base;
+                    hold  <= 1'b1;
                     // THE LAST TILE IS KNOWN HERE, BEFORE THE ANSWER ARRIVES, and it must be. `acc_we` now coincides
                     // with `acc_valid`, so a flag set when the valid arrives is one clock too late to hold `done`
                     // back and `done` never rose at all: measured, six correct writes and then `done never arrived`.
