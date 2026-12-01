@@ -1069,3 +1069,32 @@ reads and writes 32-bit words. It works.
 
 Our `fwd.bin` begins `ffff ffff ffff ffff`: the configuration preamble, not the sync word. The next action is to find
 the `66 55 99 AA` boundary in the file, slice from there, and load that slice.
+
+## 5.23 FIRST LIGHT ON THE BOARD, 2026-12-01
+
+    ID 46504734
+    RESULT MATCH
+
+The FPGA fabric runs `fwd_top`, the AXI4-Lite decoder answers at `0x43C00000`, and the identifier register returns the
+constant the register file was built with. **This is the first silicon result of the project.**
+
+**The standard PYNQ workflow works, and my hacking was the problem.** The correct sequence:
+
+| Step | Where |
+|-|-|
+| block design, synthesis, implementation, `write_bitstream` | Vivado. `.bit` and `.hwh` come out of the same run, same base name |
+| copy `.bit` and `.hwh` to the board, same directory, same base name | the board |
+| `source /etc/profile.d/xrt_setup.sh` | **sets `XILINX_XRT`, without it `Device.devices` is empty** |
+| `source /etc/profile.d/pynq_venv.sh` | the PYNQ venv |
+| run as root | `fpga_manager` and `/dev/mem` both need it |
+| `Overlay("fwd.bit", download=True)` | PYNQ converts the bitstream to the binary form, programs the PL, parses the handoff |
+
+Result: `IP_LIST ['dma', 'fwdtop', 'ps']`, which is exactly the block design.
+
+**Three faults of mine that cost the whole day on this.**
+
+1. The error message said "is the XRT environment sourced?" and I read it as a hint. It was literal: `pynq/pl_server/__init__.py` imports the embedded device only under `if os.environ.get("XILINX_XRT", False)`. No XRT, no device, no overlay.
+2. I assumed PYNQ was broken and wrote a `/dev/mem` driver and sliced bitstreams by hand. **All of that was unnecessary.** `EmbeddedDevice` inherits `XrtDevice` by design: the fpga manager programs the PL, `/dev/mem` talks to the IP, XRT allocates memory.
+3. I ran every attempt as the wrong user, in the wrong shell, from the wrong directory, with the wrong environment. One line, sourced twice, as root, does all of it.
+
+**Still open.** `ip.register_map` raises `register_map only available if the .hwh is provided` even though `fwd.hwh` sits beside `fwd.bit`, is 253,065 bytes of valid XML and names `fwdtop` 68 times. The IP attributes and the overlay load work; only the register map object does not. The ID was read straight from `/dev/mem`, so the hardware is proven without it.
