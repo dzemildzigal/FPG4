@@ -931,3 +931,32 @@ number to quote as comfortable.
 refused with `No open project`, the same fault already recorded for the forward engine script. And `job1.bat` died
 twice, once launched by ssh and once by `schtasks`, both times right after `xvlog` finished and before `xelab`; the
 work was completed by running `xelab` and `xsim` inside a live ssh session with a long client timeout.
+
+## 5.18 The block design builds, 2026-12-01
+
+**The fault that stopped the block design for a whole day was mine and it was wrong: I went at IP packaging when the
+Module Reference flow needed five attributes.** `[BD 41-51] Could not find bus definition for the interface: s_axil`
+disappeared the moment `fwd_top_bd.v` declared `X_INTERFACE_INFO` on each AXI port and `X_INTERFACE_PARAMETER` on the
+first port of each interface. UG994 lists those attributes as supported by the Module Reference flow. The whole `ipx`
+path, with its five separate refusals, is not needed and is deleted from the plan.
+
+**`INFO: [BD 41-1662] The design 'fwd.bd' is already validated`** is the line that proves it. The block design is valid
+with PS7, an `axi_interconnect` with two slave ports, an `axi_dma` in memory to stream mode, an
+`axi_protocol_converter`, `proc_sys_reset`, and `fwdtop` as a module reference.
+
+**Five faults on the way, all five mine.**
+
+| # | Fault | Vivado said | Fix |
+|-|-|-|-|
+| 1 | the interface attributes written as one block above the port list | nothing. Silently built no interface | one attribute per port |
+| 2 | a Python regex with `[^)]*` ate the entire port list | `syntax error` | rewrote the header |
+| 3 | `connect_bd_net` to `gnd/dout` placed above the line that creates `gnd` | `connect_bd_net requires at least two pins/ports` | dropped the connection, the interrupt is unused |
+| 4 | the DMA master on the PS high performance port with no protocol converter | `[BD 41-1285] AXI4 and AXI3 are incompatible` | `axi_protocol_converter`, MI_PROTOCOL AXI3 |
+| 5 | DMA memory side 32 bits against a 64 bit HP port, and no DDR segment assigned | `[BD 41-237] DATA_WIDTH does not match` and `[BD 41-1356]` | memory side 64, stream side stays 32, assign HP0_DDR_LOWOCM into `dma/Data_MM2S` |
+
+**The clock wiring is conditional.** The protocol converter's clock and reset pin names depend on its options, so the
+script connects `aclk`, `s_axi_aclk`, `m_axi_aclk` and their resets only if each one exists. A hard coded name that
+does not exist stops the whole build.
+
+**The register map now covers two slaves.** The engine's register file is pinned at `0x43C00000`, range 4K. The DMA's
+control port is at `0x40400000`, range 64K.

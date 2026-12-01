@@ -52,20 +52,58 @@ create_bd_design "fwd"
 create_bd_cell -type ip -vlnv xilinx.com:ip:processing_system7:5.5 ps
 set_property -dict [list \
     CONFIG.PCW_USE_M_AXI_GP0 {1} \
-    CONFIG.PCW_USE_S_AXI_HP0 {0} \
+    CONFIG.PCW_USE_S_AXI_HP0 {1} \
     CONFIG.PCW_FPGA0_PERIPHERAL_FREQMHZ {100} \
     CONFIG.PCW_EN_CLK0_PORT {1} \
 ] [get_bd_cells ps]
 
 create_bd_cell -type module -reference fwd_top_bd fwdtop
 
+# THE DMA IS THE ONLY WAY THE STORE ARRIVES AT SPEED. The register file can write one byte per AXI-Lite transaction,
+# which caps the input at about 1,150 images per second, seventy times below the datapath. An AXI DMA in memory to
+# stream mode takes four bytes per beat from DDR and pushes them straight into the gearbox, which brings the input to
+# 34 microseconds per model load and 2.2 microseconds per image.
+create_bd_cell -type ip -vlnv xilinx.com:ip:axi_dma:7.1 dma
+set_property -dict [list \
+    CONFIG.c_include_sg {0} \
+    CONFIG.c_sg_include_stscntrl_strm {0} \
+    CONFIG.c_m_axi_mm2s_data_width {64} \
+    CONFIG.c_m_axi_s2mm_data_width {64} \
+    CONFIG.c_m_axis_mm2s_tdata_width {32} \
+    CONFIG.c_include_mm2s {1} \
+    CONFIG.c_include_s2mm {0} \
+    CONFIG.c_mm2s_burst_size {16} \
+    CONFIG.c_addr_width {32} \
+] [get_bd_cells dma]
+
+# THE DMA INTERRUPT IS LEFT UNCONNECTED. Nothing listens to it: the driver polls the status register, and wiring it to
+# the interrupt controller would add a net and a pin for no measurement. My first attempt connected it to the constant
+# cell, which put the connect line ABOVE the line that creates that cell, and Vivado reported
+# "connect_bd_net requires at least two pins/ports".
+
+# TWO SLAVES ON THE INTERCONNECT: the register file of the engine, and the DMA's control port. The DMA control port is
+# how the driver writes the source address and the byte count, so it must be addressable too.
 create_bd_cell -type ip -vlnv xilinx.com:ip:axi_interconnect:2.1 ic
-set_property -dict [list CONFIG.NUM_MI {1} CONFIG.NUM_SI {1}] [get_bd_cells ic]
+set_property -dict [list CONFIG.NUM_MI {2} CONFIG.NUM_SI {1}] [get_bd_cells ic]
 
 create_bd_cell -type ip -vlnv xilinx.com:ip:proc_sys_reset:5.0 rst
 
 connect_bd_intf_net [get_bd_intf_pins ps/M_AXI_GP0] [get_bd_intf_pins ic/S00_AXI]
 connect_bd_intf_net [get_bd_intf_pins ic/M00_AXI]   [get_bd_intf_pins fwdtop/s_axil]
+connect_bd_intf_net [get_bd_intf_pins ic/M01_AXI]   [get_bd_intf_pins dma/S_AXI_LITE]
+
+# THE DMA'S OWN DATA MASTER GOES TO DDR through the processing system's high performance port. Without this the DMA has
+# nowhere to read the store from, and Vivado reports an incomplete address path from /dma/Data_MM2S.
+# A PROTOCOL CONVERTER, because the two sides speak different versions. Vivado refused the direct net with
+# "[BD 41-1285] The protocols of the interfaces '/dma/M_AXI_MM2S'(AXI4) and '/ps/S_AXI_HP0'(AXI3) are incompatible".
+# The processing system's high performance port is AXI3 and the DMA's data master is AXI4.
+create_bd_cell -type ip -vlnv xilinx.com:ip:axi_protocol_converter:2.1 pc
+set_property -dict [list CONFIG.MI_PROTOCOL {AXI3}] [get_bd_cells pc]
+connect_bd_intf_net [get_bd_intf_pins dma/M_AXI_MM2S] [get_bd_intf_pins pc/S_AXI]
+connect_bd_intf_net [get_bd_intf_pins pc/M_AXI]        [get_bd_intf_pins ps/S_AXI_HP0]
+
+# THE DATA PATH. The DMA reads DDR and the gearbox turns four bytes per beat into the store's byte stream.
+connect_bd_intf_net [get_bd_intf_pins dma/M_AXIS_MM2S] [get_bd_intf_pins fwdtop/s_axis]
 
 connect_bd_net [get_bd_pins ps/FCLK_CLK0]              [get_bd_pins ps/M_AXI_GP0_ACLK]
 connect_bd_net [get_bd_pins ps/FCLK_CLK0]              [get_bd_pins ic/ACLK]
@@ -77,6 +115,28 @@ connect_bd_net [get_bd_pins ps/FCLK_RESET0_N]          [get_bd_pins rst/ext_rese
 connect_bd_net [get_bd_pins rst/interconnect_aresetn]  [get_bd_pins ic/ARESETN]
 connect_bd_net [get_bd_pins rst/peripheral_aresetn]    [get_bd_pins ic/S00_ARESETN]
 connect_bd_net [get_bd_pins rst/peripheral_aresetn]    [get_bd_pins ic/M00_ARESETN]
+connect_bd_net [get_bd_pins rst/peripheral_aresetn]    [get_bd_pins ic/M01_ARESETN]
+
+# THE DMA CLOCKS. Vivado refused the design with "[BD 41-758] The following clock pins are not connected to a valid
+# clock source" until these three nets existed: one for the register side, one for the memory side, and the reset.
+connect_bd_net [get_bd_pins ps/FCLK_CLK0]              [get_bd_pins ic/M01_ACLK]
+connect_bd_net [get_bd_pins ps/FCLK_CLK0]              [get_bd_pins dma/s_axi_lite_aclk]
+connect_bd_net [get_bd_pins ps/FCLK_CLK0]              [get_bd_pins dma/m_axi_mm2s_aclk]
+connect_bd_net [get_bd_pins ps/FCLK_CLK0]              [get_bd_pins ps/S_AXI_HP0_ACLK]
+connect_bd_net [get_bd_pins rst/peripheral_aresetn]    [get_bd_pins dma/axi_resetn]
+# CONDITIONAL, because the protocol converter carries a different set of clock and reset pins depending on its options
+# and the part, and a hard coded name that does not exist stops the whole build with
+# "connect_bd_net requires at least two pins/ports". Every pin that exists gets a clock.
+foreach p {aclk s_axi_aclk m_axi_aclk} {
+    if {[llength [get_bd_pins -quiet pc/$p]]} {
+        connect_bd_net [get_bd_pins ps/FCLK_CLK0] [get_bd_pins pc/$p]
+    }
+}
+foreach p {aresetn s_axi_aresetn m_axi_aresetn} {
+    if {[llength [get_bd_pins -quiet pc/$p]]} {
+        connect_bd_net [get_bd_pins rst/peripheral_aresetn] [get_bd_pins pc/$p]
+    }
+}
 
 # THE CLEAR INPUT IS HELD LOW AND THE DRIVER CLEARS THROUGH THE CTRL REGISTER, which is the port the register map
 # gives. Tying it through a reset would clear the register file on every interconnect reset and lose the setup.
@@ -88,6 +148,11 @@ connect_bd_net [get_bd_pins gnd/dout] [get_bd_pins fwdtop/clr]
 # outside the processing system's window, and the block design warned `no valid addressing path exists` and then
 # excluded the slave from every path. 0x43C0_0000 is the usual place for a custom AXI4-Lite slave on this part and it
 # sits inside the 1G aperture the master provides.
+# THE DMA'S DATA MASTER MUST BE ABLE TO REACH DDR. The processing system's high performance port is 64 bits wide, so
+# the DMA's memory side is set to 64 while its stream side stays 32, and the DDR segment is assigned into the DMA's own
+# address space. Without this Vivado warns "[BD 41-1356] Slave segment HP0_DDR_LOWOCM is not assigned".
+assign_bd_address -target_address_space [get_bd_addr_spaces dma/Data_MM2S] [get_bd_addr_segs ps/S_AXI_HP0/HP0_DDR_LOWOCM]
+assign_bd_address -offset 0x40400000 -range 64K -target_address_space [get_bd_addr_spaces ps/Data] [get_bd_addr_segs dma/S_AXI_LITE/Reg]
 assign_bd_address -offset 0x43C00000 -range 4K \
     -target_address_space [get_bd_addr_spaces ps/Data] \
     [get_bd_addr_segs fwdtop/s_axil/reg0] -force
