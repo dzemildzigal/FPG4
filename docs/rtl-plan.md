@@ -1157,3 +1157,49 @@ is now **proven good** and the fault is in the arithmetic or in the store's word
 **Instruments left in the design, and they are permanent features, not scaffolding.** `0x44` phase, `0x48` store words,
 `0x4C` store strobes, `0x50` accepted stream bytes, `0x54` completed writes, `0x58` last decoded address. Without them
 this day would have been guesswork; with them each fault named itself.
+
+## 5.26 Jobs one, two and three. What is proven on silicon, 2026-12-01
+
+**Job one, does the store hold what was sent.** Yes. `STORE_WORDS_BAD 0 of 22`. Every one of the twenty two blocks is
+read back through `0x5C`, `0x60`, `0x64` and `0x68` and compared against the bytes of `vec_fwd_store.txt`, packed the way
+`tile_mem` packs its word. **Job three is answered by the same measurement:** `dma_bridge`'s nibble packing is correct and
+the fault was never there.
+
+**Job two, are the lanes fed correctly.** Yes, on the first fire. `FIRST_FIRE 0x0041306c` decodes to activation scale
+65, weight scale 48, activation payload 6, weight payload 12. `vec_fwd_store.txt` block 0 is `65 6 4 ...` and block 6 is
+`48 12 2 ...`. **Exact.**
+
+**The fire count now matches the model.** Twelve on silicon and twelve in simulation. Before the fix silicon fired one
+hundred and forty four times, twelve cases' worth, because the `start` bit stayed high for as long as the processing
+system took to issue the next write and the sequencer read a fresh start every clock.
+
+**What the accumulator holds, and the difference that remains.**
+
+| Element | Model | Silicon |
+|-|-:|-:|
+| m 0 n 0 | **−1** | **−1** |
+| m 0 n 1 | 0 | −5 |
+| m 0 n 2 | −2 | 0 |
+| m 0 n 3 | 1 | 0 |
+
+Lane zero agrees. **Lanes one to three do not.** The model's four numbers are the difference between the bias line
+`3750 -39 2771 -1583` and the expected element line `3749 -39 2769 -1582`, and the simulator writes exactly
+`-1 0 -2 1`, so those four numbers are the true accumulators.
+
+**Two defects found by doing this, both mine or both in the harness.**
+
+| Defect | Effect |
+|-|-|
+| the vector file puts the ANSWER in the bias | the GEMM contributes about three counts to a result of three thousand seven hundred and forty nine, so the gate cannot see a GEMM fault |
+| the bias has no path from the processing system | `fwd_top` ties `bw_en` to zero and `bw_data` to zero, so the board cannot reproduce the simulator's comparison at all |
+
+**And three faults of mine during the day, on the record.**
+
+| Fault | Consequence |
+|-|-|
+| I did not copy two builds to the board and read registers that did not exist there | two rounds of meaningless zeros |
+| the engine instance in `fwd_top` was missing nine ports, including `.d_p_exp` | every new read back read zero, and the descriptor's point never reached the engine |
+| I wrote the comment for the START self clear and left the branch body empty | the bit never cleared, one hundred and forty four fires |
+
+`rtl/check_ports.py` now catches the second of those: it compares every instance against its module's port list and fails
+on a missing or unknown connection. It passes on every file and every bench.

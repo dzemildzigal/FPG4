@@ -49,6 +49,10 @@ module tb_fwd_engine
   logic [AW-1:0]             o_addr_out;
   logic signed [ACC_W-1:0]   o_data[LANES];
   logic [7:0]                fires;
+  logic [31:0]               fires32;
+  logic [31:0]               wr_pulses;
+  logic [31:0]               bridge_bytes;
+  logic [2:0]                phase_dbg;
   logic                      acc_we_seen;
   int                        acc_writes = 0;
   int                        M_ELEM = 3, groups_dbg = 2;
@@ -70,7 +74,10 @@ module tb_fwd_engine
       .words_loaded(words_loaded), .d_kb(d_kb), .d_n(d_n), .d_m(d_m), .d_ac_base(d_ac_base),
       .d_wc_base(d_wc_base), .start(start), .busy(busy), .done(done), .bw_en(bw_en), .bw_addr(bw_addr),
       .bw_data(bw_data), .o_req(o_req), .o_addr(o_addr), .o_valid(o_valid), .o_addr_out(o_addr_out),
-      .o_data(o_data), .fires(fires), .acc_we_seen(acc_we_seen));
+      .o_data(o_data), .fires(fires), .acc_we_seen(acc_we_seen),
+      // the read back ports: the bench drives the debug request low and watches the two counters
+      .dbg_addr('0), .dbg_req(1'b0), .dbg_word(), .raw_acc(), .fires32(fires32),
+      .wr_pulses(wr_pulses), .first_fire(), .bridge_bytes(bridge_bytes), .tick_eng(), .phase(phase_dbg));
 
   always @(posedge clk) if (acc_we_seen) acc_writes++;
 
@@ -199,7 +206,8 @@ module tb_fwd_engine
         if (guard > 200000) $fatal(1, "%s: done never arrived", NAME);
       end
     end
-    $display("NOTE %s done after %0d clocks, %0d fires, %0d accumulator writes", NAME, $time / 10, fires, acc_writes);
+    $display("NOTE %s done after %0d clocks, %0d fires, %0d accumulator writes, %0d fires at full width, %0d store writes, %0d bridge bytes",
+             NAME, $time / 10, fires, acc_writes, fires32, wr_pulses, bridge_bytes);
     // THE READ BACK IS THE TRUTH, NOT A PEEK INTO A MEMORY. That peek named a signal that does not exist in that
     // shape, so it printed zeros and told me nothing. What is needed is the write side: every store write, with its
     // address and its four values, so a wrong element can be traced to the tile that produced it.

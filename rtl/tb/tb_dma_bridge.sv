@@ -33,7 +33,7 @@ module tb_dma_bridge
 
   dma_bridge #(.AW(AW)) dut (.clk(clk), .clr(clr), .base_addr(BASE), .s_valid(s_valid), .s_data(s_data),
                              .s_ready(s_ready), .wr_en(wr_en), .wr_addr(wr_addr), .wr_block(wr_block),
-                             .wr_scale(wr_scale), .words(words));
+                             .wr_scale(wr_scale), .words(words), .nbytes());
 
   always #5 clk = ~clk;
 

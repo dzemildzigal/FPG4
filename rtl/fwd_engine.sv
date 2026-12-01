@@ -53,6 +53,20 @@ module fwd_engine
     output logic                    o_valid,
     output logic [AW-1:0]           o_addr_out,
     output logic signed [ACC_W-1:0] o_data[LANES],
+
+    // THE THREE READ BACK PORTS. `dbg_word` is one store word exactly as the tile memory holds it, so the packing can
+    // be checked against the bytes that were sent. `raw_acc` is one accumulator lane before the bias and before the
+    // way out, so a wrong answer names itself as arithmetic or as the output stage. `fires32` counts sequencer fires
+    // without the eight bit wrap of the bench port.
+    input  logic [AW-1:0]           dbg_addr,
+    input  logic                    dbg_req,
+    output logic [71:0]             dbg_word,
+    output logic signed [ACC_W-1:0] raw_acc,
+    output logic [31:0]             fires32,
+    output logic [31:0]             wr_pulses,
+    output logic [31:0]             first_fire,
+    output logic [31:0]             bridge_bytes,
+    output logic [31:0]             tick_eng,
     output logic [7:0]              fires,      // how many fires the sequencer issued, for the bench
     output logic [2:0]              phase,      // the sequencer phase, for the bench
     output logic                    acc_we_seen // one pulse per accumulator write, for the bench
@@ -64,6 +78,8 @@ module fwd_engine
     payload_t      wr_block[BLOCK];
     scale_t        wr_scale;
 
+    logic          seq_rd_en;
+    logic [AW-1:0] seq_rd_addr;
     logic          rd_en;
     logic [AW-1:0] rd_addr;
     payload_t      rd_block[BLOCK];
@@ -71,11 +87,60 @@ module fwd_engine
 
     dma_bridge #(.AW(AW)) u_bridge (
         .clk(clk), .clr(clr), .base_addr(base_addr), .s_valid(s_valid), .s_data(s_data), .s_ready(s_ready),
-        .wr_en(wr_en), .wr_addr(wr_addr), .wr_block(wr_block), .wr_scale(wr_scale), .words(words_loaded));
+        .wr_en(wr_en), .wr_addr(wr_addr), .wr_block(wr_block), .wr_scale(wr_scale), .words(words_loaded),
+        .nbytes(bridge_bytes));
 
     tile_mem #(.DEPTH(DEPTH), .AW(AW)) u_tile (
         .clk(clk), .wr_en(wr_en), .wr_addr(wr_addr), .wr_block(wr_block), .wr_scale(wr_scale),
         .rd_en(rd_en), .rd_addr(rd_addr), .rd_block(rd_block), .rd_scale(rd_scale));
+
+    // THE TICK INSIDE THE ENGINE. Its only job is to prove which source this netlist came from.
+    always_ff @(posedge clk) tick_eng <= tick_eng + 32'd1;
+
+    // ------------------------------------------------------------------ reading the store back
+    // ONE READ PORT, TWO OWNERS. The sequencer owns the tile read during a run. A debug read borrows it for one clock
+    // and nothing else reads the store at that time, because a run has finished before the processing system asks. The
+    // word is packed here exactly as `tile_mem` packs its write word, so a comparison against the sent bytes is direct.
+    assign rd_en   = dbg_req | seq_rd_en;
+    assign rd_addr = dbg_req ? dbg_addr : seq_rd_addr;
+
+    logic dbg_req_d;
+    always_ff @(posedge clk) begin
+        if (clr) dbg_req_d <= 1'b0;
+        else     dbg_req_d <= dbg_req;
+    end
+
+    always_ff @(posedge clk) begin
+        if (dbg_req_d) begin
+            dbg_word[7:0] <= rd_scale;
+            for (int i = 0; i < BLOCK; i++) begin
+                dbg_word[8 + 4*i +: 4] <= rd_block[i];
+            end
+        end
+    end
+
+    // DID THE STORE EVER GET WRITTEN, AND WITH WHAT. The bridge counted twenty two words, but a count of gathered words
+    // is not a count of memory writes, and a gathered word of zeros writes zeros. These two answer both.
+    always_ff @(posedge clk) begin
+        if (clr) begin
+            wr_pulses <= '0;
+        end else if (wr_en) begin
+            wr_pulses <= wr_pulses + 32'd1;
+        end
+    end
+
+    // WHAT THE LANE SAW ON THE FIRST FIRE. The store is proven good through the debug read and the fire count matches
+    // the model, so the next question is whether the lane is fed from the same words. This captures the first fire's two
+    // scale codes and the first payload of each block, all four lanes share them. Nothing else in the design reads it.
+    logic first_done;
+    always_ff @(posedge clk) begin
+        if (clr) begin
+            first_done <= 1'b0;
+        end else if (lane_valid && !first_done) begin
+            first_fire <= {sc_a[0], sc_w[0], ia[0][0], iw[0][0]};
+            first_done <= 1'b1;
+        end
+    end
 
     // ------------------------------------------------------------------ the lanes and the sequencer
     logic                     lane_clr, lane_valid, acc_valid;
@@ -92,7 +157,7 @@ module fwd_engine
 
     forward_seq #(.LANES(LANES), .AW(AW)) u_seq (
         .clk(clk), .clr(clr), .start(start), .kb_count(d_kb), .n_count(d_n), .m_count(d_m),
-        .ac_base(d_ac_base), .wc_base(d_wc_base), .rd_en(rd_en), .rd_addr(rd_addr),
+        .ac_base(d_ac_base), .wc_base(d_wc_base), .rd_en(seq_rd_en), .rd_addr(seq_rd_addr),
         .rd_block(rd_block), .rd_scale(rd_scale), .lane_clr(lane_clr), .lane_valid(lane_valid),
         .ia(ia), .iw(iw), .sc_a(sc_a), .sc_w(sc_w), .acc_valid(acc_valid),
         .acc_we(acc_we), .acc_addr(acc_addr), .busy(busy), .done(done), .fires(fires), .phase(phase));
@@ -126,5 +191,26 @@ module fwd_engine
     out_path #(.AW(AW), .LANES(LANES)) u_out (
         .clk(clk), .clr(clr), .req(req_d), .req_addr(o_addr), .bias(bias_rd), .acc(acc_rd),
         .o_valid(o_valid), .o_addr(o_addr_out), .o_data(o_data));
+
+    // THE LANE'S OWN FIRST SUM. The store read back is the accumulator store, which is one stage later. This takes the
+    // lane array's output on its first write, so a wrong number here is the lane and a right number here is the store.
+    logic acc_seen;
+    always_ff @(posedge clk) begin
+        if (clr) begin
+            acc_seen <= 1'b0;
+        end else if (acc_we && !acc_seen) begin
+            raw_acc  <= acc[0];
+            acc_seen <= 1'b1;
+        end
+    end
+
+    // THE FIRE COUNT AT FULL WIDTH. One fire is one `lane_valid`, so this counts the same event without wrapping.
+    always_ff @(posedge clk) begin
+        if (clr) begin
+            fires32 <= '0;
+        end else if (lane_valid) begin
+            fires32 <= fires32 + 32'd1;
+        end
+    end
 
 endmodule

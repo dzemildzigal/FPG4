@@ -42,7 +42,8 @@ module dma_bridge
     output logic [AW-1:0]   wr_addr,
     output payload_t         wr_block[BLOCK],
     output scale_t           wr_scale,
-    output logic [31:0]     words                      // how many tile words have been written since clr
+    output logic [31:0]     words,                     // how many tile words have been written since clr
+    output logic [31:0]     nbytes                      // how many bytes this block took, counted inside it
 );
 
     localparam int unsigned BEATS = BLOCK + 1;          // sixteeen payloads then one scale
@@ -53,6 +54,7 @@ module dma_bridge
     logic [AW-1:0]      addr;
     logic [31:0]        nwords;
     logic               busy;                            // 1 on the clock a word is written
+    logic [31:0]        nbytes_q;
 
     assign s_ready = ~busy;
 
@@ -63,10 +65,12 @@ module dma_bridge
             sc     <= '0;
             addr   <= base_addr;
             nwords <= 32'd0;
+            nbytes_q <= 32'd0;
             busy   <= 1'b0;
         end else begin
             busy <= 1'b0;
             if (s_valid & s_ready) begin
+                nbytes_q <= nbytes_q + 32'd1;
                 if (cnt < 5'(BLOCK)) begin
                     sh  <= {s_data[3:0], sh[4*BLOCK-1:4]};   // the new nibble on top, the oldest at the bottom
                     cnt <= cnt + 5'd1;
@@ -85,6 +89,7 @@ module dma_bridge
     // The address is the one of the block just completed, so the write happens with the register still holding it.
     assign wr_addr = addr - 1'b1;
     assign words   = nwords;
+    assign nbytes  = nbytes_q;
 
     always_comb begin
         for (int i = 0; i < BLOCK; i++) begin

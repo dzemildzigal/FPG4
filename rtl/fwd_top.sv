@@ -85,6 +85,32 @@ module fwd_top
     logic [31:0] words_loaded;
     logic [31:0] st_pulses;      // declared here because the register file reads it
     logic [31:0] acc_bytes;
+
+    // A FREE RUNNING TICK ON EACH SIDE OF THE MODULE BOUNDARY. `tick_top` is here and `tick_eng` is inside the engine.
+    // If one moves and the other stays at zero, the engine in the bitstream is older than the source and the fault is in
+    // the build, not in the logic. This is a measurement of the build, not a feature.
+    logic [31:0] tick_top;
+    always_ff @(posedge clk) tick_top <= tick_top + 32'd1;
+
+    // HOW MANY TIMES WAS THE RUN ASKED FOR, AND HOW MANY TIMES WAS THE ENGINE CLEARED. Twelve fires is a case. One
+    // hundred and forty four fires is a case run twelve times, and only two things can ask for that: a `start` that
+    // stays high, or a `clr` that keeps restarting the walk.
+    logic [7:0] start_pulses, clr_pulses;
+    always_ff @(posedge clk) begin
+        if (start)   start_pulses <= start_pulses + 8'd1;
+        if (eng_clr) clr_pulses   <= clr_pulses + 8'd1;
+    end
+
+    // the three read back wires between the engine and the register file
+    logic [71:0]             dbg_word;
+    logic signed [ACC_W-1:0] raw_acc;
+    logic [31:0]             fires32;
+    logic [31:0]             wr_pulses;
+    logic [31:0]             first_fire;
+    logic [31:0]             bridge_bytes;
+    logic [31:0]             tick_eng;
+    logic [AW-1:0]           dbg_addr;
+    logic                    dbg_req;
     logic        o_valid;
     logic [AW-1:0] o_addr_out;
 
@@ -101,7 +127,10 @@ module fwd_top
         .start(start), .eng_clr(eng_clr), .busy(busy), .done(done), .acc_we_seen(acc_we_seen), .fires(fires), .phase(phase),
         .st_we(st_we), .st_addr(st_addr), .st_data(st_data),
         .o_req(o_req), .o_addr(o_addr), .o_data(o_data), .o_valid(o_valid), .words_loaded(words_loaded),
-        .st_pulses(st_pulses), .acc_bytes(acc_bytes));
+        .st_pulses(st_pulses), .acc_bytes(acc_bytes),
+        .dbg_word(dbg_word), .raw_acc(raw_acc), .fires32(fires32), .dbg_addr(dbg_addr), .dbg_req(dbg_req),
+        .wr_pulses(wr_pulses), .first_fire(first_fire), .bridge_bytes(bridge_bytes), .tick_eng(tick_eng), .tick_top(tick_top),
+        .start_pulses(start_pulses), .clr_pulses(clr_pulses));
 
     // THE STORE LOAD IS ONE BYTE AT A TIME, AND THE BRIDGE ASSIGNS THE ADDRESSES. The engine's stream takes the
     // sixteen payload codes first and then the scale code, seventeen bytes per block, and `dma_bridge` counts them.
@@ -161,6 +190,8 @@ module fwd_top
         .start(start), .busy(busy), .done(done),
         .bw_en(bw_en), .bw_addr(bw_addr), .bw_data(bw_data),
         .o_req(o_req), .o_addr(o_addr), .o_valid(o_valid), .o_addr_out(o_addr_out), .o_data(o_data),
-        .fires(fires), .phase(phase), .acc_we_seen(acc_we_seen));
+        .fires(fires), .phase(phase), .acc_we_seen(acc_we_seen),
+        .dbg_addr(dbg_addr), .dbg_req(dbg_req), .dbg_word(dbg_word), .raw_acc(raw_acc), .fires32(fires32),
+        .wr_pulses(wr_pulses), .first_fire(first_fire), .bridge_bytes(bridge_bytes), .tick_eng(tick_eng));
 
 endmodule

@@ -94,7 +94,19 @@ module axil_regs
     input  logic                    o_valid,
     input  logic [31:0]             words_loaded,
     input  logic [31:0]             st_pulses,
-    input  logic [31:0]             acc_bytes
+    input  logic [31:0]             acc_bytes,
+    input  logic [71:0]             dbg_word,
+    input  logic signed [ACC_W-1:0] raw_acc,
+    input  logic [31:0]             fires32,
+    input  logic [31:0]             wr_pulses,
+    input  logic [31:0]             first_fire,
+    input  logic [31:0]             bridge_bytes,
+    input  logic [31:0]             tick_eng,
+    input  logic [31:0]             tick_top,
+    input  logic [7:0]              start_pulses,
+    input  logic [7:0]              clr_pulses,
+    output logic [AW-1:0]           dbg_addr,
+    output logic                    dbg_req
 );
 
     localparam logic [31:0] ID_VALUE = 32'h4650_4734;   // "FPG4"
@@ -152,13 +164,20 @@ module axil_regs
     logic [31:0] dw_count;
     logic [6:0]  aw_last;
 
+    // THE STORE READ BACK. Writing `0x5C` sets the block index and asks the engine for that one store word. The word
+    // itself is read from the three registers above the window, because it is seventy two bits.
+    logic [AW-1:0] dbg_addr_r;
+    logic          dbg_pend;
+
     always_ff @(posedge clk) begin
         if (clr) begin
             s_axil_bvalid <= 1'b0;
             st_pend       <= 1'b0;
             req_pend      <= 1'b0;
-            dw_count <= '0;
-            aw_last  <= '0;
+            dw_count  <= '0;
+            aw_last   <= '0;
+            dbg_addr_r <= '0;
+            dbg_pend   <= 1'b0;
             for (int i = 0; i < 16; i++) regs[i] <= '0;
         end else begin
             // BVALID IS HELD UNTIL BREADY. AXI requires it, and pulsing it for one clock drops the response
@@ -169,22 +188,37 @@ module axil_regs
             else if (s_axil_bvalid && s_axil_bready)       s_axil_bvalid <= 1'b0;
             st_pend       <= 1'b0;
             req_pend      <= 1'b0;
+            dbg_pend      <= 1'b0;
             if (do_write) begin
                 // BYTE STROBES ARE HONOURED, because a driver that writes one byte must not clear the other three.
-                for (int b = 0; b < 4; b++) begin
-                    if (w_strb_q[b]) regs[aw_addr_q[5:2]][8*b+:8] <= w_data_q[8*b+:8];
+                if (!aw_addr_q[6]) begin
+                    for (int b = 0; b < 4; b++) begin
+                        if (w_strb_q[b]) regs[aw_addr_q[5:2]][8*b+:8] <= w_data_q[8*b+:8];
+                    end
                 end
                 // THE TWO PULSES. Writing the store data loads one store word, and writing the accumulator select
                 // asks the engine for one output word. Each pulse is one clock wide and follows its write by one.
                 dw_count <= dw_count + 32'd1;
                 aw_last  <= aw_addr_q;
-                st_pend  <= (aw_addr_q[5:2] == 6'd10);
-                req_pend <= (aw_addr_q[5:2] == 6'd12);
+                st_pend    <= (aw_addr_q == 7'h28);
+                req_pend   <= (aw_addr_q == 7'h30);
+                dbg_addr_r <= w_data_q[AW-1:0];
+                dbg_pend   <= (aw_addr_q == 7'h5C);
+            end else if (regs[1][0]) begin
+                // START IS A COMMAND, NOT A LEVEL, SO IT CLEARS ITSELF. The processing system holds the bit high for
+                // as long as it takes to issue the next write, which is microseconds, and the sequencer read that as
+                // a fresh run every clock. Measured on silicon: one hundred and fifty six fires where the model gives
+                // twelve, and every accumulator overwritten many times, so every output read near zero. One clock
+                // later the bit is zero and the run happens once. `clr` stays a level on purpose: a reset held by
+                // software is a reset.
+                regs[1][0] <= 1'b0;
             end
         end
     end
 
-    assign st_we   = st_pend;
+    assign st_we    = st_pend;
+    assign dbg_addr = dbg_addr_r;
+    assign dbg_req  = dbg_pend;
     assign st_addr = regs[9][AW-1:0];
     assign st_data = w_data_q;
 
@@ -252,6 +286,15 @@ module axil_regs
         else if (ar_addr_q == 7'h50)      s_axil_rdata = acc_bytes;
         else if (ar_addr_q == 7'h54)      s_axil_rdata = dw_count;
         else if (ar_addr_q == 7'h58)      s_axil_rdata = {25'd0, aw_last};
+        else if (ar_addr_q == 7'h5C)      s_axil_rdata = {{(32-AW){1'b0}}, dbg_addr_r};
+        else if (ar_addr_q == 7'h60)      s_axil_rdata = dbg_word[31:0];
+        else if (ar_addr_q == 7'h64)      s_axil_rdata = dbg_word[63:32];
+        else if (ar_addr_q == 7'h68)      s_axil_rdata = {24'd0, dbg_word[71:64]};
+        else if (ar_addr_q == 7'h6C)      s_axil_rdata = raw_acc[31:0];
+        else if (ar_addr_q == 7'h70)      s_axil_rdata = {{(32-ACC_W+32){1'b0}}, raw_acc[ACC_W-1:32]};
+        else if (ar_addr_q == 7'h74)      s_axil_rdata = fires32;
+        else if (ar_addr_q == 7'h78)      s_axil_rdata = {clr_pulses, start_pulses, tick_eng[7:0], tick_top[7:0]};
+        else if (ar_addr_q == 7'h7C)      s_axil_rdata = first_fire;
         else if (ar_addr_q[5:2] == 6'd0)  s_axil_rdata = ID_VALUE;
         else if (ar_addr_q[5:2] == 6'd2)  s_axil_rdata = {29'd0, acc_we_seen, done, busy};
         else if (ar_addr_q[5:2] == 6'd11) s_axil_rdata = {24'd0, fires};
