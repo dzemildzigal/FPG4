@@ -48,7 +48,7 @@ module axil_regs
     input  logic        clk,
     input  logic        clr,
 
-    input  logic [6:0]  s_axil_awaddr,
+    input  logic [7:0]  s_axil_awaddr,
     // PROT IS MAPPED BUT UNUSED. The standard calls it the protection type and it marks a privileged or secure
     // access. This slave has one address space and one page, so there is nothing to protect and the bits are dropped.
     input  logic [2:0]  s_axil_awprot,
@@ -61,7 +61,7 @@ module axil_regs
     output logic [1:0]  s_axil_bresp,
     output logic        s_axil_bvalid,
     input  logic        s_axil_bready,
-    input  logic [6:0]  s_axil_araddr,
+    input  logic [7:0]  s_axil_araddr,
     input  logic [2:0]  s_axil_arprot,
     input  logic        s_axil_arvalid,
     output logic        s_axil_arready,
@@ -98,6 +98,7 @@ module axil_regs
     input  logic [71:0]             dbg_word,
     input  logic signed [ACC_W-1:0] raw_acc,
     input  logic [31:0]             fires32,
+    input  logic [31:0]             acc_stats,
     input  logic [31:0]             wr_pulses,
     input  logic [31:0]             first_fire,
     input  logic [31:0]             bridge_bytes,
@@ -106,7 +107,12 @@ module axil_regs
     input  logic [7:0]              start_pulses,
     input  logic [7:0]              clr_pulses,
     output logic [AW-1:0]           dbg_addr,
-    output logic                    dbg_req
+    output logic                    dbg_req,
+
+    // the bias, four accumulators at a time, written by the processing system before a layer runs
+    output logic                    bw_en,
+    output logic [AW-1:0]           bw_addr,
+    output logic signed [ACC_W-1:0] bw_data[LANES]
 );
 
     localparam logic [31:0] ID_VALUE = 32'h4650_4734;   // "FPG4"
@@ -116,7 +122,7 @@ module axil_regs
     // ------------------------------------------------------------------ the two handshakes
     // The address and the data of a write arrive on two channels, so the slave holds whichever came first.
     logic        aw_held, w_held;
-    logic [6:0]  aw_addr_q;
+    logic [7:0]  aw_addr_q;
     logic [31:0] w_data_q;
     logic [3:0]  w_strb_q;
 
@@ -162,12 +168,19 @@ module axil_regs
     // `fwd_top` stayed at zero, so the next question is whether `do_write` fires at all and what address it saw. These
     // two words answer it from inside the block that makes the decision.
     logic [31:0] dw_count;
-    logic [6:0]  aw_last;
+    logic [7:0]  aw_last;
 
     // THE STORE READ BACK. Writing `0x5C` sets the block index and asks the engine for that one store word. The word
     // itself is read from the three registers above the window, because it is seventy two bits.
     logic [AW-1:0] dbg_addr_r;
     logic          dbg_pend;
+
+    // THE BIAS HAS A PATH FROM THE PROCESSING SYSTEM. It was tied to zero in `fwd_top`, so a board run could never
+    // reproduce the simulator's comparison: the engine's answer was the accumulator alone, and the vector file's
+    // expected element is the accumulator plus the bias. Measured, every element differed by exactly its bias.
+    logic                    bias_pend;
+    logic [AW-1:0]           bias_addr_r;
+    logic signed [ACC_W-1:0] bias_d[LANES];
 
     always_ff @(posedge clk) begin
         if (clr) begin
@@ -178,6 +191,9 @@ module axil_regs
             aw_last   <= '0;
             dbg_addr_r <= '0;
             dbg_pend   <= 1'b0;
+            bias_pend  <= 1'b0;
+            bias_addr_r <= '0;
+            for (int k = 0; k < LANES; k++) bias_d[k] <= '0;
             for (int i = 0; i < 16; i++) regs[i] <= '0;
         end else begin
             // BVALID IS HELD UNTIL BREADY. AXI requires it, and pulsing it for one clock drops the response
@@ -189,9 +205,10 @@ module axil_regs
             st_pend       <= 1'b0;
             req_pend      <= 1'b0;
             dbg_pend      <= 1'b0;
+            bias_pend     <= 1'b0;
             if (do_write) begin
                 // BYTE STROBES ARE HONOURED, because a driver that writes one byte must not clear the other three.
-                if (!aw_addr_q[6]) begin
+                if (!aw_addr_q[7]) begin
                     for (int b = 0; b < 4; b++) begin
                         if (w_strb_q[b]) regs[aw_addr_q[5:2]][8*b+:8] <= w_data_q[8*b+:8];
                     end
@@ -200,10 +217,18 @@ module axil_regs
                 // asks the engine for one output word. Each pulse is one clock wide and follows its write by one.
                 dw_count <= dw_count + 32'd1;
                 aw_last  <= aw_addr_q;
-                st_pend    <= (aw_addr_q == 7'h28);
-                req_pend   <= (aw_addr_q == 7'h30);
+                st_pend    <= (aw_addr_q == 8'h28);
+                req_pend   <= (aw_addr_q == 8'h30);
                 dbg_addr_r <= w_data_q[AW-1:0];
-                dbg_pend   <= (aw_addr_q == 7'h5C);
+                dbg_pend   <= (aw_addr_q == 8'h5C);
+                // THE BIAS WINDOW. One address register, eight data registers, two per lane, and a write that pulses
+                // the engine's bias strobe for one clock. Nothing else touches the bias store.
+                if (aw_addr_q == 8'h80) bias_addr_r <= w_data_q[AW-1:0];
+                if (aw_addr_q == 8'hA4) bias_pend   <= 1'b1;
+                for (int k = 0; k < LANES; k++) begin
+                    if (aw_addr_q == 8'h84 + 8'd8*k) bias_d[k][31:0]          <= w_data_q;
+                    if (aw_addr_q == 8'h88 + 8'd8*k) bias_d[k][ACC_W-1:32]    <= w_data_q[15:0];
+                end
             end else if (regs[1][0]) begin
                 // START IS A COMMAND, NOT A LEVEL, SO IT CLEARS ITSELF. The processing system holds the bit high for
                 // as long as it takes to issue the next write, which is microseconds, and the sequencer read that as
@@ -219,6 +244,9 @@ module axil_regs
     assign st_we    = st_pend;
     assign dbg_addr = dbg_addr_r;
     assign dbg_req  = dbg_pend;
+    assign bw_en    = bias_pend;
+    assign bw_addr  = bias_addr_r;
+    assign bw_data  = bias_d;
     assign st_addr = regs[9][AW-1:0];
     assign st_data = w_data_q;
 
@@ -238,7 +266,7 @@ module axil_regs
     // ------------------------------------------------------------------ the read channel
     assign s_axil_arready = !s_axil_rvalid;
 
-    logic [6:0] ar_addr_q;
+    logic [7:0] ar_addr_q;
 
     // THE ACCUMULATOR ANSWER IS LATCHED, BECAUSE IT IS ONLY VALID FOR ONE CLOCK.
     //
@@ -277,24 +305,24 @@ module axil_regs
         // THE TWO ADDRESSES ABOVE THE SIXTEEN WORD WINDOW ARE TESTED FIRST, ON THE FULL ADDRESS. Testing them after
         // the `[5:2]` cases was a fault, because 0x40 has bits [5:2] equal to zero and hit the identifier branch: the
         // read of lane 3 returned 0x46504734 on silicon. The same would have happened to 0x44.
-        if      (ar_addr_q == 7'h40)      s_axil_rdata = out_q[3][31:0];
-        else if (ar_addr_q == 7'h44)      s_axil_rdata = {29'd0, phase_q};
+        if      (ar_addr_q == 8'h40)      s_axil_rdata = out_q[3][31:0];
+        else if (ar_addr_q == 8'h44)      s_axil_rdata = {29'd0, phase_q};
         // HOW MANY STORE WORDS THE BRIDGE HAS COUNTED. This is the number that says whether a load arrived at all,
         // and it is the first thing to read when the engine answers zero.
-        else if (ar_addr_q == 7'h48)      s_axil_rdata = words_loaded;
-        else if (ar_addr_q == 7'h4C)      s_axil_rdata = st_pulses;
-        else if (ar_addr_q == 7'h50)      s_axil_rdata = acc_bytes;
-        else if (ar_addr_q == 7'h54)      s_axil_rdata = dw_count;
-        else if (ar_addr_q == 7'h58)      s_axil_rdata = {25'd0, aw_last};
-        else if (ar_addr_q == 7'h5C)      s_axil_rdata = {{(32-AW){1'b0}}, dbg_addr_r};
-        else if (ar_addr_q == 7'h60)      s_axil_rdata = dbg_word[31:0];
-        else if (ar_addr_q == 7'h64)      s_axil_rdata = dbg_word[63:32];
-        else if (ar_addr_q == 7'h68)      s_axil_rdata = {24'd0, dbg_word[71:64]};
-        else if (ar_addr_q == 7'h6C)      s_axil_rdata = raw_acc[31:0];
-        else if (ar_addr_q == 7'h70)      s_axil_rdata = {{(32-ACC_W+32){1'b0}}, raw_acc[ACC_W-1:32]};
-        else if (ar_addr_q == 7'h74)      s_axil_rdata = fires32;
-        else if (ar_addr_q == 7'h78)      s_axil_rdata = {clr_pulses, start_pulses, tick_eng[7:0], tick_top[7:0]};
-        else if (ar_addr_q == 7'h7C)      s_axil_rdata = first_fire;
+        else if (ar_addr_q == 8'h48)      s_axil_rdata = words_loaded;
+        else if (ar_addr_q == 8'h4C)      s_axil_rdata = st_pulses;
+        else if (ar_addr_q == 8'h50)      s_axil_rdata = acc_bytes;
+        else if (ar_addr_q == 8'h54)      s_axil_rdata = dw_count;
+        else if (ar_addr_q == 8'h58)      s_axil_rdata = {25'd0, aw_last};
+        else if (ar_addr_q == 8'h5C)      s_axil_rdata = {{(32-AW){1'b0}}, dbg_addr_r};
+        else if (ar_addr_q == 8'h60)      s_axil_rdata = dbg_word[31:0];
+        else if (ar_addr_q == 8'h64)      s_axil_rdata = dbg_word[63:32];
+        else if (ar_addr_q == 8'h68)      s_axil_rdata = {24'd0, dbg_word[71:64]};
+        else if (ar_addr_q == 8'h6C)      s_axil_rdata = raw_acc[31:0];
+        else if (ar_addr_q == 8'h70)      s_axil_rdata = {{(32-ACC_W+32){1'b0}}, raw_acc[ACC_W-1:32]};
+        else if (ar_addr_q == 8'h74)      s_axil_rdata = acc_stats;
+        else if (ar_addr_q == 8'h78)      s_axil_rdata = {clr_pulses, start_pulses, tick_eng[7:0], tick_top[7:0]};
+        else if (ar_addr_q == 8'h7C)      s_axil_rdata = first_fire;
         else if (ar_addr_q[5:2] == 6'd0)  s_axil_rdata = ID_VALUE;
         else if (ar_addr_q[5:2] == 6'd2)  s_axil_rdata = {29'd0, acc_we_seen, done, busy};
         else if (ar_addr_q[5:2] == 6'd11) s_axil_rdata = {24'd0, fires};

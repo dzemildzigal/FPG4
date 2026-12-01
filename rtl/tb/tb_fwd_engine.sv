@@ -76,7 +76,7 @@ module tb_fwd_engine
       .bw_data(bw_data), .o_req(o_req), .o_addr(o_addr), .o_valid(o_valid), .o_addr_out(o_addr_out),
       .o_data(o_data), .fires(fires), .acc_we_seen(acc_we_seen),
       // the read back ports: the bench drives the debug request low and watches the two counters
-      .dbg_addr('0), .dbg_req(1'b0), .dbg_word(), .raw_acc(), .fires32(fires32),
+      .dbg_addr('0), .dbg_req(1'b0), .dbg_word(), .raw_acc(), .fires32(fires32), .acc_stats(),
       .wr_pulses(wr_pulses), .first_fire(), .bridge_bytes(bridge_bytes), .tick_eng(), .phase(phase_dbg));
 
   always @(posedge clk) if (acc_we_seen) acc_writes++;

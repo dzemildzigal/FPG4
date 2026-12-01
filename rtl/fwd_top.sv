@@ -31,7 +31,7 @@ module fwd_top
     input  logic        clr,
 
     // ------------------------------------------------------------------ AXI4-Lite from the processing system
-    input  logic [6:0]  s_axil_awaddr,
+    input  logic [7:0]  s_axil_awaddr,
     input  logic [2:0]  s_axil_awprot,
     input  logic        s_axil_awvalid,
     output logic        s_axil_awready,
@@ -42,7 +42,7 @@ module fwd_top
     output logic [1:0]  s_axil_bresp,
     output logic        s_axil_bvalid,
     input  logic        s_axil_bready,
-    input  logic [6:0]  s_axil_araddr,
+    input  logic [7:0]  s_axil_araddr,
     input  logic [2:0]  s_axil_arprot,
     input  logic        s_axil_arvalid,
     output logic        s_axil_arready,
@@ -105,6 +105,7 @@ module fwd_top
     logic [71:0]             dbg_word;
     logic signed [ACC_W-1:0] raw_acc;
     logic [31:0]             fires32;
+    logic [31:0]             acc_stats;
     logic [31:0]             wr_pulses;
     logic [31:0]             first_fire;
     logic [31:0]             bridge_bytes;
@@ -113,6 +114,12 @@ module fwd_top
     logic                    dbg_req;
     logic        o_valid;
     logic [AW-1:0] o_addr_out;
+
+    // THE BIAS COMES FROM THE REGISTER FILE, NOT FROM A TIE TO ZERO. Declared here because the register file instance
+    // below drives it.
+    logic                    bw_en;
+    logic [AW-1:0]           bw_addr;
+    logic signed [ACC_W-1:0] bw_data[LANES];
 
     axil_regs #(.AW(AW), .LANES(LANES)) u_regs (
         .clk(clk), .clr(clr),
@@ -128,9 +135,10 @@ module fwd_top
         .st_we(st_we), .st_addr(st_addr), .st_data(st_data),
         .o_req(o_req), .o_addr(o_addr), .o_data(o_data), .o_valid(o_valid), .words_loaded(words_loaded),
         .st_pulses(st_pulses), .acc_bytes(acc_bytes),
-        .dbg_word(dbg_word), .raw_acc(raw_acc), .fires32(fires32), .dbg_addr(dbg_addr), .dbg_req(dbg_req),
+        .dbg_word(dbg_word), .raw_acc(raw_acc), .fires32(fires32), .acc_stats(acc_stats), .dbg_addr(dbg_addr), .dbg_req(dbg_req),
         .wr_pulses(wr_pulses), .first_fire(first_fire), .bridge_bytes(bridge_bytes), .tick_eng(tick_eng), .tick_top(tick_top),
-        .start_pulses(start_pulses), .clr_pulses(clr_pulses));
+        .start_pulses(start_pulses), .clr_pulses(clr_pulses),
+        .bw_en(bw_en), .bw_addr(bw_addr), .bw_data(bw_data));
 
     // THE STORE LOAD IS ONE BYTE AT A TIME, AND THE BRIDGE ASSIGNS THE ADDRESSES. The engine's stream takes the
     // sixteen payload codes first and then the scale code, seventeen bytes per block, and `dma_bridge` counts them.
@@ -160,15 +168,6 @@ module fwd_top
     assign s_byte  = gb_valid ? gb_byte : st_data[7:0];
     assign gb_ready = s_ready;
 
-    // The bias, for the first light, is disabled: the bench case exercises it, the board case starts without it.
-    logic bw_en = 1'b0;
-    logic [AW-1:0] bw_addr = '0;
-    logic signed [ACC_W-1:0] bw_data[LANES];
-
-    always_comb begin
-        for (int k = 0; k < LANES; k++) bw_data[k] = '0;
-    end
-
     // THE LOAD PATH IS COUNTED SO A FAILURE NAMES ITSELF. Three numbers answer it: how many times the register strobe
     // fired, how many bytes the stream actually handed over, and how many words the bridge packed. Zero everywhere
     // means the write never reached the strobe. Strobe without accepted bytes means the bridge held `s_ready` low.
@@ -191,7 +190,7 @@ module fwd_top
         .bw_en(bw_en), .bw_addr(bw_addr), .bw_data(bw_data),
         .o_req(o_req), .o_addr(o_addr), .o_valid(o_valid), .o_addr_out(o_addr_out), .o_data(o_data),
         .fires(fires), .phase(phase), .acc_we_seen(acc_we_seen),
-        .dbg_addr(dbg_addr), .dbg_req(dbg_req), .dbg_word(dbg_word), .raw_acc(raw_acc), .fires32(fires32),
+        .dbg_addr(dbg_addr), .dbg_req(dbg_req), .dbg_word(dbg_word), .raw_acc(raw_acc), .fires32(fires32), .acc_stats(acc_stats),
         .wr_pulses(wr_pulses), .first_fire(first_fire), .bridge_bytes(bridge_bytes), .tick_eng(tick_eng));
 
 endmodule

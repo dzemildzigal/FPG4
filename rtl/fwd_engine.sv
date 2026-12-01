@@ -63,6 +63,7 @@ module fwd_engine
     output logic [71:0]             dbg_word,
     output logic signed [ACC_W-1:0] raw_acc,
     output logic [31:0]             fires32,
+    output logic [31:0]             acc_stats,
     output logic [31:0]             wr_pulses,
     output logic [31:0]             first_fire,
     output logic [31:0]             bridge_bytes,
@@ -129,19 +130,6 @@ module fwd_engine
         end
     end
 
-    // WHAT THE LANE SAW ON THE FIRST FIRE. The store is proven good through the debug read and the fire count matches
-    // the model, so the next question is whether the lane is fed from the same words. This captures the first fire's two
-    // scale codes and the first payload of each block, all four lanes share them. Nothing else in the design reads it.
-    logic first_done;
-    always_ff @(posedge clk) begin
-        if (clr) begin
-            first_done <= 1'b0;
-        end else if (lane_valid && !first_done) begin
-            first_fire <= {sc_a[0], sc_w[0], ia[0][0], iw[0][0]};
-            first_done <= 1'b1;
-        end
-    end
-
     // ------------------------------------------------------------------ the lanes and the sequencer
     logic                     lane_clr, lane_valid, acc_valid;
     payload_t                 ia[LANES][BLOCK];
@@ -192,6 +180,7 @@ module fwd_engine
         .clk(clk), .clr(clr), .req(req_d), .req_addr(o_addr), .bias(bias_rd), .acc(acc_rd),
         .o_valid(o_valid), .o_addr(o_addr_out), .o_data(o_data));
 
+
     // THE LANE'S OWN FIRST SUM. The store read back is the accumulator store, which is one stage later. This takes the
     // lane array's output on its first write, so a wrong number here is the lane and a right number here is the store.
     logic acc_seen;
@@ -210,6 +199,39 @@ module fwd_engine
             fires32 <= '0;
         end else if (lane_valid) begin
             fires32 <= fires32 + 32'd1;
+        end
+    end
+
+    // THE ACCUMULATOR WRITE, COUNTED AND BOUNDED. If one write happens the store holds the last tile and every other
+    // word is zero. If six writes all land on address zero the store also holds the last tile. The count and the highest
+    // address tell those two apart in one word.
+    logic [7:0] accw_count, accw_max, fire_count;
+    always_ff @(posedge clk) begin
+        if (clr) begin
+            accw_count <= 8'd0;
+            accw_max   <= 8'd0;
+            fire_count <= 8'd0;
+        end else begin
+            if (acc_we) begin
+                accw_count <= accw_count + 8'd1;
+                if (acc_addr[7:0] > accw_max) accw_max <= acc_addr[7:0];
+            end
+            if (lane_valid) fire_count <= fire_count + 8'd1;
+        end
+    end
+
+    assign acc_stats = {accw_max, accw_count, fire_count, 8'd0};
+
+    // WHAT THE LANE SAW ON THE FIRST FIRE. The store is proven good through the debug read and the fire count matches
+    // the model, so the next question is whether the lane is fed from the same words. This captures the first fire's two
+    // scale codes and the first payload of each block, all four lanes share them. Nothing else in the design reads it.
+    logic first_done;
+    always_ff @(posedge clk) begin
+        if (clr) begin
+            first_done <= 1'b0;
+        end else if (lane_valid && !first_done) begin
+            first_fire <= {sc_a[0], sc_w[0], ia[0][0], iw[0][0]};
+            first_done <= 1'b1;
         end
     end
 

@@ -173,8 +173,11 @@ module forward_seq
             running <= 1'b0;
             busy    <= 1'b0;
             done    <= 1'b0;
-            acc_addr <= '0;
             fires   <= 8'd0;
+            // `acc_addr` IS NOT RESET HERE. It has its own block below, and a second reset in this block made it a
+            // signal with two drivers. Simulation resolved that one way and synthesis the other: measured on silicon,
+            // six accumulator writes all landed on address zero, so the store held the last tile in word zero and
+            // every other word read zero. The same class of fault as `acc_we`.
         end else begin
             if (clr) last_pend <= 1'b0;
             if (fire) fires <= fires + 8'd1;

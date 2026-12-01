@@ -1203,3 +1203,58 @@ Lane zero agrees. **Lanes one to three do not.** The model's four numbers are th
 
 `rtl/check_ports.py` now catches the second of those: it compares every instance against its module's port list and fails
 on a missing or unknown connection. It passes on every file and every bench.
+
+## 5.27 Silicon matches the model, 2026-12-01
+
+**`ELEMENTS 24 MATCH 24`. `RESULT MATCH`.** The forward engine reproduces `python/fwd_vectors.py` exactly on the part:
+the store through the DMA, the bias through the register file, the descriptor, the run, then all twenty four elements
+read back through `OUT_SEL` and `OUT0..3`.
+
+### The fault that held it
+
+`acc_addr` had **two drivers in two different `always_ff` blocks** in `forward_seq.sv`: the reset branch of the walk
+block and its own block below. Simulation resolved it one way and synthesis the other. On silicon the address stayed at
+zero, so all six accumulator writes landed on word zero and the store held only the last tile.
+
+| Measurement | Before | After |
+|-|-:|-:|
+| highest accumulator write address | **0** | **5** |
+| accumulator writes | 6 | 6 |
+| lane valids, and the sequencer's own fire count | 12 | 12 |
+| the six accumulator words | only word 0 written | **all six, matching the model** |
+
+This is the **second** double driver in that file. `acc_we` was the first, on the same day. Both were silent: the
+compiler said nothing and the gate passed in simulation.
+
+### The two guards that now exist
+
+| Script | What it fails on |
+|-|-|
+| `rtl/check_ports.py` | an instance that misses a port of its module, or connects one that does not exist. It caught the engine instance missing nine ports |
+| `rtl/check_drivers.py` | a signal assigned in two different `always` blocks, or by both `assign` and an `always` block. It catches the `acc_addr` fault when the line is put back, which was verified on a scratch copy |
+
+### The vector case was repaired, and it had to be
+
+The first case drew both matrices around zero and the accumulator landed between minus five and plus one, while the bias
+was drawn between minus five thousand and plus five thousand. The gate compared a bias of three thousand seven hundred and
+forty nine against an accumulator of three counts, so **the whole reduction could have been broken and the gate would
+still have passed.** That is now a case where every activation and every weight is positive, so nothing cancels, and the
+weight of output `n` is scaled by two to the power `n`, so the eight outputs double and a lane reading its neighbour's
+block is visible in one number.
+
+| Row 0 accumulator, model and silicon | |
+|-|-|
+| elements 0 to 3 | **38 78 156 314** |
+| elements 4 to 7 | **630 1260 2520 5040** |
+
+### The bias now has a path from the processing system
+
+`fwd_top` tied `bw_en` and `bw_data` to zero, so a board run could never reproduce the simulator's comparison. The
+register window is now eight bits wide and carries a bias window: `0x80` the word address, `0x84` to `0xA0` two halves
+per lane, `0xA4` the strobe. Measured before the window existed, every element differed from its expectation by
+**exactly its bias**, which named the missing path without ambiguity.
+
+### Deployment is now one command
+
+`board/deploy.sh` fetches the bitstream from the Ryzen, copies it to the board, and fails unless both checksums match.
+Twice a test ran against a bitstream that was not the build under test, and read registers that did not exist in it.

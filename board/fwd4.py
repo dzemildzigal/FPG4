@@ -32,6 +32,20 @@ class Fwd4(DefaultIP):
     FIRES     = 0x2C
     OUT_SEL   = 0x30
     OUT       = (0x34, 0x38, 0x3C, 0x40)
+    # 0x44 and above are the read back words: phase, store words, strobes, stream bytes, completed writes, last address,
+    # store word debug, the lane's first sum, and the counters. A bias word is four accumulators, loaded low half then
+    # high half, two registers per lane, then the strobe.
+    PHASE     = 0x44
+    STORE_WORDS = 0x48
+    STROBES   = 0x4C
+    STREAM_BYTES = 0x50
+    WRITES    = 0x54
+    DBG_ADDR  = 0x5C
+    DBG_LO    = 0x60
+    BIAS_ADDR = 0x80
+    BIAS_LO   = 0x84
+    BIAS_HI   = 0x88
+    BIAS_GO   = 0xA4
 
     CTRL_START = 0x1
     CTRL_CLEAR = 0x2
