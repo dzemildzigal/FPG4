@@ -122,6 +122,21 @@ module fwd_top
     logic [AW-1:0]           bw_addr;
     logic signed [ACC_W-1:0] bw_data[LANES];
 
+    // A WINDOW IS RELEASED WHEN THE RUN THAT READ IT HAS FINISHED, NOT WHEN IT STARTS. Releasing it at `start` frees
+    // the very window the engine is about to read, and the bridge then refills it while the engine reads it. Measured
+    // on silicon: with the transfer finished every image matched, and with the stream still running the first walk was
+    // right and the rest were wrong, because the blocks were being overwritten under the lanes as they computed.
+    logic done_d, win_rel;
+    always_ff @(posedge clk) begin
+        if (eng_clr) done_d <= 1'b0;
+        else         done_d <= done;
+    end
+    assign win_rel = done & ~done_d;
+
+    logic [AW-1:0] win_base, win_blk;
+    logic [15:0]   win_bcnt;
+    logic [2:0]    win_n, win_credits, win_w;
+
     axil_regs #(.AW(AW), .LANES(LANES)) u_regs (
         .clk(clk), .clr(clr),
         .s_axil_awaddr(s_axil_awaddr), .s_axil_awprot(s_axil_awprot), .s_axil_awvalid(s_axil_awvalid), .s_axil_awready(s_axil_awready),
@@ -139,7 +154,9 @@ module fwd_top
         .dbg_word(dbg_word), .raw_acc(raw_acc), .fires32(fires32), .acc_stats(acc_stats), .busy_cycles(busy_cycles), .dbg_addr(dbg_addr), .dbg_req(dbg_req),
         .wr_pulses(wr_pulses), .first_fire(first_fire), .bridge_bytes(bridge_bytes), .tick_eng(tick_eng), .tick_top(tick_top),
         .start_pulses(start_pulses), .clr_pulses(clr_pulses),
-        .bw_en(bw_en), .bw_addr(bw_addr), .bw_data(bw_data));
+        .bw_en(bw_en), .bw_addr(bw_addr), .bw_data(bw_data),
+        .win_base(win_base), .win_blk(win_blk), .win_n(win_n), .win_credits(win_credits), .win_w(win_w),
+        .win_bcnt(win_bcnt));
 
     // THE STORE LOAD IS ONE BYTE AT A TIME, AND THE BRIDGE ASSIGNS THE ADDRESSES. The engine's stream takes the
     // sixteen payload codes first and then the scale code, seventeen bytes per block, and `dma_bridge` counts them.
@@ -186,6 +203,9 @@ module fwd_top
     fwd_engine #(.AW(AW), .DEPTH(DEPTH), .LANES(LANES), .P_EXP(P_EXP)) u_engine (
         .clk(clk), .clr(eng_clr), .s_valid(s_valid), .s_data(s_byte), .s_ready(s_ready),
         .base_addr('0), .words_loaded(words_loaded),
+        // ONE FINISHED RUN RELEASES ONE WINDOW. The bridge may then refill it, because the engine is done with it.
+        .win_base(win_base), .win_blk(win_blk), .win_n(win_n), .win_start(win_rel),
+        .win_credits(win_credits), .win_w(win_w), .win_bcnt(win_bcnt),
         .d_kb(d_kb), .d_n(d_n), .d_m(d_m), .d_ac_base(d_ac_base), .d_wc_base(d_wc_base), .d_p_exp(d_p_exp),
         .start(start), .busy(busy), .done(done),
         .bw_en(bw_en), .bw_addr(bw_addr), .bw_data(bw_data),

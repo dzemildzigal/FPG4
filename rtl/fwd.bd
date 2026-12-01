@@ -672,6 +672,9 @@
           },
           "c_mm2s_burst_size": {
             "value": "16"
+          },
+          "c_sg_length_width": {
+            "value": "23"
           }
         },
         "interface_ports": {

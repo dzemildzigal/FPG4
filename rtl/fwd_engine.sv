@@ -30,6 +30,14 @@ module fwd_engine
     input  logic [7:0]              s_data,
     output logic                    s_ready,
     input  logic [AW-1:0]           base_addr,
+    // THE RING, carried straight through to the bridge. `win_n` zero is a store load.
+    input  logic [AW-1:0]           win_base,
+    input  logic [AW-1:0]           win_blk,
+    input  logic [2:0]              win_n,
+    input  logic                    win_start,
+    output logic [2:0]              win_credits,
+    output logic [2:0]              win_w,
+    output logic [15:0]             win_bcnt,
     output logic [31:0]             words_loaded,
 
     // the descriptor
@@ -91,7 +99,9 @@ module fwd_engine
     dma_bridge #(.AW(AW)) u_bridge (
         .clk(clk), .clr(clr), .base_addr(base_addr), .s_valid(s_valid), .s_data(s_data), .s_ready(s_ready),
         .wr_en(wr_en), .wr_addr(wr_addr), .wr_block(wr_block), .wr_scale(wr_scale), .words(words_loaded),
-        .nbytes(bridge_bytes));
+        .nbytes(bridge_bytes),
+        .win_base(win_base), .win_blk(win_blk), .win_n(win_n), .win_start(win_start),
+        .credits(win_credits), .win_w(win_w), .win_bcnt(win_bcnt));
 
     tile_mem #(.DEPTH(DEPTH), .AW(AW)) u_tile (
         .clk(clk), .wr_en(wr_en), .wr_addr(wr_addr), .wr_block(wr_block), .wr_scale(wr_scale),

@@ -78,7 +78,10 @@ module tb_fwd_engine
       .o_data(o_data), .fires(fires), .acc_we_seen(acc_we_seen),
       // the read back ports: the bench drives the debug request low and watches the two counters
       .dbg_addr('0), .dbg_req(1'b0), .dbg_word(), .raw_acc(), .fires32(fires32), .acc_stats(), .busy_cycles(busy_cycles),
-      .wr_pulses(wr_pulses), .first_fire(), .bridge_bytes(bridge_bytes), .tick_eng(), .phase(phase_dbg));
+      .wr_pulses(wr_pulses), .first_fire(), .bridge_bytes(bridge_bytes), .tick_eng(), .phase(phase_dbg),
+      // the ring is disabled in this bench: zero windows means the bridge free runs, which is a store load
+      .win_base('0), .win_blk('0), .win_n(3'd0), .win_start(1'b0),
+      .win_credits(), .win_w(), .win_bcnt());
 
   always @(posedge clk) if (acc_we_seen) acc_writes++;
 

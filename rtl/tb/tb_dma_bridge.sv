@@ -21,6 +21,11 @@ module tb_dma_bridge
   localparam logic [AW-1:0] BASE = 6'd3;
 
   logic          clk = 1'b0;
+  // the ring, disabled for the store load phase
+  logic [AW-1:0] win_base = '0, win_blk = '0, win_bcnt;
+  logic [2:0]    win_n = 3'd0, credits, win_w;
+  logic          win_start = 1'b0;
+  logic          ring_mode = 1'b0;
   logic          clr = 1'b1;
   logic          s_valid = 1'b0;
   logic [7:0]    s_data = '0;
@@ -33,9 +38,19 @@ module tb_dma_bridge
 
   dma_bridge #(.AW(AW)) dut (.clk(clk), .clr(clr), .base_addr(BASE), .s_valid(s_valid), .s_data(s_data),
                              .s_ready(s_ready), .wr_en(wr_en), .wr_addr(wr_addr), .wr_block(wr_block),
-                             .wr_scale(wr_scale), .words(words), .nbytes());
+                             .wr_scale(wr_scale), .words(words), .nbytes(),
+                             .win_base(win_base), .win_blk(win_blk), .win_n(win_n), .win_start(win_start),
+                             .credits(credits), .win_w(win_w), .win_bcnt(win_bcnt));
 
   always #5 clk = ~clk;
+
+  // A WATCHDOG. Without it a bench that spins in a `while (!ready)` holds xsim forever: measured, twenty two
+  // minutes of a hung simulator and no output at all. A gate must fail, and it must fail with a reason.
+  initial begin
+    #80000;
+    $display("FAIL %s: watchdog, the bench is spinning in a wait", NAME);
+    $fatal(1, "%s watchdog", NAME);
+  end
 
   logic [7:0]  wsc [MAXW];
   logic [3:0]  wpl [MAXW][BLOCK];
@@ -44,6 +59,7 @@ module tb_dma_bridge
   int          checks = 0, fails = 0, nwords = 0, nblocks = 0;
   logic [7:0]  q_s [$];
   int          q_p [$];
+  logic [AW-1:0] q_a [$];        // the address each block must land on, in ring mode
 
   // ------------------------------------------------------------------ the monitor
   always @(posedge clk) begin
@@ -54,6 +70,7 @@ module tb_dma_bridge
         $display("FAIL %s: a word was written with nothing expected", NAME);
       end else begin
         logic [7:0] es;
+        logic [AW-1:0] want_a;
         es = q_s.pop_front();
         nwords++;
         checks += BLOCK + 2;
@@ -61,9 +78,10 @@ module tb_dma_bridge
           fails++;
           if (fails <= 10) $display("FAIL %s: word %0d scale got %h want %h", NAME, nwords, wr_scale, es);
         end
-        if (wr_addr !== AW'(BASE + nwords - 1)) begin
+        want_a = ring_mode ? (q_a.size() > 0 ? q_a.pop_front() : 'x) : AW'(BASE + nwords - 1);
+        if (wr_addr !== want_a) begin
           fails++;
-          if (fails <= 10) $display("FAIL %s: word %0d addr got %0d want %0d", NAME, nwords, wr_addr, BASE + nwords - 1);
+          if (fails <= 10) $display("FAIL %s: word %0d addr got %0d want %0d", NAME, nwords, wr_addr, want_a);
         end
         for (int i = 0; i < BLOCK; i++) begin
           int want_code;
@@ -76,6 +94,20 @@ module tb_dma_bridge
       end
     end
   end
+
+  // ------------------------------------------------------------------ the byte driver
+  // WAIT FOR ROOM FIRST, THEN PRESENT THE BYTE FOR EXACTLY ONE ACCEPTING CLOCK. My first ring driver presented the
+  // byte, waited a full cycle, and only then asked whether the bridge was ready. On the LAST byte of a full ring that
+  // question comes after the bridge has legitimately pulled `s_ready` low, so the bench spun forever. Measured: a hung
+  // simulator and no output. The bridge was right and the bench was wrong.
+  task automatic send_byte(input logic [7:0] v);
+    while (!s_ready) @(negedge clk);
+    s_valid = 1'b1;
+    s_data  = v;
+    @(negedge clk);
+    s_valid = 1'b0;
+    s_data  = '0;
+  endtask
 
   // ------------------------------------------------------------------ the driver
   int fd, n, m;
@@ -119,6 +151,9 @@ module tb_dma_bridge
     end
     s_valid = 1'b0;
     repeat (10) @(negedge clk);
+
+    // THE STORE PHASE TOTALS ARE CHECKED HERE, before the ring clears the bridge. They were at the end of the bench and
+    // the ring's clear had already reset both counters, so they read nine against eighty and failed on a correct bridge.
     checks += 2;
     if (nwords != nblocks) begin
       fails++;
@@ -127,6 +162,103 @@ module tb_dma_bridge
     if (words !== 32'(nblocks)) begin
       fails++;
       $display("FAIL %s: the word counter says %0d, want %0d", NAME, words, nblocks);
+    end
+
+    // ---------------------------------------------------------------- the ring
+    // FOUR WINDOWS OF TWO BLOCKS from address eight. The bridge must place the blocks 8 9 10 11 12 13 14 15, report
+    // four windows waiting, then REFUSE the next byte, because all four windows are full and nobody has taken one.
+    // One take returns one window of space, and the ninth block must land back on eight.
+    ring_mode = 1'b1;
+    win_base  = AW'(8);
+    win_blk   = AW'(2);
+    win_n     = 3'd4;
+    clr = 1'b1;
+    @(negedge clk);
+    clr = 1'b0;
+    @(negedge clk);
+
+    for (int w = 0; w < 8; w++) begin
+      q_s.push_back(8'(w));
+      for (int i = 0; i < BLOCK; i++) q_p.push_back(i);
+      q_a.push_back(AW'(8 + w));
+      for (int b = 0; b <= BLOCK; b++) begin
+        send_byte((b < BLOCK) ? 8'(b) : 8'(w));
+        repeat (($urandom % 2)) @(negedge clk);
+      end
+    end
+    repeat (4) @(negedge clk);
+    checks += 3;
+    if (credits !== 3'd4) begin
+      fails++;
+      $display("FAIL %s: after four windows credits is %0d, want 4", NAME, credits);
+    end
+    if (win_w !== 3'd0) begin
+      fails++;
+      $display("FAIL %s: the ring is filling window %0d, want 0 after the wrap", NAME, win_w);
+    end
+    if (win_bcnt !== 16'(0)) begin
+      fails++;
+      $display("FAIL %s: the block counter says %0d, want 0 after four complete windows", NAME, win_bcnt);
+    end
+    // THE FLOW CONTROL. With every window full the bridge must not take a byte.
+    @(negedge clk);
+    checks += 1;
+    if (s_ready !== 1'b0) begin
+      fails++;
+      $display("FAIL %s: a full ring still accepts bytes, the stream would overwrite a window", NAME);
+    end
+    // one take returns one window
+    win_start = 1'b1;
+    @(negedge clk);
+    win_start = 1'b0;
+    @(negedge clk);
+    checks += 2;
+    if (credits !== 3'd3) begin
+      fails++;
+      $display("FAIL %s: after one take credits is %0d, want 3", NAME, credits);
+    end
+    if (s_ready !== 1'b1) begin
+      fails++;
+      $display("FAIL %s: after one take the bridge still refuses bytes", NAME);
+    end
+    // THE NINTH BLOCK WRAPS TO THE BASE OF THE RING and it is only the FIRST block of window zero, because a window
+    // holds two blocks. The bridge must place it on address eight and must NOT report a new credit yet.
+    q_s.push_back(8'h9);
+    for (int i = 0; i < BLOCK; i++) q_p.push_back(i);
+    q_a.push_back(AW'(8));
+    for (int b = 0; b <= BLOCK; b++) send_byte((b < BLOCK) ? 8'(b) : 8'h9);
+    repeat (4) @(negedge clk);
+    checks += 2;
+    if (credits !== 3'd3 || win_w !== 3'd0) begin
+      fails++;
+      $display("FAIL %s: after one block of the wrapped window credits is %0d and window %0d, want 3 and 0",
+               NAME, credits, win_w);
+    end
+    if (win_bcnt !== 16'd1) begin
+      fails++;
+      $display("FAIL %s: the wrapped window holds %0d blocks, want 1", NAME, win_bcnt);
+    end
+    // the tenth block completes window zero again, on address nine
+    q_s.push_back(8'hA);
+    for (int i = 0; i < BLOCK; i++) q_p.push_back(i);
+    q_a.push_back(AW'(9));
+    for (int b = 0; b <= BLOCK; b++) send_byte((b < BLOCK) ? 8'(b) : 8'hA);
+    repeat (4) @(negedge clk);
+    checks += 2;
+    if (credits !== 3'd4 || win_w !== 3'd1) begin
+      fails++;
+      $display("FAIL %s: after the wrap credits is %0d and window %0d, want 4 and 1", NAME, credits, win_w);
+    end
+    if (win_bcnt !== 16'd0) begin
+      fails++;
+      $display("FAIL %s: the wrapped window holds %0d blocks, want 0 after it completed", NAME, win_bcnt);
+    end
+
+    // the ring must have counted its own words from its own clear
+    checks += 1;
+    if (words !== 32'd10) begin
+      fails++;
+      $display("FAIL %s: the ring phase wrote %0d words, want 10", NAME, words);
     end
     if (fails == 0) $display("%s PASS: %0d blocks, %0d checks, 0 failures", NAME, nblocks, checks);
     else            $display("%s FAIL: %0d blocks, %0d checks, %0d failures", NAME, nblocks, checks, fails);

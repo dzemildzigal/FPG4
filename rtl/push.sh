@@ -7,7 +7,7 @@
 set -e
 RYZEN=dzemi@192.168.0.50
 cd "$(dirname "$0")"
-FILES=$(ls *.sv *.v *.tcl *.bat *.bd 2>/dev/null)
+FILES=$(ls *.sv *.v *.tcl *.bat *.bd tb/*.sv tb/*.txt 2>/dev/null)
 TBS=$(ls tb/*.sv 2>/dev/null)
 fail=0
 for f in $FILES; do

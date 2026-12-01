@@ -111,6 +111,14 @@ module axil_regs
     output logic                    dbg_req,
 
     // the bias, four accumulators at a time, written by the processing system before a layer runs
+    // THE RING DESCRIPTOR. The base of window zero, the blocks in one window, and how many windows the ring holds.
+    // Zero windows means the bridge free runs, which is how a store load still loads.
+    output logic [AW-1:0]           win_base,
+    output logic [AW-1:0]           win_blk,
+    output logic [2:0]              win_n,
+    input  logic [2:0]              win_credits,
+    input  logic [2:0]              win_w,
+    input  logic [15:0]             win_bcnt,
     output logic                    bw_en,
     output logic [AW-1:0]           bw_addr,
     output logic signed [ACC_W-1:0] bw_data[LANES]
@@ -181,6 +189,11 @@ module axil_regs
     // expected element is the accumulator plus the bias. Measured, every element differed by exactly its bias.
     logic                    bias_pend;
     logic [AW-1:0]           bias_addr_r;
+    // THE RING DESCRIPTOR LIVES HERE, because the descriptor belongs to the register file and the bridge only reads it.
+    // `win_n` zero means the bridge free runs, which is how a store load still loads.
+    logic [AW-1:0]           win_base_r;
+    logic [AW-1:0]           win_blk_r;
+    logic [2:0]              win_n_r;
     logic signed [ACC_W-1:0] bias_d[LANES];
 
     always_ff @(posedge clk) begin
@@ -209,7 +222,11 @@ module axil_regs
             bias_pend     <= 1'b0;
             if (do_write) begin
                 // BYTE STROBES ARE HONOURED, because a driver that writes one byte must not clear the other three.
-                if (!aw_addr_q[7]) begin
+                // THE REGISTER FILE IS SIXTY FOUR BYTES, SO ONLY THE LOW SIX ADDRESS BITS MAY REACH IT. The decode
+                // used to test the top bit alone, and then 0x5C aliased onto 0x1C, so every debug read set D_WC_BASE
+                // to the address it was reading. Measured on silicon: D_WC_BASE read 784 after one debug read, and the
+                // next run computed with the wrong weight blocks.
+                if (!aw_addr_q[7] && !aw_addr_q[6]) begin
                     for (int b = 0; b < 4; b++) begin
                         if (w_strb_q[b]) regs[aw_addr_q[5:2]][8*b+:8] <= w_data_q[8*b+:8];
                     end
@@ -226,6 +243,10 @@ module axil_regs
                 // the engine's bias strobe for one clock. Nothing else touches the bias store.
                 if (aw_addr_q == 8'h80) bias_addr_r <= w_data_q[AW-1:0];
                 if (aw_addr_q == 8'hA4) bias_pend   <= 1'b1;
+                // THE RING DESCRIPTOR IS WRITTEN BEFORE THE CLEAR, so the bridge resets straight into ring mode.
+                if (aw_addr_q == 8'hAC) win_base_r <= w_data_q[AW-1:0];
+                if (aw_addr_q == 8'hB0) win_blk_r  <= w_data_q[AW-1:0];
+                if (aw_addr_q == 8'hB4) win_n_r    <= w_data_q[2:0];
                 for (int k = 0; k < LANES; k++) begin
                     if (aw_addr_q == 8'h84 + 8'd8*k) bias_d[k][31:0]          <= w_data_q;
                     if (aw_addr_q == 8'h88 + 8'd8*k) bias_d[k][ACC_W-1:32]    <= w_data_q[15:0];
@@ -245,6 +266,9 @@ module axil_regs
     assign st_we    = st_pend;
     assign dbg_addr = dbg_addr_r;
     assign dbg_req  = dbg_pend;
+    assign win_base = win_base_r;
+    assign win_blk  = win_blk_r;
+    assign win_n    = win_n_r;
     assign bw_en    = bias_pend;
     assign bw_addr  = bias_addr_r;
     assign bw_data  = bias_d;
@@ -323,6 +347,10 @@ module axil_regs
         else if (ar_addr_q == 8'h70)      s_axil_rdata = {{(32-ACC_W+32){1'b0}}, raw_acc[ACC_W-1:32]};
         else if (ar_addr_q == 8'h74)      s_axil_rdata = acc_stats;
         else if (ar_addr_q == 8'hA8)      s_axil_rdata = busy_cycles;
+        // THE RING STATE IN ONE WORD: the windows waiting, the window being filled, and the blocks done in it. A
+        // stalled byte count with zero credits says the stream stopped for flow control, not that it was lost.
+        // [31:16] the blocks done in the window being filled, [7:4] that window, [3:0] the windows waiting.
+        else if (ar_addr_q == 8'hB8)      s_axil_rdata = {win_bcnt, 8'd0, 1'b0, win_w, 1'b0, win_credits};
         else if (ar_addr_q == 8'h78)      s_axil_rdata = {clr_pulses, start_pulses, tick_eng[7:0], tick_top[7:0]};
         else if (ar_addr_q == 8'h7C)      s_axil_rdata = first_fire;
         else if (ar_addr_q[5:2] == 6'd0)  s_axil_rdata = ID_VALUE;

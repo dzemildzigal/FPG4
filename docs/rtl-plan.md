@@ -1346,3 +1346,83 @@ adds it.
 
 Both checkers were hardened by these: `check_ports.py` now compares connection **counts** as well as names, and
 `push.sh` copies `*.bd`.
+
+## 5.29 One DMA transfer for every image, 2026-12-01 night
+
+### What was wrong with the old number
+
+The old "366 images per second, activations by DMA" measured nothing of the kind. The packer wrote each image's 833
+bytes at ever increasing addresses, past 1,024, overwriting the weight blocks, and the engine always read blocks 0 to 48,
+so **all 128 runs computed the same image**. The correctness check ran before any of it. The number described DMA
+traffic and 128 identical runs.
+
+### The ring
+
+`dma_bridge` fills a ring of `win_n` windows, each `win_blk` blocks, starting at `win_base`. It stops taking bytes when
+every window holds a complete image, which is the flow control on the stream, so the DMA holds the rest of the transfer
+and no window is overwritten while it is still needed. `win_n` zero turns the ring off, which is a store load.
+
+| Register | Address | Meaning |
+|-|-|-|
+| `WIN_BASE` | `0xAC` | the first block of window zero |
+| `WIN_BLK` | `0xB0` | blocks in one window, 49 here, one image |
+| `WIN_N` | `0xB4` | windows in the ring, 0 turns the ring off |
+| `WIN_STATE` | `0xB8` | read: `[31:16]` blocks done in the filling window, `[7:4]` that window, `[3:0]` windows waiting |
+
+**A window is released when the run that read it has FINISHED, not when it starts.** Releasing at `start` frees the very
+window the engine is about to read, so the bridge refills it under the lanes. Measured: with the transfer finished every
+image matched, and with the stream still running the first walk was right and the rest were wrong.
+
+### The measurement, on silicon
+
+| Measurement | Value |
+|-|-:|
+| images against their own model answer | **128 of 128** |
+| the bytes the bridge took | **106,624, exactly 128 times 833** |
+| engine clocks per image | **1,204.0** |
+| engine time per image at 100 MHz | **12.04 µs** |
+| end to end, one transfer, raw register access | **19,061 images per second**, 52.5 µs per image |
+| end to end through the PYNQ register layer | 7,625 images per second, 131 µs per image |
+| before this work, per image DMA | 366 images per second |
+| the engine alone, if the PS could feed it | 83,057 images per second |
+
+**The processing system is now the whole bottleneck.** The engine is busy 12 µs of every 52.5 µs.
+
+Measured cost of one register access on this board, which sets the floor for any loop that talks to the fabric:
+
+| Access | Time |
+|-|-:|
+| a Python call with nothing in it | 1.14 µs |
+| raw mmap read of a register | 4.56 µs |
+| PYNQ `mmio.read` of the same register | 15.8 µs |
+| PYNQ register property read | 17.4 µs |
+| PYNQ DMA register read | 79.4 µs |
+
+So `board/dma_stream_fast.py` maps the page once and uses `struct`. Six accesses per image at 4.5 µs is 27 µs, and that
+is the number the loop pays.
+
+### Two real defects found by the work
+
+| Defect | Effect |
+|-|-|
+| a window was released at `start` instead of `done` | the bridge rewrote the window under the lanes, first walk right, rest wrong |
+| the register file decoded six bits but wrote on `!addr[7]` | `0x5C` also wrote `0x1C`, so every debug read moved `D_WC_BASE` |
+
+The aliasing is why the debug read back existed and lied: `D_WC_BASE` read 784 after one debug read of block 784, and the
+next run computed with the activation window as its weights.
+
+### Faults of mine, on the record
+
+| Fault | Effect |
+|-|-|
+| sold "366 images per second with activations by DMA" | the activations in it were never read by the engine |
+| the ring bench waited on `s_ready` AFTER the accepting clock edge | the last byte of a full ring spun the simulator forever |
+| checked the store phase totals after the ring had cleared the counters | three failures on a correct bridge |
+| expected one block to complete a two block window | one failure on a correct bridge |
+| `push.sh` copied no `tb/*.txt` and no `*.bd` | a bench could not open its vector file and a build died on a missing design |
+| `gate.bat` compiled a subset of sources | a missing declaration in `axil_regs.sv` reached synthesis and cost a build |
+| `gate.bat` trusted the exit code of xsim | xsim returns zero after a fatal, so a dead bench read as green |
+| `gate.bat` searched the log with a bare `if errorlevel 1` | it failed on the first CLEAN bench |
+
+Every one of those is now a guard: the log is searched for a ` PASS: ` line, every source is compiled, and the vector
+files travel with the sources.

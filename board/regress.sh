@@ -4,7 +4,7 @@
 #   1  the two static checkers, on every file and every bench
 #   2  the RTL gates in simulation: lane, lane_array, forward engine
 #   3  the board: the store, the bias, the descriptor, the run, and the twenty four elements
-#   4  the throughput measurement, with the point change that proves the descriptor reaches the lanes
+#   4  one DMA transfer for all 128 images, every image against its own model answer
 #
 # Every step prints its own PASS or FAIL line, and the summary at the end says how many passed.
 set -e
@@ -16,6 +16,8 @@ echo "=== 2 RTL gates in simulation"
 echo "=== 3 board, the full comparison"
 ./deploy.sh run_full.py | tail -1
 ssh xilinx@192.168.0.123 'echo xilinx | sudo -S -i bash -c "cd /home/xilinx/fpg4 && python3 run_full.py"' 2>&1 | grep -E "ELEMENTS|RESULT"
-echo "=== 4 board, throughput and the point"
-ssh xilinx@192.168.0.123 'echo xilinx | sudo -S -i bash -c "cd /home/xilinx/fpg4 && python3 bench_images.py"' 2>&1 | grep -E "CORRECTNESS|A2 POINT|back at|engine "
+echo "=== 4 board, one DMA transfer for every image"
+./deploy.sh dma_stream_fast.py | tail -1
+scp -q ../out/stream_store.txt ../out/stream_act.bin ../out/stream_want.txt dma_stream_fast.py fwd4.py xilinx@192.168.0.123:/home/xilinx/fpg4/
+ssh xilinx@192.168.0.123 'echo xilinx | sudo -S -i bash -c "cd /home/xilinx/fpg4 && python3 -u dma_stream_fast.py"' 2>&1 | grep -E "STREAM MATCH|images per second|RING BYTES|engine "
 echo "=== REGRESSION DONE"
