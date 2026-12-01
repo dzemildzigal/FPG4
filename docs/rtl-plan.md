@@ -1010,3 +1010,27 @@ and `done` waits for the last write, so the extra stage cannot be observed. **Pe
 | `FWD_TOP_WNS` | **+0.204 ns** at 100 MHz |
 
 Recovered 373 picoseconds, from minus 169 to plus 204.
+
+## 5.21 First light on the board, and it did not happen, 2026-12-01
+
+`fwd.bit` (4,045,673 bytes) and `fwd.hwh` (253,065 bytes) are on the board at `/tmp/fpga/` and `/lib/firmware/`.
+**The processing system reads the register address, and the fabric answers with floating values, so the PL does not
+hold our design.**
+
+| Attempt | Result |
+|-|-|
+| `pynq.Overlay("fwd.bit")` | `RuntimeError: No Devices Found`. `Device.devices` is an empty list even with the fpga manager `operating` |
+| `/home/xilinx/pynq` shadowing the package | found and avoided by running from `/tmp/fpga` with the venv interpreter |
+| `/dev/xdevcfg` | **does not exist** on this image |
+| `echo fwd.bit > /sys/class/fpga_manager/fpga0/firmware` | `write init error: 0xffffffea` |
+| `cat fwd.bit > ...` | `firmware request error: 0xffffffea` |
+| `/sys/class/fpga_manager/fpga0/loading` | **does not exist**, so the streaming load path is unavailable |
+| `/dev/mem` read of 0x43C00000 | works, and returns `0x0000002e`, `0x00ffff96`, `0x00ffff9a` on three reads. **A floating bus** |
+| kernel | `6.6.10-xilinx-v2024.1`, manager name `Xilinx Zynq FPGA Manager` |
+
+**The board driver `board/fpga.py` is written and it works.** It maps 4K at `0x43C00000` through `/dev/mem`, and it
+reads and writes 32-bit words. It does not depend on PYNQ at all, because PYNQ cannot find a device on this image.
+
+**Next step, in order:** write a `.bin` beside the `.bit` from `impl_1` and load that. The Xilinx fpga manager on a
+Zynq-7000 in the 6.6 kernel rejects the `.bit` container with `EINVAL` on both the echo and the cat path, and the
+`.bin` is the form that path wants.
