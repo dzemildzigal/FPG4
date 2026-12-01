@@ -989,3 +989,24 @@ log was rewritten before reading it.**
 **The build runs through the project's own runs.** `launch_runs synth_1` then `launch_runs impl_1 -to_step
 write_bitstream`. An in-memory `synth_design` cannot see a block design in project mode, and that was three of the four
 failures.
+
+## 5.20 The 169 picoseconds are recovered, 2026-12-01
+
+    worst path  u_seq/ph_reg[2]  ->  u_tile/mem_reg_1/ADDRBWRADDR[14],  11 levels
+    before      FWD_TOP_WNS -0.169
+    after       FWD_TOP_WNS +0.204
+
+**The failing path was the phase register driving the tile memory's write address.** The fix registers the write
+address, the write data and the write enable **inside `tile_mem.sv`**, so the path breaks at the last possible point
+and the sequencer, the bridge and every other gated block stay untouched.
+
+**The cost.** A store load is 13,770 bytes and one extra clock on it is 10 ns. Nothing reads the store until `done`,
+and `done` waits for the last write, so the extra stage cannot be observed. **Per image the cost is zero clocks.**
+
+| Gate after the change | Result |
+|-|-|
+| `TILE_MEM` | **748 checks, 0 failures** |
+| `FWD_ENGINE` | **30 checks, 0 failures** |
+| `FWD_TOP_WNS` | **+0.204 ns** at 100 MHz |
+
+Recovered 373 picoseconds, from minus 169 to plus 204.

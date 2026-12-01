@@ -51,8 +51,24 @@ module tile_mem
         end
     end
 
+    // THE WRITE PORT IS REGISTERED, AND THAT COSTS ONE CLOCK ON A LOAD AND NOTHING PER IMAGE. The measured critical
+    // path of the whole block design was 11 logic levels from `forward_seq`'s phase register into this memory's write
+    // address port, at minus 0.169 ns. Registering the address, the data and the enable here breaks that path at the
+    // last possible point, so the sequencer, the bridge and every other block stay exactly as gated. A store load is
+    // 13,770 bytes and one extra clock on it is 10 ns. Nothing reads the store until `done`, and `done` waits for the
+    // last write, so the extra stage cannot be observed.
+    logic [AW-1:0]  wr_addr_q;
+    logic           wr_en_q;
+    logic [WW-1:0]  wr_word_q;
+
     always_ff @(posedge clk) begin
-        if (wr_en) mem[wr_addr] <= wr_word;
+        wr_addr_q <= wr_addr;
+        wr_en_q   <= wr_en;
+        wr_word_q <= wr_word;
+    end
+
+    always_ff @(posedge clk) begin
+        if (wr_en_q) mem[wr_addr_q] <= wr_word_q;
     end
 
     logic [WW-1:0] rd_word;
