@@ -92,21 +92,12 @@ run_one()
 again = read_out()
 print("   back at point %d the answer returns to %s" % (P_EXP, "the first set" if again == wants[0] else again))
 
-# ---------------------------------------------------------------- B: end to end, activations by DMA
-cyc_before = ip.read(0xA8)
-t0 = time.time()
-for i in range(IMAGES):
-    blob = acts[i * ACT_BYTES:(i + 1) * ACT_BYTES]
-    ab = allocate(shape=(ACT_BYTES,), dtype=np.uint8)
-    ab[:] = np.frombuffer(blob, dtype=np.uint8)
-    ab.flush()
-    ol.dma.sendchannel.transfer(ab)
-    ol.dma.sendchannel.wait()
-    run_one()
-    ab.freebuffer()
-elapsed_b = time.time() - t0
-cycles_b = ip.read(0xA8) - cyc_before
-
+# ---------------------------------------------------------------- B IS WITHDRAWN
+# This ran 128 DMA transfers of 833 bytes each and called the result "activations by DMA". IT DID NOT TEST THE
+# ACTIVATIONS. The packer wrote each image at ever increasing tile addresses, past the end of the store, and the engine
+# always read blocks 0 to 48, so all 128 runs computed the SAME image. The number was DMA traffic plus 128 identical
+# runs. The measurement that does test the stream is `dma_stream_fast.py`, one transfer for all 128 images, every image
+# checked against its own model answer. Kept here only so the record shows what was wrong.
 # ---------------------------------------------------------------- C: the engine alone
 cyc_before = ip.read(0xA8)
 t0 = time.time()

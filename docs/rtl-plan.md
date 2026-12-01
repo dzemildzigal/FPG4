@@ -1426,3 +1426,28 @@ next run computed with the activation window as its weights.
 
 Every one of those is now a guard: the log is searched for a ` PASS: ` line, every source is compiled, and the vector
 files travel with the sources.
+
+### What the next step has to be, and why it needs his call
+
+The engine is busy 12 µs of every 52.5 µs. The other 40 µs is the processing system making six register accesses per
+image, at 4.5 µs each, and that floor is the board and not the fabric:
+
+| Per image, in the loop | Accesses | Time |
+|-|-:|-:|
+| read the window credits | 1 | 4.5 µs |
+| write the activation base | 1 | 4.5 µs |
+| write the start | 1 | 4.5 µs |
+| poll the status until done | 2 to 4 | 9 to 18 µs |
+| read the sixteen outputs, pass A only | 20 | 90 µs |
+
+Three ways to remove it, in order of how much they buy:
+
+| Change | Images per second | Cost | Touches |
+|-|-:|-:|-|
+| the PL advances the activation base and runs `N` images from one start | engine limited, about 83,000 | a run counter, a window counter and a base adder in `fwd_engine` | the gated engine |
+| the results go to a buffer indexed by image, so one read at the end returns all of them | the same, plus a cheap read out | the accumulator address gains the image index, the results buffer grows to 128 by 16 words | `forward_seq`, `acc_store` |
+| the encoder in fabric, so the stream carries pixels | unchanged, it feeds job 2 | `norm_window`, `payload_quant` and `scale_snap` are already gated and unused | a new block between the gearbox and the bridge |
+
+The first two together are the streaming machine: Python writes pixels to RAM once, one DMA transfer streams them, one
+start runs every image, and the processing system reads the answers once at the end. **Neither is started, because both
+change the architecture and the spec is his document.**

@@ -61,6 +61,13 @@ class Fwd4(DefaultIP):
     ACC_STATS = 0x74
     BUSY_CYCLES = 0xA8
 
+    # THE RING DESCRIPTOR. One image is one window of blocks. `WIN_N` zero turns the ring off, which is how a store
+    # load loads: the bridge then free runs from address zero.
+    WIN_BASE = 0xAC
+    WIN_BLK = 0xB0
+    WIN_N = 0xB4
+    WIN_STATE = 0xB8
+
     @property
     def identifier(self):
         return self.read(self.ID)
@@ -90,6 +97,17 @@ class Fwd4(DefaultIP):
 
     def busy_cycles(self):
         return self.read(self.BUSY_CYCLES)
+
+    def win_state(self):
+        """(windows waiting, the window being filled, the blocks done in it) from one word."""
+        v = self.read(self.WIN_STATE)
+        return v & 0xF, (v >> 4) & 0x7, (v >> 16) & 0xFFFF
+
+    def ring(self, base, blk, n):
+        """The ring descriptor. Write this BEFORE the clear, so the bridge resets into ring mode at its own base."""
+        self.write(self.WIN_BASE, base)
+        self.write(self.WIN_BLK, blk)
+        self.write(self.WIN_N, n)
 
     def clear(self):
         self.write(self.CTRL, self.CTRL_CLEAR)
