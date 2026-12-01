@@ -47,8 +47,9 @@
 module lane
   import fpg4_pkg::*;
 #(
-    parameter scale_fmt_e       FMT   = SCALE_UE6M2,   // UE6M2 by default, UE5M3 also built
-    parameter logic signed [8:0] P_EXP = 9'sd62      // the layer's LOWEST raw exponent sum, Y = ea + eb
+    parameter scale_fmt_e       FMT   = SCALE_UE6M2    // UE6M2 by default, UE5M3 also built
+    // THE POINT IS A PORT NOW, NOT A PARAMETER. The descriptor register at 0x20 has to reach every lane, and a generic
+    // cannot change at run time. It costs one subtraction that replaces a constant, so the area is unchanged.
 )(
     input  logic                    clk,
     input  logic                    clr,        // start a new output element
@@ -57,6 +58,7 @@ module lane
     input  payload_t                iw[BLOCK],  // the sixteen payloads of the block of B
     input  scale_t                  sc_a,       // the block scale code of A
     input  scale_t                  sc_w,       // the block scale code of B
+    input  logic signed [8:0]       p_exp,      // the layer's LOWEST raw exponent sum, Y = ea + eb
     output logic signed [ACC_W-1:0] acc,        // the running sum of every term so far
     output logic                    ovf,        // sticky for this output element: a term or an add was clamped
     output logic                    nan,        // sticky for this output element: a scale code was NaN
@@ -180,7 +182,7 @@ module lane
     logic signed [ACC_W-1:0]  a3;
     logic                     a3_ovf;
 
-    assign e9 = $signed({2'b00, r3_y}) - P_EXP;                     // negative when the term sits below the point
+    assign e9 = $signed({2'b00, r3_y}) - p_exp;                     // negative when the term sits below the point
     assign e3 = (e9 > 9'sd127) ? 8'sd127 : e9[7:0];                 // clamped so a wrong point cannot wrap
 
     align_shift u_as (.t(r3_t), .e(e3), .a(a3), .ovf(a3_ovf));

@@ -19,8 +19,8 @@ module lane_array
   import fpg4_pkg::*;
 #(
     parameter scale_fmt_e        FMT   = SCALE_UE6M2,   // the scale format of the layer
-    parameter logic signed [8:0] P_EXP = 9'sd62,        // the layer's lowest raw exponent sum
     parameter int unsigned       LANES = 4              // how many output elements at once
+    // the point arrives on a port, so the descriptor register reaches every lane
 )(
     input  logic                            clk,
     input  logic                            clr,        // start a new set of output elements
@@ -29,6 +29,7 @@ module lane_array
     input  payload_t                        iw[LANES][BLOCK],  // the block of B for each lane
     input  scale_t                          sc_a[LANES],
     input  scale_t                          sc_w[LANES],
+    input  logic signed [8:0]               p_exp,      // the layer's lowest raw exponent sum, reached every lane
     output logic signed [ACC_W-1:0]         acc[LANES],
     output logic                            ovf[LANES],
     output logic                            nan[LANES],
@@ -44,7 +45,7 @@ module lane_array
     genvar k;
     generate
         for (k = 0; k < LANES; k++) begin : g_lane
-            lane #(.FMT(FMT), .P_EXP(P_EXP)) u_lane (
+            lane #(.FMT(FMT)) u_lane (
                 .clk       (clk),
                 .clr       (clr),
                 .in_valid  (in_valid),
@@ -52,6 +53,7 @@ module lane_array
                 .iw        (iw[k]),
                 .sc_a      (sc_a[k]),
                 .sc_w      (sc_w[k]),
+                .p_exp     (p_exp),
                 .acc       (acc[k]),
                 .ovf       (ovf[k]),
                 .nan       (nan[k]),

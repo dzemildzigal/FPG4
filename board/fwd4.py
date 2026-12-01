@@ -50,6 +50,17 @@ class Fwd4(DefaultIP):
     CTRL_START = 0x1
     CTRL_CLEAR = 0x2
 
+    # STATUS, one bit each. DONE is sticky until the next start or the next clear, ACC_WE_SEEN follows the accumulator
+    # write enable and is one clock wide, so a reader usually sees it as zero.
+    STATUS_BUSY = 0x1
+    STATUS_DONE = 0x2
+    STATUS_ACC_WE = 0x4
+
+    # The accumulator write enable, as a count of its own: the sequencer's own fire count and the lane valid count,
+    # packed one byte each, then the highest address written and how many writes happened.
+    ACC_STATS = 0x74
+    BUSY_CYCLES = 0xA8
+
     @property
     def identifier(self):
         return self.read(self.ID)
@@ -65,6 +76,20 @@ class Fwd4(DefaultIP):
     @property
     def done(self):
         return bool(self.status & 0x2)
+
+    @property
+    def acc_we_seen(self):
+        """True if the accumulator write enable was high on this exact read. It is one clock wide, so this is a
+        sampling test and not a reliable count: use the counter at ACC_STATS for that."""
+        return bool(self.status & 0x4)
+
+    def acc_stats(self):
+        """(highest address written, number of accumulator writes, number of lane valids) from one word."""
+        v = self.read(self.ACC_STATS)
+        return v >> 24, (v >> 16) & 0xFF, (v >> 8) & 0xFF
+
+    def busy_cycles(self):
+        return self.read(self.BUSY_CYCLES)
 
     def clear(self):
         self.write(self.CTRL, self.CTRL_CLEAR)

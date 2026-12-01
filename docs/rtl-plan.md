@@ -1258,3 +1258,91 @@ per lane, `0xA4` the strobe. Measured before the window existed, every element d
 
 `board/deploy.sh` fetches the bitstream from the Ryzen, copies it to the board, and fails unless both checksums match.
 Twice a test ran against a bitstream that was not the build under test, and read registers that did not exist in it.
+
+## 5.28 Four jobs, each tested before the next, 2026-12-01
+
+### Job 1. Measured images per second, not arithmetic
+
+The engine counts its own busy clocks (`0xA8`), so the throughput is a measurement. One image is the first layer of the
+narrow model at its real shape, 784 inputs and 16 outputs, 833 of the engine's 1024 blocks. The store is 14,161 bytes
+loaded once; each image then moves 833 activation bytes.
+
+| Measurement | Value |
+|-|-:|
+| the sixteen outputs against the Python model | **16 of 16** |
+| engine clocks per image | **1,204** |
+| engine images per second at 100 MHz | **83,057** |
+| engine microseconds per image | **12.0** |
+| end to end with the activations by DMA, including Python | 366 images/s, 2,733 µs |
+| end to end without the DMA, the PS loop only | 9,251 images/s, 108 µs |
+
+**The engine is nine times faster than the processing system loop can feed it.** That is the real bottleneck now, and it
+is a software and DMA question, not a datapath question. The old figure of 81,700 images/s was arithmetic from a clock
+count written by hand; the measured figure agrees with it, which is the useful part.
+
+### Job 2. The point reaches the lanes
+
+`P_EXP` was a generic, so the descriptor register at `0x20` could never reach it: the register was dead and the point was
+a constant. It is a port now, through `fwd_engine`, `lane_array` and `lane`, replacing a constant with a subtraction.
+Area is unchanged.
+
+| Gate | Before | After |
+|-|-:|-:|
+| `lane` UE6M2 | 54,102 checks | **54,102, 0 failures** |
+| `lane` UE5M3 | 48,117 checks | **48,117, 0 failures** |
+| `lane_array` UE6M2 | 216,408 checks | **216,408, 0 failures** |
+| `lane_array` UE5M3 | 192,468 checks | **192,468, 0 failures** |
+| `fwd_engine` | 30 checks | **30, 0 failures** |
+
+**Proof on silicon.** The same image run at a point one lower must land on the model's answer at that point, a
+different set of sixteen numbers.
+
+| Point | Silicon | Model |
+|-|-|-|
+| 40 | 36 39 37 37 36 33 36 34 41 39 40 36 35 35 34 36 | same, **16 of 16** |
+| 39 | 94 97 93 89 88 89 89 91 98 94 96 87 91 91 88 92 | same, **16 of 16** |
+| back to 40 | the first set again | |
+
+A point that never reached the lanes could not produce the second row.
+
+### Job 3. Every check in one command
+
+`board/regress.sh` runs the two static checkers, the five simulation gates, the full twenty four element comparison on
+the board, and the throughput and point measurements, and stops at the first failure. Measured end to end: every line
+passes.
+
+The driver map in `board/fwd4.py` now names the status bits (`STATUS_BUSY`, `STATUS_DONE`, `STATUS_ACC_WE`), the
+accumulator statistics word, and the busy cycle counter, so no script carries a bare address.
+
+### Job 4. The block design is committed and the script only reads it
+
+`rtl/fwd.bd` is the architecture, committed. `bd_top.tcl` is 121 lines: project, sources, the block design, the wrapper,
+`launch_runs`, the handoff. It no longer builds the design cell by cell.
+
+**How a committed block design is added, measured.** `add_files` and `import_files` register **nothing** for a `.bd`
+given by path: `[get_files -all]` stayed at zero. The same file registers at once when it already sits at
+`<project>.srcs/sources_1/bd/fwd/fwd.bd`, which is the layout Vivado writes itself. The script places it there and then
+adds it.
+
+| Result of the build from the committed `.bd` | |
+|-|-|
+| `FWD_TOP_WNS` | **+1.751 ns**, 10 levels |
+| the same as the tcl built design | **yes, 1.751** |
+| slice LUTs | 4,424 |
+| slice registers | 4,750 |
+| block RAM tiles | 11.5 |
+| **DSP48E1** | **0** |
+| `fwd.hwh` | produced |
+| board run of the bitstream it produced | **ELEMENTS 24 MATCH 24, RESULT MATCH** |
+
+### Faults of mine, on the record
+
+| Fault | Effect |
+|-|-|
+| the `busy_cycles` edit stayed local, three files never pushed | the counter read zero and I chased a phantom for four measurements |
+| a duplicate `.d_p_exp` connection in the register file instance | synthesis refused the build, 62 connections against 61 ports |
+| `push.sh` did not copy `*.bd` | the first committed design build died on a missing file |
+| `get_files $root/fwd.bd` with an absolute path | empty list, `[BD 41-1296] Cannot read block design file <>` |
+
+Both checkers were hardened by these: `check_ports.py` now compares connection **counts** as well as names, and
+`push.sh` copies `*.bd`.

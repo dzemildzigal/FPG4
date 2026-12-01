@@ -38,6 +38,7 @@ module fwd_engine
     input  logic [7:0]              d_m,
     input  logic [AW-1:0]           d_ac_base,
     input  logic [AW-1:0]           d_wc_base,
+    input  logic signed [8:0]       d_p_exp,     // the layer point, from the descriptor
     input  logic                    start,
     output logic                    busy,
     output logic                    done,
@@ -64,6 +65,7 @@ module fwd_engine
     output logic signed [ACC_W-1:0] raw_acc,
     output logic [31:0]             fires32,
     output logic [31:0]             acc_stats,
+    output logic [31:0]             busy_cycles,
     output logic [31:0]             wr_pulses,
     output logic [31:0]             first_fire,
     output logic [31:0]             bridge_bytes,
@@ -150,9 +152,9 @@ module fwd_engine
         .ia(ia), .iw(iw), .sc_a(sc_a), .sc_w(sc_w), .acc_valid(acc_valid),
         .acc_we(acc_we), .acc_addr(acc_addr), .busy(busy), .done(done), .fires(fires), .phase(phase));
 
-    lane_array #(.FMT(FMT), .P_EXP(P_EXP), .LANES(LANES)) u_lanes (
+    lane_array #(.FMT(FMT), .LANES(LANES)) u_lanes (
         .clk(clk), .clr(lane_clr), .in_valid(lane_valid), .ia(ia), .iw(iw),
-        .sc_a(sc_a), .sc_w(sc_w), .acc(acc), .ovf(ovf), .nan(nan), .acc_valid(acc_valid));
+        .sc_a(sc_a), .sc_w(sc_w), .p_exp(d_p_exp), .acc(acc), .ovf(ovf), .nan(nan), .acc_valid(acc_valid));
 
     // ------------------------------------------------------------------ the accumulator store and the bias
     logic signed [ACC_W-1:0] acc_rd[LANES];
@@ -233,6 +235,13 @@ module fwd_engine
             first_fire <= {sc_a[0], sc_w[0], ia[0][0], iw[0][0]};
             first_done <= 1'b1;
         end
+    end
+
+    // HOW MANY CLOCKS THE ENGINE SPENT BUSY SINCE THE LAST CLEAR. Read it before and after a run and the difference is
+    // that run's own clock count, which turns the images per second from an arithmetic estimate into a measurement.
+    always_ff @(posedge clk) begin
+        if (clr)          busy_cycles <= 32'd0;
+        else if (busy)    busy_cycles <= busy_cycles + 32'd1;
     end
 
 endmodule

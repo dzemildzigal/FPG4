@@ -106,6 +106,7 @@ module fwd_top
     logic signed [ACC_W-1:0] raw_acc;
     logic [31:0]             fires32;
     logic [31:0]             acc_stats;
+    logic [31:0]             busy_cycles;
     logic [31:0]             wr_pulses;
     logic [31:0]             first_fire;
     logic [31:0]             bridge_bytes;
@@ -135,7 +136,7 @@ module fwd_top
         .st_we(st_we), .st_addr(st_addr), .st_data(st_data),
         .o_req(o_req), .o_addr(o_addr), .o_data(o_data), .o_valid(o_valid), .words_loaded(words_loaded),
         .st_pulses(st_pulses), .acc_bytes(acc_bytes),
-        .dbg_word(dbg_word), .raw_acc(raw_acc), .fires32(fires32), .acc_stats(acc_stats), .dbg_addr(dbg_addr), .dbg_req(dbg_req),
+        .dbg_word(dbg_word), .raw_acc(raw_acc), .fires32(fires32), .acc_stats(acc_stats), .busy_cycles(busy_cycles), .dbg_addr(dbg_addr), .dbg_req(dbg_req),
         .wr_pulses(wr_pulses), .first_fire(first_fire), .bridge_bytes(bridge_bytes), .tick_eng(tick_eng), .tick_top(tick_top),
         .start_pulses(start_pulses), .clr_pulses(clr_pulses),
         .bw_en(bw_en), .bw_addr(bw_addr), .bw_data(bw_data));
@@ -185,12 +186,12 @@ module fwd_top
     fwd_engine #(.AW(AW), .DEPTH(DEPTH), .LANES(LANES), .P_EXP(P_EXP)) u_engine (
         .clk(clk), .clr(eng_clr), .s_valid(s_valid), .s_data(s_byte), .s_ready(s_ready),
         .base_addr('0), .words_loaded(words_loaded),
-        .d_kb(d_kb), .d_n(d_n), .d_m(d_m), .d_ac_base(d_ac_base), .d_wc_base(d_wc_base),
+        .d_kb(d_kb), .d_n(d_n), .d_m(d_m), .d_ac_base(d_ac_base), .d_wc_base(d_wc_base), .d_p_exp(d_p_exp),
         .start(start), .busy(busy), .done(done),
         .bw_en(bw_en), .bw_addr(bw_addr), .bw_data(bw_data),
         .o_req(o_req), .o_addr(o_addr), .o_valid(o_valid), .o_addr_out(o_addr_out), .o_data(o_data),
         .fires(fires), .phase(phase), .acc_we_seen(acc_we_seen),
-        .dbg_addr(dbg_addr), .dbg_req(dbg_req), .dbg_word(dbg_word), .raw_acc(raw_acc), .fires32(fires32), .acc_stats(acc_stats),
+        .dbg_addr(dbg_addr), .dbg_req(dbg_req), .dbg_word(dbg_word), .raw_acc(raw_acc), .fires32(fires32), .acc_stats(acc_stats), .busy_cycles(busy_cycles),
         .wr_pulses(wr_pulses), .first_fire(first_fire), .bridge_bytes(bridge_bytes), .tick_eng(tick_eng));
 
 endmodule

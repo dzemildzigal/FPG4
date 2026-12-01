@@ -28,6 +28,7 @@ module tb_lane
     parameter string             NAME  = "LANE UE6M2"
 );
 
+  logic signed [8:0]       p_exp = P_EXP;      // the point arrives on a port now, not a generic
   logic                    clk = 1'b0;
   logic                    clr = 1'b0, in_valid = 1'b0;
   payload_t                ia[BLOCK], iw[BLOCK];
@@ -35,7 +36,7 @@ module tb_lane
   logic signed [ACC_W-1:0] acc;
   logic                    ovf, nan, acc_valid;
 
-  lane #(.FMT(FMT), .P_EXP(P_EXP)) dut (.*);
+  lane #(.FMT(FMT)) dut (.*);
 
   always #5 clk = ~clk;
 

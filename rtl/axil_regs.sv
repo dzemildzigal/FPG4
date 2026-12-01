@@ -99,6 +99,7 @@ module axil_regs
     input  logic signed [ACC_W-1:0] raw_acc,
     input  logic [31:0]             fires32,
     input  logic [31:0]             acc_stats,
+    input  logic [31:0]             busy_cycles,
     input  logic [31:0]             wr_pulses,
     input  logic [31:0]             first_fire,
     input  logic [31:0]             bridge_bytes,
@@ -321,6 +322,7 @@ module axil_regs
         else if (ar_addr_q == 8'h6C)      s_axil_rdata = raw_acc[31:0];
         else if (ar_addr_q == 8'h70)      s_axil_rdata = {{(32-ACC_W+32){1'b0}}, raw_acc[ACC_W-1:32]};
         else if (ar_addr_q == 8'h74)      s_axil_rdata = acc_stats;
+        else if (ar_addr_q == 8'hA8)      s_axil_rdata = busy_cycles;
         else if (ar_addr_q == 8'h78)      s_axil_rdata = {clr_pulses, start_pulses, tick_eng[7:0], tick_top[7:0]};
         else if (ar_addr_q == 8'h7C)      s_axil_rdata = first_fire;
         else if (ar_addr_q[5:2] == 6'd0)  s_axil_rdata = ID_VALUE;
