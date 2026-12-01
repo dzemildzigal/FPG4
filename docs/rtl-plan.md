@@ -960,3 +960,32 @@ does not exist stops the whole build.
 
 **The register map now covers two slaves.** The engine's register file is pinned at `0x43C00000`, range 4K. The DMA's
 control port is at `0x40400000`, range 64K.
+
+## 5.19 The bitstream exists and timing is missed by 169 picoseconds, 2026-12-01
+
+    STEP synth done
+    STEP impl done
+    FWD_TOP_WNS -0.169
+    fwd.bit   fwd.hwh
+
+**`fwd.bit` and `fwd.hwh` were produced.** The block design builds, synthesises, places, routes and writes a
+bitstream. That is the first bitstream of the forward engine.
+
+**My prediction was wrong.** I predicted `FWD_TOP_WNS` between 0.0 and +2.0 ns and I set the falsifier in writing: a
+negative number means I owe a pipeline stage. It came back **minus 0.169 ns**, so I owe it, and I will not describe
+this as a pass. The engine alone closed at +0.057 ns at the same clock, so the interconnect path and the wrapper cost
+**226 picoseconds** between them.
+
+**The fault that held the build for four runs.** `bd_top.tcl` adds sources from an explicit list, and that list was
+written before `axis_gearbox.sv` existed. Synthesis reported `module 'axis_gearbox' not found [fwd_top.sv:110]`. Four
+earlier runs failed on the wrapper instead, and I misread each one because the log I was reading was stale. **Prove the
+log was rewritten before reading it.**
+
+**The build command that works.** One ssh command with the redirection inside it, so a dropped session loses nothing:
+
+    ssh dzemi@192.168.0.50 'cmd /c "cd /d C:\Users\dzemi\fpg4\rtl && D:\Xilinx\Vivado\2024.1\bin\vivado.bat \
+        -mode batch -source bd_top.tcl -notrace > C:\Users\dzemi\build_fwd.out 2>&1"'
+
+**The build runs through the project's own runs.** `launch_runs synth_1` then `launch_runs impl_1 -to_step
+write_bitstream`. An in-memory `synth_design` cannot see a block design in project mode, and that was three of the four
+failures.

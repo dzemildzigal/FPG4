@@ -29,6 +29,10 @@ puts "STEP project created"
 # 'value'` and nothing else to go on.
 set_property source_mgmt_mode {All} [current_project]
 puts "STEP compile order"
+# THE FILESET MUST BE AUTOMATIC. A fresh project starts in a compile order mode where added files are not part of the
+# synthesised set, and synthesis then reports "module 'fwd_wrapper' not found" with the wrapper sitting in the project.
+# This is the same family as the recorded refusal "Module references are not supported in manual compile order mode".
+set_property source_mgmt_mode All [current_project]
 puts "STEP project ready"
 
 # ------------------------------------------------------------------ 2 the sources
@@ -36,7 +40,8 @@ add_files -norecurse [list \
     $root/fpg4_pkg.sv $root/payload_dec.sv $root/payload_carry16.sv $root/align_shift.sv \
     $root/scale_prod.sv $root/term_mul.sv $root/acc48.sv $root/block_sum_tree.sv $root/lane.sv \
     $root/lane_array.sv $root/tile_mem.sv $root/dma_bridge.sv $root/forward_seq.sv $root/acc_store.sv \
-    $root/out_path.sv $root/fwd_engine.sv $root/axil_regs.sv $root/fwd_top.sv $root/fwd_top_bd.v ]
+    $root/out_path.sv $root/fwd_engine.sv $root/axis_gearbox.sv $root/axil_regs.sv $root/fwd_top.sv \
+    $root/fwd_top_bd.v ]
 update_compile_order -fileset sources_1
 
 # ------------------------------------------------------------------ 3 nothing to package
@@ -165,15 +170,25 @@ validate_bd_design
 # THE WRAPPER IS FOUND ON DISK AND NOT TAKEN FROM THE RETURN VALUE. `make_wrapper` returns an empty list when the
 # wrapper already exists, and then `add_files` adds nothing and synthesis reports `module 'fwd_wrapper' not found`
 # while the block design is fully generated. The glob is deterministic.
-make_wrapper -files [get_files fwd.bd] -top
+# THE WRAPPER IS FOUND BY GLOBBING THE WHOLE PROJECT TREE, not by two guessed paths. My guessed paths were wrong and the
+# build died at this line with "the block design wrapper does not exist on disk". A glob cannot guess wrong.
+catch { make_wrapper -files [get_files fwd.bd] -top } wret
 set wrapper ""
-foreach pat {
-    $proj/fwd_proj.gen/sources_1/bd/fwd/hdl/fwd_wrapper.v
-    $proj/fwd_proj.srcs/sources_1/bd/fwd/hdl/fwd_wrapper.v
-} {
-    if {$wrapper eq "" && [file exists $pat]} { set wrapper $pat }
+if {[llength $wret] > 0 && [file exists [lindex $wret 0]]} { set wrapper [lindex $wret 0] }
+if {$wrapper eq ""} {
+    foreach f [glob -nocomplain -directory $proj -types f */fwd_proj.gen/sources_1/bd/fwd/hdl/fwd_wrapper.v \
+                                                  */fwd_proj.srcs/sources_1/bd/fwd/hdl/fwd_wrapper.v \
+                                                  fwd_proj.gen/sources_1/bd/fwd/hdl/fwd_wrapper.v \
+                                                  fwd_proj.srcs/sources_1/bd/fwd/hdl/fwd_wrapper.v] {
+        set wrapper $f
+        break
+    }
 }
-if {$wrapper eq ""} { error "the block design wrapper does not exist on disk" }
+if {$wrapper eq ""} {
+    puts "WRAPPER_PATHS"
+    puts [glob -nocomplain -directory $proj -types f */*/bd/fwd/hdl/*.v]
+    error "the block design wrapper does not exist on disk"
+}
 add_files -norecurse -fileset sources_1 $wrapper
 update_compile_order -fileset sources_1
 puts "STEP wrapper $wrapper"
@@ -182,12 +197,27 @@ generate_target all [get_files fwd.bd]
 # ------------------------------------------------------------------ 5 the build
 set_property top fwd_wrapper [current_fileset]
 
+# THE BUILD RUNS THROUGH THE PROJECT OWN RUNS, NOT THROUGH synth_design IN MEMORY. In project mode a block design is
+# generated as a synthesis target, and an in-memory synth_design cannot see it: the build reported that the wrapper
+# module was not found three times with the design validated and the wrapper sitting in the project. A synthesis run
+# generates the block design first.
 puts "STEP synthesis"
-synth_design -top fwd_wrapper -part $part -max_dsp 0
-opt_design
-place_design
-route_design
-write_bitstream -force $root/fwd.bit
+set_property top fwd_wrapper [current_fileset]
+set_property STEPS.SYNTH_DESIGN.ARGS.MAX_DSP 0 [get_runs synth_1]
+launch_runs synth_1 -jobs 4
+wait_on_run synth_1
+if {[get_property PROGRESS [get_runs synth_1]] ne "100%"} { error "synthesis did not finish" }
+puts "STEP synth done"
+launch_runs impl_1 -to_step write_bitstream -jobs 4
+wait_on_run impl_1
+if {[get_property PROGRESS [get_runs impl_1]] ne "100%"} { error "implementation did not finish" }
+puts "STEP impl done"
+set bit [glob -nocomplain $proj/fwd_proj.runs/impl_1/*.bit]
+if {[llength $bit] > 0} { file copy -force [lindex $bit 0] $root/fwd.bit }
+open_run impl_1
+report_utilization -file $root/util_fwd_top.rpt
+set wns [get_property SLACK [get_timing_paths -max_paths 1 -nworst 1 -setup]]
+puts "FWD_TOP_WNS $wns"
 
 # THE HANDOFF FILE IS THE ONE PYNQ READS. It sits next to a bitstream with the same base name, and it carries the
 # address of the register file that `assign_bd_address` chose.
