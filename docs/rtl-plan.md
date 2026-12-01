@@ -1034,3 +1034,38 @@ reads and writes 32-bit words. It does not depend on PYNQ at all, because PYNQ c
 **Next step, in order:** write a `.bin` beside the `.bit` from `impl_1` and load that. The Xilinx fpga manager on a
 Zynq-7000 in the 6.6 kernel rejects the `.bit` container with `EINVAL` on both the echo and the cat path, and the
 `.bin` is the form that path wants.
+
+## 5.22 Why PYNQ cannot load a bitstream on this board, 2026-12-01
+
+**The warning was literal: "is the XRT environment sourced?"** In
+`pynq/pl_server/__init__.py` the embedded device is imported ONLY when `XILINX_XRT` is set:
+
+    if os.environ.get("XILINX_XRT", False):
+        from .embedded_device import EmbeddedDevice
+
+With `XILINX_XRT` unset, `Device.devices` is an empty list and `Overlay()` raises `No Devices Found`.
+
+**With it set, the probe dies instead.** `EmbeddedDevice` subclasses `XrtDevice`, and `XrtDevice.__init__` calls
+`pyxrt.device(0)`, which raises `Could not open device with index '0'`. So this PYNQ build needs a working XRT device
+even for the embedded path, and a plain Zynq-7000 running from an fpga manager has none. Constructing the device by
+hand does not help: the failure is in `EmbeddedDevice`'s own `super().__init__()`.
+
+**So PYNQ is out for this image, and `board/fpga.py` is in.** It maps 4K at the register base through `/dev/mem` and
+reads and writes 32-bit words. It works.
+
+**The bitstream load, measured.**
+
+| Attempt | Driver state after | Meaning |
+|-|-|-|
+| `echo fwd.bit > fpga0/firmware` | `firmware request error: 0xffffffea` | the kernel could not load the file by that name, because `echo` appends a newline to the name |
+| `cat fwd.bit > fpga0/firmware` | `firmware request error` | same, still `echo` for the name |
+| `printf "fwd.bin" > fpga0/firmware` | **`write init error: 0xffffffea`** | the file loaded and `write_init` rejected the image |
+
+**The last step is the image format.** `zynq-fpga.c` says it plainly:
+
+    /* Sanity check the proposed bitstream. It must start with the sync word in
+     * the correct byte order, and be dword aligned. The input is a Xilinx .bin
+     * file with every 32 bit quantity swapped. */
+
+Our `fwd.bin` begins `ffff ffff ffff ffff`: the configuration preamble, not the sync word. The next action is to find
+the `66 55 99 AA` boundary in the file, slice from there, and load that slice.
