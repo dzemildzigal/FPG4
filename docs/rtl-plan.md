@@ -905,3 +905,29 @@ warnings**.
 
 **The order of a beat.** A beat of `32'h44332211` delivers `11`, `22`, `33`, `44`, low byte first. That is the order
 the store needs, because `dma_bridge` expects payload codes 0 to 15 and then the scale byte.
+
+## 5.17 Job 1 measured at the new size, 2026-12-01
+
+The Ryzen fans were three orphaned `xsimk` kernels and one `xvlog` of mine, left spinning by earlier ssh runs that
+were killed mid simulation. `taskkill /F /IM xsimk.exe /T` cleared them. **Every xsim run over ssh must end in
+`taskkill`, or the kernel outlives the session and burns a core.**
+
+| What | Result |
+|-|-|
+| `FWD_ENGINE PASS` at `AW=10, DEPTH=1024` | **30 checks, 0 failures** |
+| `axis_gearbox` gate | **33 checks, 0 failures** |
+| `axis_gearbox` area and path | **15 LUT6, 0 FF, slack +6.510 ns** |
+| `fwd_engine` at `AW=10, DEPTH=1024`, placed and routed | **2,807 LUT6 (5.28%), 14 BRAM (10.00%), 0 DSP, worst slack +0.057 ns, 11 levels** |
+
+Against the `AW=8, DEPTH=256` build: 2,769 to 2,807 LUT6 (**plus 38**), 9 to 14 BRAM (**plus 5**), slack +0.169 to
+**+0.057 ns**.
+
+**The thin number, said plainly.** +0.057 ns is 57 picoseconds of margin at 100 MHz, and that is the engine ALONE. The
+register file, the gearbox and the wrapper go on top of it in the block design. They will probably still close at 100
+MHz, because the paths between them are short, but this margin does not leave room for a surprise and it is not a
+number to quote as comfortable.
+
+**Two script faults of mine on this run.** `pnr_gearbox.tcl` called `create_clock` before `synth_design` and Vivado
+refused with `No open project`, the same fault already recorded for the forward engine script. And `job1.bat` died
+twice, once launched by ssh and once by `schtasks`, both times right after `xvlog` finished and before `xelab`; the
+work was completed by running `xelab` and `xsim` inside a live ssh session with a long client timeout.

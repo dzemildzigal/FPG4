@@ -22,8 +22,8 @@ module tb_fwd_engine
   // THE LAYER POINT IS A DATAPATH PARAMETER AND THE LANE IS BUILT AT IT. The engine carries P_EXP as a parameter
   // because the lane needs it wired into its barrel shift, and a case computed at one point and run at another
   // answers zero. The vector file states the point it was computed at.
-  localparam int unsigned AW    = 8;
-  localparam int unsigned DEPTH = 256;
+  localparam int unsigned AW    = 10;   // the model needs 810 weight blocks plus 49 activation blocks
+  localparam int unsigned DEPTH = 1024;
   localparam int unsigned LANES = 4;
 
   logic                      clk = 1'b0;
