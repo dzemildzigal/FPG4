@@ -1806,3 +1806,48 @@ per lane.
 | the first `tile_mem_bank5` passed `payload_t rd_block[NB][BLOCK]` and connected `rd_block[b]` | every read came back as X: a slice of an unpacked array in a port connection is not carried by this flow | five named read ports, forty lines of wiring, nothing to misread |
 | I launched the gate and the synthesis build in the same directory at the same time, again | two runs writing one project directory | I killed both and ran them one at a time. The rule stands and I broke it |
 | `hold` waited on `acc_valid`, which is high every clock once the walk fires every clock | the walk took the accumulator before the last block had landed | `lane` now has `acc_last`: the one valid with nothing behind it in its six deep pipeline. It is the pulse the store writes on |
+
+## 5.36 WIDENING THE INPUT PATH: THE ASSEMBLER IS WRITTEN, THE WIRING IS NOT, 2026-12-02
+
+### Where the stream stands
+
+The engine now takes 224 clocks per image and waits 77246 clocks of the 109052 in the wall, so **the input path is three
+quarters of the cost**. The gearbox hands over one byte per clock, its ceiling is 100 MB/s and it measures 93.4, so the
+ceiling is reached and the only way past it is to hand over more than one byte per clock.
+
+### What the new block does
+
+`rtl/axis_block_asm.sv` takes the 32 bit beats the DMA sends and hands over **whole blocks**: one scale code and sixteen
+payload codes, which is seventeen bytes of the stream. It compiles clean. It is **not instantiated anywhere yet**, so the
+design is unchanged and the board still runs build 51.
+
+| Piece | State |
+|-|-|
+| `axis_block_asm.sv`, the skid buffer and the seventeen byte staging area | **written, compiles clean** |
+| `dma_bridge.sv` loses `cnt`, `sh` and `sc`, and takes a block per clock | not done |
+| `fwd_top.sv` swaps the gearbox for the assembler | not done |
+| `tb_axis_gearbox.sv` and `tb_dma_bridge.sv` rewritten for the block interface | not done |
+| `gate.bat` and `bd_top.tcl` | not done |
+
+### Why it is not finished in this pass
+
+The remaining work is four files that must change together, and a change of that shape half applied leaves a design that
+does not build. The repo is therefore left at `3fce667`, which is gated, built, and measured. **A half finished datapath is
+worse than an unfinished job.**
+
+### The prediction, on the record before the run
+
+| Step | Clocks per block | Clocks per image | Microseconds per image | Images per second |
+|-|-:|-:|-:|-:|
+| now, one byte per clock | 17 | 224 engine, 833 streamed | 8.51 | **117,477** |
+| whole blocks, one clock of handover | **5.25** | 257 | **2.57** | **~389,000** |
+| and a ping pong pair of staging areas removes the handover | 4.25 | 208 | 2.08 | ~480,000 |
+
+Falsifier: if the board shows fewer than 250,000 images per second after the wiring, then the block boundary handshake is
+costing more than the one clock this file accounts for, and the ping pong pair is the next change rather than an option.
+
+### The trap this block already hit
+
+`buf` is a SystemVerilog keyword. The staging area was called `buf`, the compiler refused the file with
+`SystemVerilog keyword 'buf' used in incorrect context`, and it is now `stage`. The list of reserved words that have
+already cost a build in this project is `ref`, `before` and now `buf`.
