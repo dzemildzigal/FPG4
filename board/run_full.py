@@ -5,7 +5,7 @@
 import time
 import numpy as np
 import fwd4
-from pynq import Overlay, allocate
+from pynq import Overlay, allocate, Clocks
 
 BIAS_ADDR, BIAS_GO = 0x80, 0xA4
 
@@ -26,6 +26,7 @@ for scale, payloads in blocks:
     store.append(scale)
 
 ol = Overlay("fwd.bit", download=True)
+Clocks.fclk0_mhz = 100.0   # THE FSBL LEAVES FCLK0 AT 62.5 MHz, measured with a free clock counter
 ip = ol.fwdtop
 ip.clear()
 

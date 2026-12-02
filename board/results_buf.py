@@ -14,15 +14,16 @@ import mmap
 import os
 import struct
 import time
+import sys
 
 import numpy as np
 
 import fwd4
-from pynq import Overlay, allocate
+from pynq import Overlay, allocate, Clocks
 
 KB, N, P_EXP = 49, 16, 40
 IMAGES = 128
-WIN_BASE, WIN_BLK, WIN_N = 784, KB, int(__import__('sys').argv[1]) if len(__import__('sys').argv) > 1 else 4
+WIN_BASE, WIN_BLK, WIN_N = 784, KB, int(sys.argv[1]) if len(sys.argv) > 1 else 4
 ACC_WORDS = 4                     # one image is sixteen outputs, four per word
 D_IMG_N, D_ACC_WORDS = 0xBC, 0xC0
 
@@ -47,6 +48,8 @@ acts = open("stream_act.bin", "rb").read()
 wants = [[int(x) for x in line.split()] for line in open("stream_want.txt") if line.strip()]
 
 ol = Overlay("fwd.bit", download=True)
+Clocks.fclk0_mhz = 100.0
+print("FCLK0 %.2f MHz" % Clocks.fclk0_mhz)
 ip = ol.fwdtop
 
 wr(0x04, 2)
@@ -92,6 +95,7 @@ while not (rd(0x08) & 0x2):
     if time.time() - t0 > 20.0:
         raise RuntimeError("no done after %.3f s, status %08x" % (time.time() - t0, rd(0x08)))
 run_time = time.time() - t0
+seen, lastrun, doneat = rd(0xD0), rd(0xD4), rd(0xD8)   # READ THEM HERE, BEFORE THE SLOW READ OUT
 cycles = rd(0xA8)
 nbytes = rd(0x50)
 
@@ -121,12 +125,22 @@ print("\n2 PROCESSING %.4f s for %d images, one start, %d polls" % (run_time, IM
 print("   %.0f images per second, %.2f us per image" % (IMAGES / run_time, run_time / IMAGES * 1e6))
 print("   engine %d clocks, %.1f per image" % (cycles, cycles / IMAGES))
 print("   bytes %d want %d %s" % (nbytes, IMAGES * KB * 17, "MATCH" if nbytes == IMAGES * KB * 17 else "MISMATCH"))
-waited = rd(0xC4)
+waited, idle, noreq = rd(0xC4), rd(0xC8), rd(0xCC)
+wall_clocks = run_time * 100e6
 print("   engine waited %d clocks for the stream, %.2f us per image, %.0f per cent of the wall time"
-      % (waited, waited / IMAGES / 100.0, 100.0 * waited / 100e6 / run_time))
-waited = rd(0xC4)
-print("   engine waited %d clocks for the stream, %.2f us per image, %.0f per cent of the wall time"
-      % (waited, waited / IMAGES / 100.0, 100.0 * (waited / 100e6) / run_time))
+      % (waited, waited / IMAGES / 100.0, 100.0 * waited / wall_clocks))
+print("   idle between runs %d clocks, %.2f us per image, and %d of those with nothing pending"
+      % (idle, idle / IMAGES / 100.0, noreq))
+print("   ACCOUNTING busy %d + idle %d = %d clocks against %d counted at the wall, %.1f per cent"
+      % (cycles, idle, cycles + idle, wall_clocks, 100.0 * (cycles + idle) / wall_clocks))
+print("   CLOCKS seen %d, last run at %d, done rose at %d" % (seen, lastrun, doneat))
+print("   done rose %d clocks after the last run, and the processing system read it %d clocks later"
+      % (doneat - lastrun, seen - doneat))
+start_lat = (lastrun - cycles) - (seen - wall_clocks)
+print("   ACCOUNTING of %d wall clocks: %d engine working (%.1f per cent), %d from the start write to the"
+      % (wall_clocks, cycles, 100.0 * cycles / wall_clocks, start_lat))
+print("   first busy clock, and %d for the poll to see `done`" % (seen - doneat))
+print("   MEASURED FABRIC RATE %.2f MHz, so one clock is %.1f ns" % (Clocks.fclk0_mhz, 1000.0 / Clocks.fclk0_mhz))
 print("\n3 READ OUT %.4f s for %d results" % (read_time, IMAGES * N))
 print("   %.2f us per result, which is the AXI-Lite cost and not the fabric")
 print("   the two together: %.4f s for %d images, %.0f images per second"

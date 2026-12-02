@@ -19,7 +19,7 @@ import time
 import numpy as np
 
 import fwd4
-from pynq import Overlay, allocate
+from pynq import Overlay, allocate, Clocks
 
 KB, N, P_EXP = 49, 16, 40
 IMAGES = 128
@@ -48,6 +48,7 @@ acts = open("stream_act.bin", "rb").read()
 wants = [[int(x) for x in line.split()] for line in open("stream_want.txt") if line.strip()]
 
 ol = Overlay("fwd.bit", download=True)
+Clocks.fclk0_mhz = 100.0   # THE FSBL LEAVES FCLK0 AT 62.5 MHz, measured with a free clock counter
 ip = ol.fwdtop
 
 wr(0x04, 2)

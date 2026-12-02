@@ -1,12 +1,19 @@
-# probe_tick.py
-#
-# Two free running counters, one on each side of the module boundary, packed into one word: low half is `fwd_top`,
-# high half is `fwd_engine`. If only one half moves, the engine netlist is older than its source.
-import time
-from pynq import Overlay
-
-ol = Overlay("fwd.bit", download=True)
-ip = ol.fwdtop
-a = ip.read(0x78); time.sleep(0.05); b = ip.read(0x78)
-print("TICK_A 0x%08x  TICK_B 0x%08x  TOP_TOP %d  ENG_TOP %d" % (a, b, a & 0xFFFF, a >> 16))
-print("MOVED_TOP %d  MOVED_ENG %d" % (int((a & 0xFFFF) != (b & 0xFFFF)), int((a >> 16) != (b >> 16))))
+"""IS THE CLOCK STAMP RUNNING? Read the free counter three times with gaps, and the packed pulse word."""
+import mmap, os, struct, time
+fd = os.open("/dev/mem", os.O_RDWR | os.O_SYNC)
+pg = mmap.mmap(fd, 4096, mmap.MAP_SHARED, mmap.PROT_READ | mmap.PROT_WRITE, offset=0x43C00000)
+rd = lambda o: struct.unpack_from("<I", pg, o)[0]
+wr = lambda o, v: struct.pack_into("<I", pg, o, v)
+wr(0x04, 2)
+wr(0x04, 0)
+time.sleep(0.001)
+a = rd(0xD0)
+time.sleep(0.01)
+b = rd(0xD0)
+time.sleep(0.01)
+c = rd(0xD0)
+print("tick32 %d then %d then %d, so %d clocks in 10 ms and %d in the next 10 ms (1000000 expected)"
+      % (a, b, c, b - a, c - b))
+print("busy %d idle %d wait %d noreq %d" % (rd(0xA8), rd(0xC8), rd(0xC4), rd(0xCC)))
+print("packed pulses %08x = clr %d start %d tick_eng %d tick_top %d" % (rd(0x78), (rd(0x78) >> 24) & 0xFF, (rd(0x78) >> 16) & 0xFF, (rd(0x78) >> 8) & 0xFF, rd(0x78) & 0xFF))
+print("last_run_at %d done_at %d" % (rd(0xD4), rd(0xD8)))

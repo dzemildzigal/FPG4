@@ -122,6 +122,11 @@ module axil_regs
     input  logic [4:0]              win_w,
     input  logic [15:0]             win_bcnt,
     input  logic [31:0]             wait_cycles,   // clocks the engine waited for the stream
+    input  logic [31:0]             idle_cycles,   // clocks between two automatic runs
+    input  logic [31:0]             noreq_cycles,  // the subset of those with nothing pending at all
+    input  logic [31:0]             tick32,
+    input  logic [31:0]             last_run_at,
+    input  logic [31:0]             done_at,
     output logic                    bw_en,
     output logic [AW-1:0]           bw_addr,
     output logic signed [ACC_W-1:0] bw_data[LANES]
@@ -357,6 +362,11 @@ module axil_regs
         else if (ar_addr_q == 8'h74)      s_axil_rdata = acc_stats;
         else if (ar_addr_q == 8'hA8)      s_axil_rdata = busy_cycles;
         else if (ar_addr_q == 8'hC4)      s_axil_rdata = wait_cycles;
+        else if (ar_addr_q == 8'hC8)      s_axil_rdata = idle_cycles;
+        else if (ar_addr_q == 8'hCC)      s_axil_rdata = noreq_cycles;
+        else if (ar_addr_q == 8'hD0)      s_axil_rdata = tick32;
+        else if (ar_addr_q == 8'hD4)      s_axil_rdata = last_run_at;
+        else if (ar_addr_q == 8'hD8)      s_axil_rdata = done_at;
         // THE RING STATE IN ONE WORD: the windows waiting, the window being filled, and the blocks done in it. A
         // stalled byte count with zero credits says the stream stopped for flow control, not that it was lost.
         // [31:16] blocks done in the window being filled, [12:8] windows waiting, [4:0] the window being filled.

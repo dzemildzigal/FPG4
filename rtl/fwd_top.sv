@@ -136,6 +136,9 @@ module fwd_top
     logic [AW-1:0] ac_base_dbg;
     logic [AW-1:0] acc_words;
     logic [31:0]   wait_cycles;
+    logic [31:0]   idle_cycles;
+    logic [31:0]   noreq_cycles;
+    logic [31:0]   tick32, last_run_at, done_at;
     logic          run_done;
     logic [15:0]   win_bcnt;
     logic [4:0]    win_n, win_credits, win_w;
@@ -158,6 +161,8 @@ module fwd_top
         .wr_pulses(wr_pulses), .first_fire(first_fire), .bridge_bytes(bridge_bytes), .tick_eng(tick_eng), .tick_top(tick_top),
         .start_pulses(start_pulses), .clr_pulses(clr_pulses),
         .bw_en(bw_en), .bw_addr(bw_addr), .bw_data(bw_data), .wait_cycles(wait_cycles),
+        .idle_cycles(idle_cycles), .noreq_cycles(noreq_cycles),
+        .tick32(tick32), .last_run_at(last_run_at), .done_at(done_at),
         .win_base(win_base), .win_blk(win_blk), .win_n(win_n), .win_credits(win_credits), .win_w(win_w),
         .win_bcnt(win_bcnt), .img_n(img_n), .acc_words(acc_words));
 
@@ -209,7 +214,9 @@ module fwd_top
         // ONE FINISHED RUN RELEASES ONE WINDOW. The bridge may then refill it, because the engine is done with it.
         .win_base(win_base), .win_blk(win_blk), .win_n(win_n), .win_start(run_done),
         .d_img_n(img_n), .run_done(run_done), .d_acc_words(acc_words),
-        .win_credits(win_credits), .win_w(win_w), .win_bcnt(win_bcnt), .wait_cycles(wait_cycles), .ac_base_dbg(ac_base_dbg),
+        .win_credits(win_credits), .win_w(win_w), .win_bcnt(win_bcnt), .wait_cycles(wait_cycles),
+        .idle_cycles(idle_cycles), .noreq_cycles(noreq_cycles),
+        .tick32(tick32), .last_run_at(last_run_at), .done_at(done_at), .ac_base_dbg(ac_base_dbg),
         .d_kb(d_kb), .d_n(d_n), .d_m(d_m), .d_ac_base(d_ac_base), .d_wc_base(d_wc_base), .d_p_exp(d_p_exp),
         .start(start), .busy(busy), .done(done),
         .bw_en(bw_en), .bw_addr(bw_addr), .bw_data(bw_data),

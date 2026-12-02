@@ -17,7 +17,7 @@ import time
 import numpy as np
 
 import fwd4                      # registers the bindto driver class
-from pynq import Overlay, allocate
+from pynq import Overlay, Clocks, allocate, Clocks
 
 STORE, ACT, WANT = "stream_store.txt", "stream_act.bin", "stream_want.txt"
 KB, N, P_EXP = 49, 16, 40
@@ -54,6 +54,7 @@ if len(acts) != IMAGES * ACT_BYTES:
 print("FILES store %d blocks %d bytes, acts %d bytes, %d want lines" % (nblocks, len(store), len(acts), len(wants)))
 
 ol = Overlay("fwd.bit", download=True)
+Clocks.fclk0_mhz = 100.0   # THE FSBL LEAVES FCLK0 AT 62.5 MHz, measured with a free clock counter
 ip = ol.fwdtop
 ip.clear()
 

@@ -1271,7 +1271,7 @@ loaded once; each image then moves 833 activation bytes.
 |-|-:|
 | the sixteen outputs against the Python model | **16 of 16** |
 | engine clocks per image | **1,204** |
-| engine images per second at 100 MHz | **83,057** |
+| engine images per second at 100 MHz | **83,057** (THIS FIGURE WAS WRONG: the board ran at 62.5 MHz and the wall said 51,351. See 5.33) |
 | engine microseconds per image | **12.0** |
 | end to end with the activations by DMA, including Python | 366 images/s, 2,733 µs |
 | end to end without the DMA, the PS loop only | 9,251 images/s, 108 µs |
@@ -1380,7 +1380,7 @@ image matched, and with the stream still running the first walk was right and th
 | images against their own model answer | **128 of 128** |
 | the bytes the bridge took | **106,624, exactly 128 times 833** |
 | engine clocks per image | **1,204.0** |
-| engine time per image at 100 MHz | **12.04 µs** |
+| engine time per image at 100 MHz | **12.04 µs** (this is 1,204 clocks, which was 19.26 µs at the 62.5 MHz the board actually ran. See 5.33) |
 | end to end, one transfer, raw register access | **19,061 images per second**, 52.5 µs per image |
 | end to end through the PYNQ register layer | 7,625 images per second, 131 µs per image |
 | before this work, per image DMA | 366 images per second |
@@ -1524,7 +1524,7 @@ only the last image of a stream could ever be checked.
 
 ### What the two numbers say
 
-The engine needs 12.04 µs per image and the machine takes 19.50, so **the engine is now waiting for the stream**. Measured
+The engine needs 12.04 µs per image and the machine takes 19.50, so **the engine is now waiting for the stream**. (WRONG, and 5.33 is why: the board ran at 62.5 MHz, the engine's 1,204 clocks were 19.26 µs, and `wait_cycles` reads zero.) Measured
 stream rate: 106,624 bytes in 2.50 ms is **42.6 MB/s**, and the engine needs 69 MB/s to run without waiting. The stream
 path delivers about 0.43 bytes per clock at 100 MHz. The datapath can take one byte per clock and the bridge can pack one
 block every seventeen clocks, so the loss is in the handshake between the gearbox and the bridge and not in the arithmetic.
@@ -1613,3 +1613,79 @@ probe splits the idle clocks by cause.
 | I deleted the bench's tasks along with a temporary trace block | the bench would not elaborate |
 | I called `sendchannel.wait()` on a transfer that is correctly backpressured | two hung scripts |
 | I read `0xC4` on a bitstream that did not have it | a meaningless zero, reported as a measurement |
+
+## 5.33 THE FABRIC WAS RUNNING AT 62.5 MHz, NOT 100, 2026-12-02
+
+### What was wrong
+
+The block design declares `FREQ_HZ 100000000` and the build closes timing against a ten nanosecond clock. The board
+does not run at that rate. The first stage boot loader sets `FCLK0` before any of my code runs, and it leaves it at
+**62.5 MHz**. I assumed the declared rate every time I turned a clock count into microseconds.
+
+`tick32` settled it in two seconds. A free running thirty two bit counter grew **125,131,800 in 2.0021 s**, which is
+**62.50 MHz** exactly. `pynq.Clocks.fclk0_mhz` agreed: it read 62.50 and then 100.00 after one assignment.
+
+### What that costs, and what it bought
+
+| | at 62.5 MHz, as it ran | at 100 MHz, after one assignment |
+|-|-:|-:|
+| clocks per image | 1,204 | 1,204 |
+| microseconds per image | **19.26** | **12.04** |
+| images per second, one start, 128 images | **51,351** | **81,840** |
+| images per second, every image keeps its answers | 51,287 | **81,653** |
+
+**One line, `Clocks.fclk0_mhz = 100.0`, is a factor of 1.60.** It is free because the build already closes at 100 MHz
+with `WNS +0.873 ns`. Every board script now sets it at load time, and the reason is written next to the call.
+
+### The accounting closes, and the engine is the limit
+
+The three stamps do it, and there is no unexplained time left:
+
+| Part of the wall, one start, 128 images | Clocks | Share |
+|-|-:|-:|
+| the engine working | 154,112 | **98.4%** |
+| the start write to the first busy clock | 1,112 | 0.7% |
+| the poll that sees `done` | 1,368 | 0.9% |
+| **total measured** | **156,592** | against **156,593** at the wall |
+
+The engine never waits for the stream (`wait_cycles` 0), the idle clocks between runs are 253 in the whole run, and
+`done` rises one clock after the last run. **There is nothing left to find in the plumbing. The remaining cost is the
+1,204 clocks the arithmetic takes.**
+
+### Faults of mine, on the record
+
+| Fault | Effect |
+|-|-|
+| I converted clock counts to microseconds at 100 MHz without ever measuring the rate | every derived microsecond figure was 1.6× too small: "12.04 µs" was 19.26, and "83,057 images per second" was 51,351 |
+| `probe_tick.py` read the counters without downloading the bitstream | it read the previous design and I believed it |
+| I read `0xD0` on a bitstream that did not have it and reported the value | the register file answered instead: `D_N` 16, `D_M` 1, `D_AC_BASE` 784 |
+| `dma_stream_fast.py` waited on bits [3:0] of `WIN_STATE` | those are `win_w`, not credits. At 62.5 MHz it hid. At 100 MHz it ran out of windows at image 16 |
+| `dma_stream_fast.py` printed `IMAGES / (cb / IMAGES / 100e6)` | ten million images per second. Rate is clocks per second divided by clocks per image, nothing squared |
+
+### State after this change, measured on silicon
+
+| Measurement | Value |
+|-|-:|
+| fabric clock, measured with `tick32` | **100.00 MHz** |
+| images per second, one start for 128 images | **81,840** |
+| images per second, every image keeps its own answers | **81,653** |
+| images matching their own model answer | **128 of 128** |
+| engine clocks per image | **1,204** |
+| engine share of the wall | **98.4%** |
+| stream bytes | 106,624 MATCH |
+| gates | **513,573 checks, 0 failures** |
+| `regress.sh` | **six stages green** |
+| build 50 | WNS **+0.903 ns**, 4,745 LUT6, 13.5 BRAM, **0 DSP** |
+
+### New registers, all of them live
+
+| Address | What it holds |
+|-|-|
+| `0xC8` | `idle_cycles`, clocks between two automatic runs |
+| `0xCC` | `noreq_cycles`, the subset with nothing pending |
+| `0xD0` | `tick32`, a free clock counter, cleared by `clr` |
+| `0xD4` | `last_run_at`, the clock of the final finished run |
+| `0xD8` | `done_at`, the clock `done` first rose |
+
+`0xD0` is the one that matters beyond this job: **it is how the fabric's real clock rate is measured**, and no future
+microsecond figure needs to assume one.

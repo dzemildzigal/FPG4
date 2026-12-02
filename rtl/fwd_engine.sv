@@ -49,6 +49,11 @@ module fwd_engine
     // microseconds of arithmetic and nineteen and a half microseconds per image is a guess, and guessing cost three
     // wrong theories and two builds.
     output logic [31:0]             wait_cycles,
+    output logic [31:0]             idle_cycles,
+    output logic [31:0]             noreq_cycles,
+    output logic [31:0]             tick32,      // a free clock counter, cleared by `clr`
+    output logic [31:0]             last_run_at, // the clock of the final finished run
+    output logic [31:0]             done_at,     // the clock the processing system could first have seen `done`
     output logic [31:0]             words_loaded,
 
     // the descriptor
@@ -209,6 +214,57 @@ module fwd_engine
     always_ff @(posedge clk) begin
         if (clr) wait_q <= '0;
         else if (want_next && (win_n != 5'd0) && (win_credits == 5'd0)) wait_q <= wait_q + 32'd1;
+    end
+
+    // ------------------------------------------------------------------------------------------------------------
+    // WHERE THE TIME THAT IS NOT ARITHMETIC GOES. `busy_cycles` says the engine is busy twelve microseconds of every
+    // nineteen and a half, and `wait_cycles` says it never once waited for a window, so seven and a half microseconds of
+    // each image pass while the engine is idle and the ring is ready. These two counters split the idle clocks in
+    // quarters: `idle_cycles` counts every clock between two runs of an automatic run, and `noreq_cycles` counts the
+    // subset where NOTHING is pending either (no `want_next`, no `start`), which is the part of the gap that no signal I
+    // know of explains.
+    // ------------------------------------------------------------------------------------------------------------
+    logic [31:0] idle_q, noreq_q;
+    assign idle_cycles  = idle_q;
+    assign noreq_cycles = noreq_q;
+
+    always_ff @(posedge clk) begin
+        if (clr) begin
+            idle_q  <= '0;
+            noreq_q <= '0;
+        end else begin
+            if (auto_en && more && !busy)              idle_q  <= idle_q  + 32'd1;
+            if (auto_en && more && !busy && !want_next && !start) noreq_q <= noreq_q + 32'd1;
+        end
+    end
+
+    // ------------------------------------------------------------------------------------------------------------
+    // THE THREE MOMENTS, STAMPED ON THE SAME CLOCK. `busy_cycles` says how many clocks the arithmetic used. It does not
+    // say WHEN. These three stamps do, and the difference between them is the whole answer to "where does the wall time
+    // go":
+    //   tick32      the clock now
+    //   last_run_at the clock of the final finished run, so the gap to `done_at` is time inside this engine
+    //   done_at     the clock `done` first rose, so the gap to `tick32` when the processing system reads it is time
+    //               inside the processing system and not in the fabric at all
+    // ------------------------------------------------------------------------------------------------------------
+    logic [31:0] tick_q, lastrun_q, doneat_q;
+    logic        done_d;
+    assign tick32      = tick_q;
+    assign last_run_at = lastrun_q;
+    assign done_at     = doneat_q;
+
+    always_ff @(posedge clk) begin
+        if (clr) begin
+            tick_q    <= '0;
+            lastrun_q <= '0;
+            doneat_q  <= '0;
+            done_d    <= 1'b0;
+        end else begin
+            tick_q <= tick_q + 32'd1;
+            done_d <= done;
+            if (run_done)     lastrun_q <= tick_q;
+            if (done & ~done_d) doneat_q <= tick_q;
+        end
     end
 
     always_ff @(posedge clk) begin

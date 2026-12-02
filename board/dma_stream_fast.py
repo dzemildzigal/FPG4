@@ -18,7 +18,7 @@ import time
 import numpy as np
 
 import fwd4
-from pynq import Overlay, allocate
+from pynq import Overlay, allocate, Clocks
 
 STORE, ACT, WANT = "stream_store.txt", "stream_act.bin", "stream_want.txt"
 KB, N, P_EXP = 49, 16, 40
@@ -48,6 +48,7 @@ if len(acts) != IMAGES * ACT_BYTES:
     raise SystemExit("dma_stream_fast: %d bytes of activations, want %d" % (len(acts), IMAGES * ACT_BYTES))
 
 ol = Overlay("fwd.bit", download=True)
+Clocks.fclk0_mhz = 100.0   # THE FSBL LEAVES FCLK0 AT 62.5 MHz, measured with a free clock counter
 ip = ol.fwdtop
 
 # THE REGISTER PAGE, MAPPED ONCE. `os.O_SYNC` keeps the writes in order, which matters because the clear and the start
@@ -107,7 +108,11 @@ def stream(measure):
     for r in range(IMAGES):
         # THE RING IS THE HANDSHAKE. A window in `credits` is one complete image waiting in the tile memory.
         t = time.time()
-        while (rd(REG_STATE) & 0xF) == 0:
+        # THE CREDITS ARE BITS [12:8], NOT BITS [3:0]. Bits [3:0] are `win_w`, the index of the window being filled,
+        # which becomes non zero the moment the FIRST window completes and then never goes back to zero. Waiting on that
+        # is not waiting for a window: at 62.5 MHz the difference hid, and at 100 MHz this script ran out of windows at
+        # image sixteen because it was starting runs faster than the stream could fill them.
+        while ((rd(REG_STATE) >> 8) & 0x1F) == 0:
             if time.time() - t > 5.0:
                 raise RuntimeError("no window for image %d" % r)
         wr(REG_AC_BASE, WIN_BASE + (r % WIN_N) * WIN_BLK)
@@ -140,6 +145,9 @@ ok2, _, eb, cb, bb = stream(False)
 print("\nB ONE TRANSFER %d images, wall %.4f s" % (IMAGES, eb))
 print("   %.0f images per second, %.1f us per image" % (IMAGES / eb, eb / IMAGES * 1e6))
 print("   engine %.1f clocks per image, %.2f us at 100 MHz" % (cb / IMAGES, cb / IMAGES / 100.0))
-print("   the engine alone would give %.0f images per second" % (IMAGES / (cb / IMAGES / 100e6)))
+# THE FORMULA HERE WAS WRONG: it printed ten million images per second. Back to back it is one image every
+# (cb / IMAGES) clocks, so the rate is (rate of clocks) / (clocks per image), nothing squared anywhere.
+print("   the engine back to back would give %.0f images per second at %.1f MHz"
+      % (Clocks.fclk0_mhz * 1e6 / (cb / IMAGES), Clocks.fclk0_mhz))
 print("\nC RING BYTES %d want %d %s" % (bb, IMAGES * ACT_BYTES, "MATCH" if bb == IMAGES * ACT_BYTES else "MISMATCH"))
 print("   pass A took %.4f s with a read back per image" % (ea,))
