@@ -57,6 +57,7 @@ module forward_seq
     // the accumulator store
     output logic                    acc_we,
     output logic [AW-1:0]           acc_addr,
+    input  logic [AW-1:0]           acc_base,   // the accumulator word of this image, so every image keeps its own
 
     output logic                    busy,
     output logic                    done,
@@ -262,7 +263,9 @@ module forward_seq
         // THE STORE'S ADDRESS IS THE ELEMENT INDEX DIVIDED BY THE LANE COUNT. It holds four elements per word,
         // so a row of eight outputs occupies two words and not eight. Writing the element index directly put every
         // word at address nought, four, eight and the bench read zeros where the accumulators should have been.
-        else if (fire && kb == kb_count) acc_addr <= (AW'(m) * AW'(n_count) + AW'(n0)) >> 2;
+        // THE IMAGE OFFSET IS ADDED HERE, so a run leaves its answers where the previous one left its own. Without it
+        // every image overwrote the last, which is why only the final image of a stream could ever be checked.
+        else if (fire && kb == kb_count) acc_addr <= acc_base + ((AW'(m) * AW'(n_count) + AW'(n0)) >> 2);
     end
 
 endmodule

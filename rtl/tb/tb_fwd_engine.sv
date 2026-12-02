@@ -38,6 +38,10 @@ module tb_fwd_engine
   logic [7:0]                d_kb = '0, d_n = '0, d_m = '0;
   logic [AW-1:0]             d_ac_base = '0, d_wc_base = '0;
   logic [7:0]                d_img_n = 8'd1;
+  // TWO ACCUMULATOR WORDS PER IMAGE IN THE BENCH, so the second automatic run must write words two and three.
+  logic [AW-1:0]             acc_words = 10'd8;   // one image uses six words here, so eight clears it
+  logic [31:0]               acc_stats_dbg;
+  int                        maxaddr_p3 = 0;
   // ONE CLOCK PER FINISHED RUN. The ring releases a window on this signal, so a single start that runs two images must
   // raise it twice, and it must raise it once for a single image. Declared BEFORE the instance, because a name first
   // used in a port connection becomes an implicit net and the later declaration is then a redeclaration.
@@ -86,12 +90,12 @@ module tb_fwd_engine
   fwd_engine #(.AW(AW), .DEPTH(DEPTH), .LANES(LANES)) dut (
       .clk(clk), .clr(clr), .s_valid(s_valid), .s_data(s_data), .s_ready(s_ready), .base_addr(base_addr),
       .words_loaded(words_loaded), .d_kb(d_kb), .d_n(d_n), .d_m(d_m), .d_ac_base(d_ac_base),
-      .d_wc_base(d_wc_base), .d_p_exp(P_EXP_CASE), .d_img_n(d_img_n), .run_done(run_done),
+      .d_wc_base(d_wc_base), .d_p_exp(P_EXP_CASE), .d_img_n(d_img_n), .run_done(run_done), .d_acc_words(acc_words),
       .start(start), .busy(busy), .done(done), .bw_en(bw_en), .bw_addr(bw_addr),
       .bw_data(bw_data), .o_req(o_req), .o_addr(o_addr), .o_valid(o_valid), .o_addr_out(o_addr_out),
       .o_data(o_data), .fires(fires), .acc_we_seen(acc_we_seen),
       // the read back ports: the bench drives the debug request low and watches the two counters
-      .dbg_addr('0), .dbg_req(1'b0), .dbg_word(), .raw_acc(), .fires32(fires32), .acc_stats(), .busy_cycles(busy_cycles),
+      .dbg_addr('0), .dbg_req(1'b0), .dbg_word(), .raw_acc(), .fires32(fires32), .acc_stats(acc_stats_dbg), .busy_cycles(busy_cycles),
       .wr_pulses(wr_pulses), .first_fire(), .bridge_bytes(bridge_bytes), .tick_eng(), .phase(phase_dbg),
       // the ring is disabled in this bench: zero windows means the bridge free runs, which is a store load
       // WIN_N IS ZERO ON PURPOSE. The ring is off, so the credit gate is bypassed and the bench can drive the bytes
@@ -276,6 +280,7 @@ module tb_fwd_engine
       accw_p3  = acc_writes;
       runs_p3  = run_pulses;
       rc_p3    = run_count;     // the runs already recorded, so the two automatic runs are rc_p3 and rc_p3+1
+      maxaddr_p3 = acc_stats_dbg[31:24];
     end
 
     // ------------------------------------------------------------------ 4 the read back
@@ -384,6 +389,16 @@ module tb_fwd_engine
         fails++;
         $display("FAIL %s: the second run read block %0d, want %0d", NAME, run_base[rc_p3 + 1],
                  d_ac_base + AW'(WIN_ONE));
+      end
+      // AND THE SECOND RUN'S ANSWERS MUST LAND ABOVE THE FIRST RUN'S. Without the offset every image overwrote the one
+      // before it, which is why only the last image of a stream could ever be checked.
+      checks += 1;
+      $display("NOTE %s accumulator address: highest was %0d after one image, %0d after two with eight words per image",
+               NAME, maxaddr_p3, acc_stats_dbg[31:24]);
+      if (acc_stats_dbg[31:24] !== (maxaddr_p3 + 8)) begin
+        fails++;
+        $display("FAIL %s: the second image wrote up to word %0d, want %0d", NAME, acc_stats_dbg[31:24],
+                 maxaddr_p3 + 8);
       end
       d_img_n = 8'd1;
     end

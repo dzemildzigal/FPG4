@@ -53,6 +53,7 @@ module fwd_engine
     // HOW MANY IMAGES ONE START RUNS. Zero or one means one image per start, which is the old behaviour and every
     // existing script and bench keeps it. Above one the engine advances the activation window itself.
     input  logic [7:0]              d_img_n,
+    input  logic [AW-1:0]           d_acc_words,  // accumulator words one image uses, for the offset of the next one
     output logic                    run_done,    // one clock per finished run, for the ring
     input  logic                    start,
     output logic                    busy,
@@ -175,6 +176,7 @@ module fwd_engine
     logic          seq_done, seq_done_d;
     logic          auto_en, more, run_req;
     logic [AW-1:0] ac_base_eff;
+    logic [AW-1:0] acc_img_off;                  // the accumulator word this image writes from
 
     assign auto_en     = (img_n > 8'd1);
     assign more        = (runs + 8'd1) < img_n;
@@ -217,6 +219,7 @@ module fwd_engine
             runs       <= 8'd0;
             win_idx    <= 3'd0;
             ac_off     <= '0;
+            acc_img_off <= '0;
             seq_done_d <= 1'b0;
         end else begin
             seq_done_d <= seq_done;
@@ -225,8 +228,12 @@ module fwd_engine
                 runs    <= 8'd0;
                 win_idx <= 3'd0;
                 ac_off  <= '0;
+                acc_img_off <= '0;
             end else if (run_done && auto_en && more) begin
                 runs    <= runs + 8'd1;
+                // EVERY IMAGE KEEPS ITS OWN ANSWERS. The store is DEPTH words deep, which is the tile memory's depth, so
+                // the offset wraps inside it and the processing system must read before the buffer comes round again.
+                acc_img_off <= acc_img_off + d_acc_words;
                 win_idx <= ((win_idx + 3'd1) == win_n) ? 3'd0 : (win_idx + 3'd1);
                 ac_off  <= ((win_idx + 3'd1) == win_n) ? '0 : (ac_off + win_blk);
             end
@@ -238,7 +245,8 @@ module fwd_engine
         .ac_base(ac_base_eff), .wc_base(d_wc_base), .rd_en(seq_rd_en), .rd_addr(seq_rd_addr),
         .rd_block(rd_block), .rd_scale(rd_scale), .lane_clr(lane_clr), .lane_valid(lane_valid),
         .ia(ia), .iw(iw), .sc_a(sc_a), .sc_w(sc_w), .acc_valid(acc_valid),
-        .acc_we(acc_we), .acc_addr(acc_addr), .busy(busy), .done(seq_done), .fires(fires), .phase(phase));
+        .acc_we(acc_we), .acc_addr(acc_addr), .acc_base(acc_img_off),
+        .busy(busy), .done(seq_done), .fires(fires), .phase(phase));
 
     lane_array #(.FMT(FMT), .LANES(LANES)) u_lanes (
         .clk(clk), .clr(lane_clr), .in_valid(lane_valid), .ia(ia), .iw(iw),

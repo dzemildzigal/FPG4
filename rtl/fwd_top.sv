@@ -130,6 +130,7 @@ module fwd_top
     logic [AW-1:0] win_base, win_blk;
     logic [7:0]    img_n;
     logic [AW-1:0] ac_base_dbg;
+    logic [AW-1:0] acc_words;
     logic          run_done;
     logic [15:0]   win_bcnt;
     logic [2:0]    win_n, win_credits, win_w;
@@ -153,7 +154,7 @@ module fwd_top
         .start_pulses(start_pulses), .clr_pulses(clr_pulses),
         .bw_en(bw_en), .bw_addr(bw_addr), .bw_data(bw_data),
         .win_base(win_base), .win_blk(win_blk), .win_n(win_n), .win_credits(win_credits), .win_w(win_w),
-        .win_bcnt(win_bcnt), .img_n(img_n));
+        .win_bcnt(win_bcnt), .img_n(img_n), .acc_words(acc_words));
 
     // THE STORE LOAD IS ONE BYTE AT A TIME, AND THE BRIDGE ASSIGNS THE ADDRESSES. The engine's stream takes the
     // sixteen payload codes first and then the scale code, seventeen bytes per block, and `dma_bridge` counts them.
@@ -202,7 +203,7 @@ module fwd_top
         .base_addr('0), .words_loaded(words_loaded),
         // ONE FINISHED RUN RELEASES ONE WINDOW. The bridge may then refill it, because the engine is done with it.
         .win_base(win_base), .win_blk(win_blk), .win_n(win_n), .win_start(run_done),
-        .d_img_n(img_n), .run_done(run_done),
+        .d_img_n(img_n), .run_done(run_done), .d_acc_words(acc_words),
         .win_credits(win_credits), .win_w(win_w), .win_bcnt(win_bcnt), .ac_base_dbg(ac_base_dbg),
         .d_kb(d_kb), .d_n(d_n), .d_m(d_m), .d_ac_base(d_ac_base), .d_wc_base(d_wc_base), .d_p_exp(d_p_exp),
         .start(start), .busy(busy), .done(done),

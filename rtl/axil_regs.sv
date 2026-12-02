@@ -117,6 +117,7 @@ module axil_regs
     output logic [AW-1:0]           win_blk,
     output logic [2:0]              win_n,
     output logic [7:0]              img_n,       // images one start runs, zero or one means one
+    output logic [AW-1:0]           acc_words,   // accumulator words one image uses
     input  logic [2:0]              win_credits,
     input  logic [2:0]              win_w,
     input  logic [15:0]             win_bcnt,
@@ -196,6 +197,7 @@ module axil_regs
     logic [AW-1:0]           win_blk_r;
     logic [2:0]              win_n_r;
     logic [7:0]              img_n_r;
+    logic [AW-1:0]           acc_words_r;
     logic signed [ACC_W-1:0] bias_d[LANES];
 
     always_ff @(posedge clk) begin
@@ -250,6 +252,7 @@ module axil_regs
                 if (aw_addr_q == 8'hB0) win_blk_r  <= w_data_q[AW-1:0];
                 if (aw_addr_q == 8'hB4) win_n_r    <= w_data_q[2:0];
                 if (aw_addr_q == 8'hBC) img_n_r    <= w_data_q[7:0];
+                if (aw_addr_q == 8'hC0) acc_words_r <= w_data_q[AW-1:0];
                 for (int k = 0; k < LANES; k++) begin
                     if (aw_addr_q == 8'h84 + 8'd8*k) bias_d[k][31:0]          <= w_data_q;
                     if (aw_addr_q == 8'h88 + 8'd8*k) bias_d[k][ACC_W-1:32]    <= w_data_q[15:0];
@@ -273,6 +276,7 @@ module axil_regs
     assign win_blk  = win_blk_r;
     assign win_n    = win_n_r;
     assign img_n    = img_n_r;
+    assign acc_words = acc_words_r;
     assign bw_en    = bias_pend;
     assign bw_addr  = bias_addr_r;
     assign bw_data  = bias_d;

@@ -1501,3 +1501,48 @@ cannot see a machine that runs the right number of times on the wrong data.
 | `FWD_TOP_WNS` | +1.667 ns | **+1.264 ns** |
 | `fwd_engine` gate | 30 checks | **36 checks** |
 | whole gate | 464,367 checks | **464,373, 0 failures** |
+
+## 5.31 Job 2 of three: every image keeps its own answers, 2026-12-02
+
+### The change
+
+The accumulator store is already as deep as the tile memory, 1,024 words of four 48 bit accumulators. It only needed an
+offset: `D_ACC_WORDS` at `0xC0` says how many words one image uses, the engine adds one image's worth on every finished
+run, and the sequencer adds that offset to the address it writes. Before this every image overwrote the one before it, so
+only the last image of a stream could ever be checked.
+
+### The measurement, on silicon, one start for the whole file
+
+| Measurement | Value |
+|-|-:|
+| images against their own model answer | **128 of 128** |
+| engine runs | **128, each 1,204 clocks** |
+| bytes the bridge took | **106,624, exactly 128 times 833** |
+| processing time for 128 images, one write and one poll | **2.50 ms**, 19.50 µs per image |
+| processing rate | **51,282 images per second** |
+| reading 2,048 results out over AXI-Lite afterwards | 24.8 ms, 12.1 µs per result |
+
+### What the two numbers say
+
+The engine needs 12.04 µs per image and the machine takes 19.50, so **the engine is now waiting for the stream**. Measured
+stream rate: 106,624 bytes in 2.50 ms is **42.6 MB/s**, and the engine needs 69 MB/s to run without waiting. The stream
+path delivers about 0.43 bytes per clock at 100 MHz. The datapath can take one byte per clock and the bridge can pack one
+block every seventeen clocks, so the loss is in the handshake between the gearbox and the bridge and not in the arithmetic.
+
+The read out is a separate cost and it belongs to the board: 12.1 µs per result over a 32 bit register interface. It is
+not part of the processing rate, and it is why a real deployment needs the results to leave by DMA and not by register
+reads.
+
+### Cost
+
+| | Before | After |
+|-|-:|-:|
+| slice LUTs | 4,541 | **4,559** |
+| block RAM tiles | 11.5 | 11.5 |
+| DSP48E1 | 0 | **0** |
+| `FWD_TOP_WNS` | +1.264 ns | **+1.317 ns** |
+| `fwd_engine` gate | 36 checks | **37 checks** |
+
+The new gate check reads the highest accumulator address from `acc_stats`: 5 after one image, **13 after two** with eight
+words per image. A gate that only counts runs cannot see a machine that runs the right number of times into the same
+address, and that is exactly the fault this closes.
