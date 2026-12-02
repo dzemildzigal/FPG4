@@ -1689,3 +1689,67 @@ The engine never waits for the stream (`wait_cycles` 0), the idle clocks between
 
 `0xD0` is the one that matters beyond this job: **it is how the fabric's real clock rate is measured**, and no future
 microsecond figure needs to assume one.
+
+## 5.34 What the three jobs actually cost, measured at 100 MHz, 2026-12-02
+
+### Job 3, the stream: measured, and it is NOT the limit
+
+`probe_rate.py` with the ring off and the engine idle, at 100 MHz:
+
+| Transfer size | Rate |
+|-|-:|
+| 106,624 bytes | 45.8 MB/s |
+| 1,048,576 bytes | 90.7 MB/s |
+| 4,194,304 bytes | **93.4 MB/s** |
+
+The gearbox hands over **one byte per clock**, so its ceiling is 100 MB/s and the measurement reaches 93 per cent of it.
+The engine needs 106,624 bytes in 128 x 12.04 us, which is **69.2 MB/s**. The stream is 1.35x faster than the engine
+needs and `wait_cycles` reads zero. **Nothing here is worth changing until the engine is faster than 93 MB/s.**
+
+### Job 1, the engine: the limit is the memory port, and the file already says so
+
+`forward_seq.sv` answers this in its own header: the tile memory holds one block of sixteen payloads per address and has
+**one read port**, and one step needs **five blocks**, so a step is five reads plus one fire, and 64 multiplies take six
+clocks. 196 fires per image at six clocks plus the holds is 1,204 clocks.
+
+| What the pace is | Per image |
+|-|-:|
+| reads, 5 per fire, 196 fires | 980 clocks |
+| fires, 1 per fire | 196 clocks |
+| holds, 4 tiles | 28 clocks |
+| **total** | **1,204** |
+
+**Replicating the tile memory five ways, one read address per bank, writes broadcast to all five, removes the five reads
+from the critical path: one step becomes one clock.** Predicted 1,204 -> about 210 clocks, 12.04 -> 2.1 us of engine time.
+
+| Step | Engine us per image | Stream us per image | Images per second |
+|-|-:|-:|-:|
+| now | 12.04 | 8.93 | **81,840** |
+| tile memory banked five ways | **2.1** | 8.93 | **~112,000** |
+| then the stream widened to four bytes per clock | 2.1 | 2.23 | **~450,000** |
+
+So banking alone is **1.37x**, not six, because the stream takes over as the limit. The six times needs both changes.
+Cost of banking: five copies of a 2,048 by 72 bit memory, about 20 block RAM tiles instead of 4, so the design goes from
+13.5 to about 30 of the 140 available, and no extra logic depth because each copy keeps its own output register.
+
+### Job 2, the read out: it is not the fabric, and AXI-Lite cannot fix it
+
+Three ways to move the same 2,048 results, timed on the board:
+
+| Way | Time for 128 images | Per result |
+|-|-:|-:|
+| write the select, then four reads | 0.0237 s | 11.6 us |
+| the same with pre built unpackers | 0.0097 s | **4.76 us** |
+| one sixteen byte slice per four words | 0.0015 s for the slice alone | 2.86 us per word |
+
+The floor without a DMA is about 5 to 8 ms, because a 32 bit AXI-Lite port moves four bytes per transaction and the
+processing system pays 4 to 5 us for each uncached word. **The results cost ten times the compute time and no amount of
+loop tuning changes that.** The S2MM channel is the only fix: 2,048 words move in about 5 us instead of 23.7 ms.
+
+### The order the work has to happen in
+
+| # | Change | Needs | Buys |
+|-|-|-|-|
+| 1 | bank the tile memory five ways | RTL only, no block design change | 1.37x, and it is what makes the six times reachable |
+| 2 | widen the input path to four bytes per clock | RTL only, the bridge packs a block per clock | turns the 1.37x into 5.5x |
+| 3 | results out by DMA S2MM | **a block design change in the GUI**: a new channel, a new stream port, one more address segment | removes 23.7 ms per 128 images, which is 10x the compute |
