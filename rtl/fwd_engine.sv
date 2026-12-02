@@ -38,6 +38,9 @@ module fwd_engine
     output logic [2:0]              win_credits,
     output logic [2:0]              win_w,
     output logic [15:0]             win_bcnt,
+    // THE ACTIVATION BASE THIS RUN ACTUALLY USED. The gate records it at the start of every run, because a run that
+    // starts one clock too early reads the PREVIOUS window and nothing else in the design shows it.
+    output logic [AW-1:0]           ac_base_dbg,
     output logic [31:0]             words_loaded,
 
     // the descriptor
@@ -47,6 +50,10 @@ module fwd_engine
     input  logic [AW-1:0]           d_ac_base,
     input  logic [AW-1:0]           d_wc_base,
     input  logic signed [8:0]       d_p_exp,     // the layer point, from the descriptor
+    // HOW MANY IMAGES ONE START RUNS. Zero or one means one image per start, which is the old behaviour and every
+    // existing script and bench keeps it. Above one the engine advances the activation window itself.
+    input  logic [7:0]              d_img_n,
+    output logic                    run_done,    // one clock per finished run, for the ring
     input  logic                    start,
     output logic                    busy,
     output logic                    done,
@@ -155,12 +162,83 @@ module fwd_engine
     logic          acc_we;
     logic [AW-1:0] acc_addr;
 
+    // ------------------------------------------------------------------ N images from one start
+    // THE PROCESSING SYSTEM LEAVES THE LOOP. A register access on this board costs 4.5 microseconds and the engine needs
+    // twelve, so a start per image wasted three quarters of the machine. When `d_img_n` is above one the engine walks the
+    // ring by itself: it advances the activation base by one window, waits until the ring holds that window, and starts
+    // again. The wait is the level of `done` and not its edge, so if the stream is behind the engine simply waits on the
+    // credits and starts the moment one arrives.
+    logic [7:0]    img_n;
+    logic [7:0]    runs;
+    logic [2:0]    win_idx;
+    logic [AW-1:0] ac_off;
+    logic          seq_done, seq_done_d;
+    logic          auto_en, more, run_req;
+    logic [AW-1:0] ac_base_eff;
+
+    assign auto_en     = (img_n > 8'd1);
+    assign more        = (runs + 8'd1) < img_n;
+    // A WINDOW IS READY when the ring has one, or when the ring is off and the store was loaded the old way.
+    assign run_done    = seq_done & ~seq_done_d;
+    assign ac_base_eff = d_ac_base + ac_off;
+    //
+    // THE NEXT RUN WAITS ONE CLOCK, AND THAT CLOCK IS THE WHOLE POINT. Restarting on the same clock as the finished run
+    // starts the sequencer with the OLD window offset, because the counters that hold the offset update at that same
+    // edge. Measured on silicon: one image was right, four images gave image three's answer computed from window two, and
+    // a hundred and twenty eight images were wrong the same way. `want_next` holds the request one clock so the offset
+    // and the window index are already updated when the sequencer latches its base.
+    logic want_next;
+    assign run_req     = start | (want_next & ((win_n == 3'd0) || (win_credits != 3'd0)));
+    assign ac_base_dbg = ac_base_eff;
+
+    always_ff @(posedge clk) begin
+        if (clr)                     want_next <= 1'b0;
+        else if (run_done & auto_en & more) want_next <= 1'b1;
+        else if (run_req)            want_next <= 1'b0;
+    end
+    // THE PROCESSING SYSTEM SEES THE END OF THE LAST IMAGE, AND ONLY THE LAST ONE. The first version wrote this as
+    // `seq_done & ~(auto_en & more)`, and `more` is computed from a counter that advances one clock AFTER `seq_done`
+    // rises. So for exactly one clock after every run that is not the last, `more` was already false while `seq_done` was
+    // still true, and `done` glitched high. The processing system believed it, read half finished accumulators, and every
+    // image count above one came back wrong while every clock count in the design was correct. `last_q` is registered
+    // off the finished run instead, so `done` has no glitch to give.
+    logic last_q;
+    assign done        = seq_done & (auto_en ? last_q : 1'b1);
+
+    always_ff @(posedge clk) begin
+        if (clr)              last_q <= 1'b0;
+        else if (start)       last_q <= 1'b0;
+        else if (run_done)    last_q <= ~more;      // `more` is still the count for the run that just ended
+    end
+
+    always_ff @(posedge clk) begin
+        if (clr) begin
+            img_n      <= 8'd0;
+            runs       <= 8'd0;
+            win_idx    <= 3'd0;
+            ac_off     <= '0;
+            seq_done_d <= 1'b0;
+        end else begin
+            seq_done_d <= seq_done;
+            if (start) begin
+                img_n   <= d_img_n;
+                runs    <= 8'd0;
+                win_idx <= 3'd0;
+                ac_off  <= '0;
+            end else if (run_done && auto_en && more) begin
+                runs    <= runs + 8'd1;
+                win_idx <= ((win_idx + 3'd1) == win_n) ? 3'd0 : (win_idx + 3'd1);
+                ac_off  <= ((win_idx + 3'd1) == win_n) ? '0 : (ac_off + win_blk);
+            end
+        end
+    end
+
     forward_seq #(.LANES(LANES), .AW(AW)) u_seq (
-        .clk(clk), .clr(clr), .start(start), .kb_count(d_kb), .n_count(d_n), .m_count(d_m),
-        .ac_base(d_ac_base), .wc_base(d_wc_base), .rd_en(seq_rd_en), .rd_addr(seq_rd_addr),
+        .clk(clk), .clr(clr), .start(run_req), .kb_count(d_kb), .n_count(d_n), .m_count(d_m),
+        .ac_base(ac_base_eff), .wc_base(d_wc_base), .rd_en(seq_rd_en), .rd_addr(seq_rd_addr),
         .rd_block(rd_block), .rd_scale(rd_scale), .lane_clr(lane_clr), .lane_valid(lane_valid),
         .ia(ia), .iw(iw), .sc_a(sc_a), .sc_w(sc_w), .acc_valid(acc_valid),
-        .acc_we(acc_we), .acc_addr(acc_addr), .busy(busy), .done(done), .fires(fires), .phase(phase));
+        .acc_we(acc_we), .acc_addr(acc_addr), .busy(busy), .done(seq_done), .fires(fires), .phase(phase));
 
     lane_array #(.FMT(FMT), .LANES(LANES)) u_lanes (
         .clk(clk), .clr(lane_clr), .in_valid(lane_valid), .ia(ia), .iw(iw),

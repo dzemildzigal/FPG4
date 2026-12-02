@@ -1451,3 +1451,53 @@ Three ways to remove it, in order of how much they buy:
 The first two together are the streaming machine: Python writes pixels to RAM once, one DMA transfer streams them, one
 start runs every image, and the processing system reads the answers once at the end. **Neither is started, because both
 change the architecture and the spec is his document.**
+
+## 5.30 Job 1 of three: the engine runs every image from one start, 2026-12-02
+
+### The change
+
+`IMG_N` at `0xBC` says how many images one start runs. Zero or one is the old behaviour, so every existing script and
+bench is unchanged. Above one the engine walks the ring itself: on every finished run it moves to the next window, waits
+until the ring holds it, and starts again. The engine raises `run_done` once per run, and the ring releases a window on
+that signal, so the bridge refills a window only after the run that read it has finished.
+
+### The measurement, on silicon
+
+| Measurement | Value |
+|-|-:|
+| the last image's sixteen outputs against the model | **16 of 16** |
+| images four, from one start, against image three | **16 of 16** |
+| images one, against image zero | **16 of 16** |
+| engine runs in one start of 128 images | **128, every run 1,204 clocks** |
+| engine clocks for the whole file | **154,112 = 128 times 1,204 exactly** |
+| bytes the bridge took | **106,624, exactly 128 times 833** |
+| wall time for 128 images from one start | **2.49 ms**, 19.47 µs per image |
+| **images per second** | **51,351** |
+| before this change, one start per image | 19,061 images per second |
+| the engine alone, at 12.04 µs per image | 83,057 images per second |
+
+The remaining 7.4 µs per image is the status poll: 174 reads of `STATUS` for 128 images, at 4.5 µs each, which is 940 µs
+of the 2,490. The engine is 62 per cent busy.
+
+### Two real defects, both mine
+
+| Defect | Effect | Why the gate missed it |
+|-|-|-|
+| the next run started on the SAME clock as the finished run | the sequencer latched the OLD window offset, so run k read window k-1 | the gate counted fires and clocks, which were correct, and never looked at which window each run read |
+| `done` was `seq_done & ~(auto_en & more)` | `more` comes from a counter that advances one clock AFTER `seq_done` rises, so `done` glitched high for one clock after every non-final run | the bench read its counters on a glitched `done` and every count was still right |
+
+Both are closed now. `done` is registered off the finished run (`last_q`), and the gate records **the activation base of
+every run** at the clock the run starts, then checks that two runs read two different windows. A gate that only counts
+cannot see a machine that runs the right number of times on the wrong data.
+
+### What it costs
+
+| | Before | After |
+|-|-:|-:|
+| slice LUTs | 4,494 | **4,541** |
+| slice registers | 4,845 | **4,883** |
+| block RAM tiles | 11.5 | 11.5 |
+| DSP48E1 | 0 | **0** |
+| `FWD_TOP_WNS` | +1.667 ns | **+1.264 ns** |
+| `fwd_engine` gate | 30 checks | **36 checks** |
+| whole gate | 464,367 checks | **464,373, 0 failures** |

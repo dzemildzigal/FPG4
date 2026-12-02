@@ -25,6 +25,7 @@ module tb_fwd_engine
   localparam int unsigned AW    = 10;   // the model needs 810 weight blocks plus 49 activation blocks
   localparam int unsigned DEPTH = 1024;
   localparam int unsigned LANES = 4;
+  localparam int unsigned WIN_ONE = 1;   // the bench window is one block, so each run moves the base by one
 
   logic                      clk = 1'b0;
   logic                      clr = 1'b1;
@@ -36,6 +37,18 @@ module tb_fwd_engine
 
   logic [7:0]                d_kb = '0, d_n = '0, d_m = '0;
   logic [AW-1:0]             d_ac_base = '0, d_wc_base = '0;
+  logic [7:0]                d_img_n = 8'd1;
+  // ONE CLOCK PER FINISHED RUN. The ring releases a window on this signal, so a single start that runs two images must
+  // raise it twice, and it must raise it once for a single image. Declared BEFORE the instance, because a name first
+  // used in a port connection becomes an implicit net and the later declaration is then a redeclaration.
+  logic                      run_done;
+  logic [AW-1:0]             ac_base_dbg;
+  // THE BASE EVERY RUN ACTUALLY USED, recorded at the clock the run starts. A run that starts one clock early reads the
+  // previous window, and this is the only signal in the design that shows it.
+  logic [AW-1:0]             run_base [0:7];
+  int                        run_count = 0;
+  logic                      busy_d = 1'b0;
+  int                        run_pulses = 0;
   logic                      start = 1'b0;
   logic                      busy, done;
 
@@ -73,17 +86,46 @@ module tb_fwd_engine
   fwd_engine #(.AW(AW), .DEPTH(DEPTH), .LANES(LANES)) dut (
       .clk(clk), .clr(clr), .s_valid(s_valid), .s_data(s_data), .s_ready(s_ready), .base_addr(base_addr),
       .words_loaded(words_loaded), .d_kb(d_kb), .d_n(d_n), .d_m(d_m), .d_ac_base(d_ac_base),
-      .d_wc_base(d_wc_base), .d_p_exp(P_EXP_CASE), .start(start), .busy(busy), .done(done), .bw_en(bw_en), .bw_addr(bw_addr),
+      .d_wc_base(d_wc_base), .d_p_exp(P_EXP_CASE), .d_img_n(d_img_n), .run_done(run_done),
+      .start(start), .busy(busy), .done(done), .bw_en(bw_en), .bw_addr(bw_addr),
       .bw_data(bw_data), .o_req(o_req), .o_addr(o_addr), .o_valid(o_valid), .o_addr_out(o_addr_out),
       .o_data(o_data), .fires(fires), .acc_we_seen(acc_we_seen),
       // the read back ports: the bench drives the debug request low and watches the two counters
       .dbg_addr('0), .dbg_req(1'b0), .dbg_word(), .raw_acc(), .fires32(fires32), .acc_stats(), .busy_cycles(busy_cycles),
       .wr_pulses(wr_pulses), .first_fire(), .bridge_bytes(bridge_bytes), .tick_eng(), .phase(phase_dbg),
       // the ring is disabled in this bench: zero windows means the bridge free runs, which is a store load
-      .win_base('0), .win_blk('0), .win_n(3'd0), .win_start(1'b0),
-      .win_credits(), .win_w(), .win_bcnt());
+      // WIN_N IS ZERO ON PURPOSE. The ring is off, so the credit gate is bypassed and the bench can drive the bytes
+      // itself. WIN_BLK is one block, so the automatic second run must move the activation base by exactly one.
+      .win_base('0), .win_blk(AW'(1)), .win_n(3'd0), .win_start(1'b0),
+      .win_credits(), .win_w(), .win_bcnt(), .ac_base_dbg(ac_base_dbg));
 
   always @(posedge clk) if (acc_we_seen) acc_writes++;
+
+  always @(posedge clk) if (run_done) run_pulses++;
+
+  // A TRACE ON CHANGE ONLY. Every run edge and every change of busy, so the restart sequence is visible without
+  // thousands of identical lines.
+  logic trace_on = 1'b0;
+  initial if ($test$plusargs("trace")) trace_on = 1'b1;
+  logic busy_dd = 1'b0;
+  always @(negedge clk) begin
+    if (trace_on && (run_done || busy !== busy_dd)) begin
+      $display("TRACE busy %b done %b run_done %b base %0d pulses %0d t=%0t",
+               busy, done, run_done, ac_base_dbg, run_pulses, $time);
+    end
+    busy_dd <= busy;
+  end
+
+  // EVERY RUN'S BASE IS RECORDED AT THE CLOCK IT STARTS. This is the check that the automatic run needed and did not
+  // have: the second run started one clock too early, latched the first run's window, and every count in the bench was
+  // still correct, so the gate passed a broken machine.
+  always @(posedge clk) begin
+    busy_d <= busy;
+    if (busy && !busy_d) begin
+      if (run_count < 8) run_base[run_count] = ac_base_dbg;
+      run_count++;
+    end
+  end
 
   // O_VALID IS A ONE CLOCK PULSE THREE CLOCKS AFTER THE REQUEST. The bench used to sample it six clocks later and
   // therefore never saw it, which produced "no o_valid" on every address while the data was correct. This latch
@@ -113,6 +155,7 @@ module tb_fwd_engine
   endtask
 
   int checks = 0, fails = 0;
+  int fires_p3 = 0, busy_p3 = 0, accw_p3 = 0, runs_p3 = 0, rc_p3 = 0;
   int fd, n;
   int m_i, n_i;
   logic signed [ACC_W-1:0] want;
@@ -226,6 +269,14 @@ module tb_fwd_engine
     end
     repeat (4) @(negedge clk);
     marker("phase 3 done");
+    // one run has finished: remember what one run costs, because the next phase must cost exactly twice this
+    begin : one_run
+      fires_p3 = fires32;
+      busy_p3  = busy_cycles;
+      accw_p3  = acc_writes;
+      runs_p3  = run_pulses;
+      rc_p3    = run_count;     // the runs already recorded, so the two automatic runs are rc_p3 and rc_p3+1
+    end
 
     // ------------------------------------------------------------------ 4 the read back
     fd = $fopen(VEC, "r");
@@ -281,6 +332,61 @@ module tb_fwd_engine
       end
     end
     $fclose(fd);
+
+    // ------------------------------------------------------------------ 5 two images from one start
+    // THE ENGINE WALKS THE RING BY ITSELF. One start with `d_img_n = 2` must run the layer twice: twice the fires, twice
+    // the busy clocks, twice the accumulator writes, and TWO run pulses, because each finished run releases a window for
+    // the bridge to refill.
+    begin : auto_run
+      int f1, c1, a1, r1, guard;
+      d_img_n = 8'd2;
+      start = 1'b1;
+      @(negedge clk);
+      start = 1'b0;
+      guard = 0;
+      while (!done) begin
+        @(negedge clk);
+        guard++;
+        if (guard > 400000) $fatal(1, "%s: done never arrived with two images", NAME);
+      end
+      repeat (6) @(negedge clk);
+      f1 = fires32; c1 = busy_cycles; a1 = acc_writes; r1 = run_pulses;
+      $display("NOTE %s auto run: fires %0d to %0d, busy %0d to %0d, accumulator writes %0d to %0d, run pulses %0d to %0d",
+               NAME, fires_p3, f1, busy_p3, c1, accw_p3, a1, runs_p3, r1);
+      checks += 4;
+      if (f1 - fires_p3 !== 2 * fires_p3) begin
+        fails++;
+        $display("FAIL %s: two images fired %0d times, one image fires %0d", NAME, f1 - fires_p3, fires_p3);
+      end
+      if (c1 - busy_p3 !== 2 * busy_p3) begin
+        fails++;
+        $display("FAIL %s: two images were busy %0d clocks, one image is busy %0d", NAME, c1 - busy_p3, busy_p3);
+      end
+      if (a1 - accw_p3 !== 2 * accw_p3) begin
+        fails++;
+        $display("FAIL %s: two images wrote the accumulator %0d times, one image writes it %0d",
+                 NAME, a1 - accw_p3, accw_p3);
+      end
+      if (r1 - runs_p3 !== 2) begin
+        fails++;
+        $display("FAIL %s: two images raised run done %0d times, want 2", NAME, r1 - runs_p3);
+      end
+      // THE TWO RUNS MUST READ DIFFERENT WINDOWS, exactly one window apart. The bench sets a window to one block, so the
+      // second run must read one block further along than the first.
+      checks += 2;
+      $display("NOTE %s auto run bases: %0d then %0d, wanted %0d then %0d",
+               NAME, run_base[rc_p3], run_base[rc_p3 + 1], d_ac_base, d_ac_base + AW'(WIN_ONE));
+      if (run_base[rc_p3] !== d_ac_base) begin
+        fails++;
+        $display("FAIL %s: the first run read block %0d, want %0d", NAME, run_base[rc_p3], d_ac_base);
+      end
+      if (run_base[rc_p3 + 1] !== (d_ac_base + AW'(WIN_ONE))) begin
+        fails++;
+        $display("FAIL %s: the second run read block %0d, want %0d", NAME, run_base[rc_p3 + 1],
+                 d_ac_base + AW'(WIN_ONE));
+      end
+      d_img_n = 8'd1;
+    end
 
     if (checks == 0) begin fails++; $display("FAIL %s: nothing was compared", NAME); end
     if (fails == 0) $display("%s PASS: %0d checks, 0 failures", NAME, checks);
