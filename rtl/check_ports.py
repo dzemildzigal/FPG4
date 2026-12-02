@@ -119,6 +119,43 @@ def check_wrapper(wrapper_path, inner_path):
     return bad
 
 
+def check_sources(top="fwd_top_bd", script="bd_top.tcl"):
+    """EVERY MODULE THE TOP MODULE NEEDS MUST BE NAMED IN THE BUILD SCRIPT, AND FORGETTING ONE IS SILENT UNTIL IT COSTS A
+    BUILD. `tile_mem_bank5.sv` went into `gate.bat` and not into `bd_top.tcl`, so the gate was green and synthesis said
+    `module 'tile_mem_bank5' not found` fifteen minutes later. This walks the instantiation tree from the top module and
+    checks that the file holding every module it reaches is named in the build script.
+
+    Modules that nothing in the tree reaches are not demanded, because the training blocks and their helpers are compiled
+    by the gate and are deliberately not part of this design yet.
+    """
+    from pathlib import Path
+    files = {}
+    for p in sorted(Path(".").glob("*.sv")) + sorted(Path(".").glob("*.v")):
+        text = p.read_text()
+        for m in re.finditer(r"^\s*(?:module)\s+(\w+)", text, re.M):
+            files[m.group(1)] = p.name
+    text_of = {n: (Path(f).read_text(), f) for n, f in files.items()}
+
+    needed, todo = set(), [top]
+    while todo:
+        mod = todo.pop()
+        if mod in needed or mod not in text_of:
+            continue
+        body, _ = text_of[mod]
+        needed.add(mod)
+        for m in re.finditer(r"^\s*(\w+)\s*(?:#\s*\([^;]*?\)\s*)?\w+\s*\(", body, re.M):
+            todo.append(m.group(1))
+    wanted = sorted({text_of[m][1] for m in needed})
+    if not (Path(script).exists()):
+        return ["%s is missing" % script]
+    text = Path(script).read_text()
+    missing = [f for f in wanted if f not in text]
+    if missing:
+        return ["%s does not name %s, and the hierarchy under %s needs it"
+                % (script, ", ".join(missing), top)]
+    return []
+
+
 def main(paths):
     files = {p.name: strip_comments(p.read_text()) for p in paths}
     ports = {}
@@ -145,6 +182,9 @@ def main(paths):
                 if dup:
                     print("   CONNECTED TWICE: %s" % ", ".join(dup))
     print("PORT_CHECK %s, %d bad instances" % ("PASS" if bad == 0 else "FAIL", bad))
+    for line in check_sources():
+        print("SOURCE_CHECK FAIL: %s" % line)
+        bad += 1
     wrap = check_wrapper("fwd_top_bd.v", "fwd_top.sv")
     if wrap:
         print("WRAPPER_CHECK FAIL, the pass through wrapper does not match its module")

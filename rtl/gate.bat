@@ -6,7 +6,7 @@ REM missing declaration inside it went straight to synthesis, where it cost a tw
 REM a file costs seconds; not compiling it costs a build.
 cd /d %~dp0
 set PATH=D:\Xilinx\Vivado\2024.1\bin;%PATH%
-set SRC=fpg4_pkg.sv axil_regs.sv fwd_top.sv axis_gearbox.sv payload_dec.sv payload_mul.sv payload_mul16.sv payload_carry16.sv block_sum16.sv block_sum_tree.sv scale_prod.sv term_mul.sv align_shift.sv acc48.sv lane.sv mag48.sv norm_window.sv payload_quant.sv amax16.sv rng.sv scale_snap.sv lane_array.sv tile_mem.sv dma_bridge.sv forward_seq.sv acc_store.sv out_path.sv fwd_engine.sv
+set SRC=fpg4_pkg.sv axil_regs.sv fwd_top.sv axis_gearbox.sv payload_dec.sv payload_mul.sv payload_mul16.sv payload_carry16.sv block_sum16.sv block_sum_tree.sv scale_prod.sv term_mul.sv align_shift.sv acc48.sv lane.sv mag48.sv norm_window.sv payload_quant.sv amax16.sv rng.sv scale_snap.sv lane_array.sv tile_mem.sv tile_mem_bank5.sv dma_bridge.sv forward_seq.sv acc_store.sv out_path.sv fwd_engine.sv
 set TBS=%*
 call xvlog.bat --sv %SRC% tb\tb_lane.sv tb\tb_lane_array.sv tb\tb_fwd_engine.sv tb\tb_dma_bridge.sv tb\tb_axis_gearbox.sv tb\tb_tile_mem.sv
 if errorlevel 1 goto fail

@@ -33,14 +33,17 @@ module lane_array
     output logic signed [ACC_W-1:0]         acc[LANES],
     output logic                            ovf[LANES],
     output logic                            nan[LANES],
-    output logic                            acc_valid
+    output logic                            acc_valid,
+    output logic                            acc_last     // the array's lanes took the final block of the tile
 );
 
     // Every lane sees the same clock, the same clear and the same valid. Everything else is its own. The valid
     // out of each lane lands on its own bit of a vector, because connecting four outputs to one net is four
     // drivers and the tool refuses it; lane zero's bit is the array's answer, and the four must agree.
     logic [LANES-1:0] lane_valid;
+    logic [LANES-1:0] lane_last;
     assign acc_valid = lane_valid[0];
+    assign acc_last  = lane_last[0];
 
     genvar k;
     generate
@@ -57,7 +60,8 @@ module lane_array
                 .acc       (acc[k]),
                 .ovf       (ovf[k]),
                 .nan       (nan[k]),
-                .acc_valid (lane_valid[k])
+                .acc_valid (lane_valid[k]),
+                .acc_last  (lane_last[k])
             );
         end
     endgenerate

@@ -62,7 +62,12 @@ module lane
     output logic signed [ACC_W-1:0] acc,        // the running sum of every term so far
     output logic                    ovf,        // sticky for this output element: a term or an add was clamped
     output logic                    nan,        // sticky for this output element: a scale code was NaN
-    output logic                    acc_valid   // high for one cycle when acc has just taken a block
+    output logic                    acc_valid,  // high for one cycle when acc has just taken a block
+    // HIGH ON THE CLOCK THE ACCUMULATOR TAKES THE LAST BLOCK OF THE TILE, and on no other clock. `acc_valid` is one
+    // clock wide per fire, so while the sequencer fires every clock it is high every clock and it cannot say which of
+    // those pulses carries the finished sum. This output can: it is the one valid with nothing behind it, which is what
+    // "the pipeline is empty" means, and it is the pulse the accumulator store must write on.
+    output logic                    acc_last
 );
 
     // ---------------------------------------------------------------- stage 0: products and scale product
@@ -228,5 +233,13 @@ module lane
     assign ovf       = ovf_q;
     assign nan       = nan_q;
     assign acc_valid = valid_q;
+
+    // THE LAST BLOCK OF THE TILE IS THE ONLY ONE WITH NOTHING BEHIND IT IN THE PIPELINE. Four valid stages feed the
+    // accumulator, and `valid_q` is the accumulator's own stage, so this is one AND over five registered bits: the
+    // accumulator took a block this clock and no block is still travelling to it.
+    // SIX STAGES, NOT FIVE: `in_valid` passes r1_v, r1b_v, r2_v, r3_v and r4_v before the accumulator's own `valid_q`,
+    // and `r1b_v` is the extra stage the multiplier split needs. Missing it made the sequencer take an accumulator that
+    // was still one block short.
+    assign acc_last = valid_q & ~(r1_v | r1b_v | r2_v | r3_v | r4_v);
 
 endmodule

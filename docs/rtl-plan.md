@@ -1753,3 +1753,56 @@ loop tuning changes that.** The S2MM channel is the only fix: 2,048 words move i
 | 1 | bank the tile memory five ways | RTL only, no block design change | 1.37x, and it is what makes the six times reachable |
 | 2 | widen the input path to four bytes per clock | RTL only, the bridge packs a block per clock | turns the 1.37x into 5.5x |
 | 3 | results out by DMA S2MM | **a block design change in the GUI**: a new channel, a new stream port, one more address segment | removes 23.7 ms per 128 images, which is 10x the compute |
+
+## 5.35 THE TILE MEMORY BANKED FIVE WAYS, AND A STEP THAT COSTS ONE CLOCK, 2026-12-02
+
+### What changed
+
+`forward_seq.sv` used to spend six clocks on one accumulation because the tile memory had one read port and a step needs
+five blocks. `tile_mem_bank5.sv` holds **five copies of the whole memory**, one write port broadcast to all five, and five
+independent read ports. All five blocks answer in the same clock, so a step is one clock.
+
+| What the pace was | Before | After |
+|-|-:|-:|
+| reads, five per fire | 980 clocks | in parallel with the fire |
+| fires | 196 | 196 |
+| holds | 28 | 28 |
+| **engine clocks per image** | **1,204** | **224** |
+
+### Measured on silicon
+
+| Measurement | Before | After |
+|-|-:|-:|
+| images per second, one start, 128 images | 81,840 | **117,477** |
+| microseconds per image | 12.22 | **8.51** |
+| engine clocks per image | 1,204 | **224** |
+| images against their own model answer | 128 of 128 | **128 of 128** |
+| the twenty four elements | 24 of 24 | **24 of 24** |
+| engine share of the wall | 98.4% | **26.3%** |
+| the engine waiting for the stream | 0 clocks | **77,246 clocks, 71% of the wall** |
+
+**The stream is the limit now, exactly as predicted.** The engine finishes each image in 2.24 us of its own time and spends
+6.0 us of every 8.5 waiting for activations. That is job 2 of the plan, and it is why widening the input path is worth
+doing next and was not worth doing before.
+
+| Build 51 | |
+|-|-|
+| `FWD_TOP_WNS` | **+1.209 ns** (was +0.903) |
+| slice LUTs | 4,767 (was 4,745) |
+| block RAM tiles | **29.5** (was 13.5), 21.07 per cent of 140 |
+| DSP48E1 | **0** |
+| gates | **513,573 checks, 0 failures** |
+
+The critical path improved because the fire now reads the memory's own output register instead of a block wide latch
+register that sat between the memory and the lanes. The latches are gone: five blocks of sixteen payloads and their scales
+per lane.
+
+### Faults of mine in this change, on the record
+
+| Fault | Symptom | Guard now |
+|-|-|-|
+| a full file rewrite of `forward_seq.sv` dropped `assign acc_we` | the port existed, nothing drove it, the store was never written, `done` never rose | `check_drivers.py` fails **any output port with no driver**, proved by deleting the line and watching it name `acc_we` |
+| `tile_mem_bank5.sv` was not added to `bd_top.tcl` | the gate was green and synthesis said `module 'tile_mem_bank5' not found` fifteen minutes later | `check_ports.py` walks the instantiation tree from `fwd_top_bd` and fails if any module it reaches is missing from the build script, proved by removing the file from the script |
+| the first `tile_mem_bank5` passed `payload_t rd_block[NB][BLOCK]` and connected `rd_block[b]` | every read came back as X: a slice of an unpacked array in a port connection is not carried by this flow | five named read ports, forty lines of wiring, nothing to misread |
+| I launched the gate and the synthesis build in the same directory at the same time, again | two runs writing one project directory | I killed both and ran them one at a time. The rule stands and I broke it |
+| `hold` waited on `acc_valid`, which is high every clock once the walk fires every clock | the walk took the accumulator before the last block had landed | `lane` now has `acc_last`: the one valid with nothing behind it in its six deep pipeline. It is the pulse the store writes on |

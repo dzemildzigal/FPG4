@@ -144,6 +144,22 @@ module tb_fwd_engine
 
   always #5 clk = ~clk;
 
+  // TEMPORARY: every accumulator write and every hold, so a stall shows itself.
+  always @(posedge clk) begin
+    if (dut.acc_we)
+      $display("NOTE %s acc_we at %0t kb %0d n0 %0d m %0d last_pend %b hold %b addr %0d",
+               NAME, $time, dut.u_seq.kb, dut.u_seq.n0, dut.u_seq.m, dut.u_seq.last_pend,
+               dut.u_seq.hold, dut.acc_addr);
+    if (dut.lane_valid)
+      $display("NOTE %s fire at %0t kb %0d n0 %0d m %0d | a0 %02x w0 %02x sca %02x scw %02x | acc %0d | rd_en %b addr_a %0d addr_w0 %0d",
+               NAME, $time, dut.u_seq.kb, dut.u_seq.n0, dut.u_seq.m,
+               dut.ia[0][0], dut.iw[0][0], dut.sc_a[0], dut.sc_w[0], dut.acc[0],
+               dut.seq_rd_en, dut.seq_rd_addr_a, dut.seq_rd_addr_w[0]);
+    if (dut.u_seq.hold)
+      $display("NOTE %s hold at %0t kb %0d n0 %0d m %0d last_pend %b acc_last %b",
+               NAME, $time, dut.u_seq.kb, dut.u_seq.n0, dut.u_seq.m, dut.u_seq.last_pend, dut.acc_last);
+  end
+
   // THE GLOBAL WATCHDOG. A testbench that waits on a handshake with no bound hangs instead of failing, and a hang
   // costs a whole run and looks like a slow machine. This ends the run at 500,000 clocks and prints nothing more,
   // so the last NOTE line of the log names the phase that stuck.
@@ -255,6 +271,10 @@ module tb_fwd_engine
       while (!done) begin
         @(negedge clk);
         guard++;
+        if (guard % 500 == 0 && guard < 3000)
+          $display("NOTE %s guard %0d busy %b done %b kb %0d n0 %0d m %0d hold %b run %b acc_last %b fires %0d",
+                   NAME, guard, dut.busy, dut.done, dut.u_seq.kb, dut.u_seq.n0, dut.u_seq.m,
+                   dut.u_seq.hold, dut.u_seq.running, dut.acc_last, dut.fires);
         if (guard > 200000) $fatal(1, "%s: done never arrived", NAME);
       end
     end

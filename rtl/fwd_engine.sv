@@ -111,11 +111,13 @@ module fwd_engine
     scale_t        wr_scale;
 
     logic          seq_rd_en;
-    logic [AW-1:0] seq_rd_addr;
+    logic [AW-1:0] seq_rd_addr_a;
+    logic [AW-1:0] seq_rd_addr_w[LANES];
     logic          rd_en;
-    logic [AW-1:0] rd_addr;
-    payload_t      rd_block[BLOCK];
-    scale_t        rd_scale;
+    payload_t      rd_block_a[BLOCK];
+    scale_t        rd_scale_a;
+    payload_t      rd_block_w[LANES][BLOCK];
+    scale_t        rd_scale_w[LANES];
 
     dma_bridge #(.AW(AW)) u_bridge (
         .clk(clk), .clr(clr), .base_addr(base_addr), .s_valid(s_valid), .s_data(s_data), .s_ready(s_ready),
@@ -124,9 +126,33 @@ module fwd_engine
         .win_base(win_base), .win_blk(win_blk), .win_n(win_n), .win_start(win_start),
         .credits(win_credits), .win_w(win_w), .win_bcnt(win_bcnt));
 
-    tile_mem #(.DEPTH(DEPTH), .AW(AW)) u_tile (
+    // FIVE COPIES OF THE TILE MEMORY, ONE WRITE PORT, FIVE READ PORTS. Bank A hands the activation to every lane and
+    // banks W0 to W3 hand one weight each. All five answer in the same clock, so a step of the walk is one clock
+    // instead of the six that one read port forced. See docs/rtl-plan.md section 5.35.
+    logic [AW-1:0] rd_addr_a, rd_addr_w[LANES];
+
+    // A DEBUG READ BORROWS ALL FIVE PORTS, and that is wired further down with the one read mux this file has.
+    tile_mem_bank5 #(.DEPTH(DEPTH), .AW(AW)) u_tile (
         .clk(clk), .wr_en(wr_en), .wr_addr(wr_addr), .wr_block(wr_block), .wr_scale(wr_scale),
-        .rd_en(rd_en), .rd_addr(rd_addr), .rd_block(rd_block), .rd_scale(rd_scale));
+        .rd_en(rd_en),
+        .rd_addr_a(rd_addr_a),
+        .rd_addr_w0(rd_addr_w[0]), .rd_addr_w1(rd_addr_w[1]),
+        .rd_addr_w2(rd_addr_w[2]), .rd_addr_w3(rd_addr_w[3]),
+        .rd_block_a(rd_block_a),
+        .rd_block_w0(rd_block_w[0]), .rd_block_w1(rd_block_w[1]),
+        .rd_block_w2(rd_block_w[2]), .rd_block_w3(rd_block_w[3]),
+        .rd_scale_a(rd_scale_a),
+        .rd_scale_w0(rd_scale_w[0]), .rd_scale_w1(rd_scale_w[1]),
+        .rd_scale_w2(rd_scale_w[2]), .rd_scale_w3(rd_scale_w[3]));
+
+    // THE DEBUG READ'S ANSWER, from bank A.
+    payload_t rd_block_dbg[BLOCK];
+    scale_t   rd_scale_dbg;
+
+    always_comb begin
+        for (int i = 0; i < BLOCK; i++) rd_block_dbg[i] = rd_block_a[i];
+        rd_scale_dbg = rd_scale_a;
+    end
 
     // THE TICK INSIDE THE ENGINE. Its only job is to prove which source this netlist came from.
     always_ff @(posedge clk) tick_eng <= tick_eng + 32'd1;
@@ -135,8 +161,13 @@ module fwd_engine
     // ONE READ PORT, TWO OWNERS. The sequencer owns the tile read during a run. A debug read borrows it for one clock
     // and nothing else reads the store at that time, because a run has finished before the processing system asks. The
     // word is packed here exactly as `tile_mem` packs its write word, so a comparison against the sent bytes is direct.
-    assign rd_en   = dbg_req | seq_rd_en;
-    assign rd_addr = dbg_req ? dbg_addr : seq_rd_addr;
+    assign rd_en     = dbg_req | seq_rd_en;
+    assign rd_addr_a = dbg_req ? dbg_addr : seq_rd_addr_a;
+    always_comb begin
+        for (int k = 0; k < LANES; k++) begin
+            rd_addr_w[k] = dbg_req ? dbg_addr : seq_rd_addr_w[k];
+        end
+    end
 
     logic dbg_req_d;
     always_ff @(posedge clk) begin
@@ -146,9 +177,9 @@ module fwd_engine
 
     always_ff @(posedge clk) begin
         if (dbg_req_d) begin
-            dbg_word[7:0] <= rd_scale;
+            dbg_word[7:0] <= rd_scale_dbg;
             for (int i = 0; i < BLOCK; i++) begin
-                dbg_word[8 + 4*i +: 4] <= rd_block[i];
+                dbg_word[8 + 4*i +: 4] <= rd_block_dbg[i];
             end
         end
     end
@@ -164,7 +195,7 @@ module fwd_engine
     end
 
     // ------------------------------------------------------------------ the lanes and the sequencer
-    logic                     lane_clr, lane_valid, acc_valid;
+    logic                     lane_clr, lane_valid, acc_valid, acc_last;
     payload_t                 ia[LANES][BLOCK];
     payload_t                 iw[LANES][BLOCK];
     scale_t                   sc_a[LANES];
@@ -316,15 +347,19 @@ module fwd_engine
 
     forward_seq #(.LANES(LANES), .AW(AW)) u_seq (
         .clk(clk), .clr(clr), .start(run_req), .kb_count(d_kb), .n_count(d_n), .m_count(d_m),
-        .ac_base(ac_base_eff), .wc_base(d_wc_base), .rd_en(seq_rd_en), .rd_addr(seq_rd_addr),
-        .rd_block(rd_block), .rd_scale(rd_scale), .lane_clr(lane_clr), .lane_valid(lane_valid),
-        .ia(ia), .iw(iw), .sc_a(sc_a), .sc_w(sc_w), .acc_valid(acc_valid),
+        .ac_base(ac_base_eff), .wc_base(d_wc_base), .rd_en(seq_rd_en),
+        .rd_addr_a(seq_rd_addr_a), .rd_addr_w(seq_rd_addr_w),
+        .rd_block_a(rd_block_a), .rd_scale_a(rd_scale_a),
+        .rd_block_w(rd_block_w), .rd_scale_w(rd_scale_w),
+        .lane_clr(lane_clr), .lane_valid(lane_valid),
+        .ia(ia), .iw(iw), .sc_a(sc_a), .sc_w(sc_w), .acc_last(acc_last),
         .acc_we(acc_we), .acc_addr(acc_addr), .acc_base(acc_img_off),
         .busy(busy), .done(seq_done), .fires(fires), .phase(phase));
 
     lane_array #(.FMT(FMT), .LANES(LANES)) u_lanes (
         .clk(clk), .clr(lane_clr), .in_valid(lane_valid), .ia(ia), .iw(iw),
-        .sc_a(sc_a), .sc_w(sc_w), .p_exp(d_p_exp), .acc(acc), .ovf(ovf), .nan(nan), .acc_valid(acc_valid));
+        .sc_a(sc_a), .sc_w(sc_w), .p_exp(d_p_exp), .acc(acc), .ovf(ovf), .nan(nan), .acc_valid(acc_valid),
+        .acc_last(acc_last));
 
     // ------------------------------------------------------------------ the accumulator store and the bias
     logic signed [ACC_W-1:0] acc_rd[LANES];

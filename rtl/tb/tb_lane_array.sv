@@ -27,7 +27,7 @@ module tb_lane_array
   payload_t                ia[4][BLOCK], iw[4][BLOCK];
   scale_t                  sc_a[4], sc_w[4];
   logic signed [ACC_W-1:0] acc[4];
-  logic                    ovf[4], nan[4], acc_valid;
+  logic                    ovf[4], nan[4], acc_valid, acc_last;
 
   lane_array #(.FMT(FMT), .LANES(4)) dut (.*);
 

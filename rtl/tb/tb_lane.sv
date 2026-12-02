@@ -34,7 +34,7 @@ module tb_lane
   payload_t                ia[BLOCK], iw[BLOCK];
   scale_t                  sc_a = '0, sc_w = '0;
   logic signed [ACC_W-1:0] acc;
-  logic                    ovf, nan, acc_valid;
+  logic                    ovf, nan, acc_valid, acc_last;
 
   lane #(.FMT(FMT)) dut (.*);
 

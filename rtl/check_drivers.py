@@ -51,6 +51,48 @@ def lhs_names(body):
     return names
 
 
+def undriven_outputs(path):
+    """AN OUTPUT PORT WITH NO DRIVER ANYWHERE IS A BLOCK THAT ANSWERS NOTHING. A full file rewrite of `forward_seq.sv`
+    dropped its `assign acc_we` line: the port stayed in the list, the bench compiled, the double driver check passed, and
+    the design ran with the enable tied low, so the accumulator store was never written and `done` never rose. Silence is
+    the one symptom a driver check must not allow.
+
+    A driver is one of three things, and a port needs at least one of them:
+      an assign that names it, an assignment inside an always block, or a connection to a sub block.
+    The name is taken from the END of each port declaration, because the type in front of it can be a package type, a
+    packed vector or nothing at all.
+    """
+    text = strip_comments(Path(path).read_text())
+    m = re.search(r"\bmodule\s+(\w+)(.*?)\bendmodule", text, re.S)
+    if not m:
+        return []
+    body = m.group(2)
+    head = body[:body.index(");")] if ");" in body else ""
+    rest = body[len(head):]
+    outs = []
+    for seg in re.split(r",(?![^\[]*\])", head):
+        if "output" not in seg:
+            continue
+        seg = seg.split("output", 1)[1]
+        seg = seg.split(")")[0] if "(" in seg else seg
+        seg = re.sub(r"\[[^\]]*\]", "", seg)          # a port's array size is not its name
+        names = re.findall(r"[A-Za-z_]\w*", seg)
+        if not names:
+            continue
+        outs.append(names[-1])
+    bad = []
+    for name in outs:
+        n = re.escape(name)
+        driven = (
+            re.search(r"\bassign\b[^;]*\b%s\b(?!\s*=)" % n, rest) is not None
+            or re.search(r"\b%s\b\s*(?:\[[^\]]*\])?\s*(?:<=|=(?!=))" % n, rest) is not None
+            or re.search(r"\.\w+\s*\(\s*%s\s*(?:\[[^\]]*\])?\s*\)" % n, rest) is not None
+        )
+        if not driven:
+            bad.append(name)
+    return bad
+
+
 def main(paths):
     bad = 0
     for path in paths:
@@ -71,7 +113,11 @@ def main(paths):
                 print("   TWO ALWAYS BLOCKS ASSIGN: %s" % name)
             for name in both:
                 print("   ASSIGN AND AN ALWAYS BLOCK ASSIGN: %s" % name)
-    print("DRIVER_CHECK %s, %d files with a conflict" % ("PASS" if bad == 0 else "FAIL", bad))
+    for path in paths:
+        for name in undriven_outputs(path):
+            print("%s: output '%s' has NO DRIVER anywhere" % (path, name))
+            bad += 1
+    print("DRIVER_CHECK %s, %d files with a conflict or an undriven output" % ("PASS" if bad == 0 else "FAIL", bad))
     return 1 if bad else 0
 
 
