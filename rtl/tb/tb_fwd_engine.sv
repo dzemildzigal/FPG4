@@ -30,7 +30,8 @@ module tb_fwd_engine
   logic                      clk = 1'b0;
   logic                      clr = 1'b1;
   logic                      s_valid = 1'b0;
-  logic [7:0]                s_data = '0;
+  payload_t                  s_block[BLOCK];
+  scale_t                    s_scale = '0;
   logic                      s_ready;
   logic [AW-1:0]             base_addr = '0;
   logic [31:0]               words_loaded;
@@ -88,7 +89,7 @@ module tb_fwd_engine
 
   localparam logic signed [8:0] P_EXP_CASE = 9'sd40;   // the point python/fwd_vectors.py computed at
   fwd_engine #(.AW(AW), .DEPTH(DEPTH), .LANES(LANES)) dut (
-      .clk(clk), .clr(clr), .s_valid(s_valid), .s_data(s_data), .s_ready(s_ready), .base_addr(base_addr),
+      .clk(clk), .clr(clr), .s_valid(s_valid), .s_block(s_block), .s_scale(s_scale), .s_ready(s_ready), .base_addr(base_addr),
       .words_loaded(words_loaded), .d_kb(d_kb), .d_n(d_n), .d_m(d_m), .d_ac_base(d_ac_base),
       .d_wc_base(d_wc_base), .d_p_exp(P_EXP_CASE), .d_img_n(d_img_n), .run_done(run_done), .d_acc_words(acc_words),
       .start(start), .busy(busy), .done(done), .bw_en(bw_en), .bw_addr(bw_addr),
@@ -209,14 +210,14 @@ module tb_fwd_engine
             $display("FAIL %s: the store file is not in address order at block %0d", NAME, nblocks);
             fails++;
           end
-          for (int b = 0; b <= BLOCK; b++) begin
-            s_data  = (b < BLOCK) ? 8'(pv[b]) : 8'(sc);
-            s_valid = 1'b1;
-            @(negedge clk);
-            while (!s_ready) @(negedge clk);
-            s_valid = 1'b0;
-            s_data  = '0;
-          end
+          // ONE WHOLE BLOCK AT A TIME. The bridge takes a block per clock now, so the store file's sixteen payloads
+          // and its scale go in together instead of seventeen bytes one after another.
+          for (int b = 0; b < BLOCK; b++) s_block[b] = payload_t'(pv[b]);
+          s_scale = scale_t'(sc);
+          s_valid = 1'b1;
+          @(negedge clk);
+          while (!s_ready) @(negedge clk);
+          s_valid = 1'b0;
           repeat (2) @(negedge clk);
         end else if (n < 0) begin
           break;

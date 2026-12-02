@@ -45,9 +45,13 @@ module dma_bridge
     input  logic            clk,
     input  logic            clr,                        // 1 returns the counter to the base address
     input  logic [AW-1:0]   base_addr,                  // the tile address of the first block written
-    input  logic            s_valid,                    // the byte on s_data may be taken
-    input  logic [7:0]      s_data,
-    output logic            s_ready,                    // the bridge can take a byte this clock
+    // ONE BLOCK PER CLOCK, NOT ONE BYTE. The byte at a time form limited the whole machine to a hundred million bytes a
+    // second and the engine waited three quarters of its time for it. `axis_block_asm` now hands over a whole block, one
+    // scale code and sixteen payload codes, so this bridge counts blocks and nothing else.
+    input  logic            s_valid,                    // a whole block is presented
+    input  payload_t         s_block[BLOCK],
+    input  scale_t           s_scale,
+    output logic            s_ready,                    // the bridge can take a block this clock
     output logic            wr_en,                      // 1 writes one tile word this clock
     output logic [AW-1:0]   wr_addr,
     output payload_t         wr_block[BLOCK],
@@ -65,16 +69,13 @@ module dma_bridge
     output logic [15:0]     win_bcnt                    // blocks completed in it, for the register file
 );
 
-    localparam int unsigned BEATS = BLOCK + 1;          // sixteeen payloads then one scale
+    // A BLOCK IS SEVENTEEN BYTES OF THE STREAM AND IT ARRIVES WHOLE, so there is no byte counter, no shift register and
+    // no scale latch any more. Two of the three faults that cost a bring up in this file were in that byte machinery.
+    localparam int unsigned BBB = BLOCK + 1;              // seventeen bytes per block, for the byte count only
 
-    logic [4:0]         cnt;                             // 0 to BEATS, the beat inside the current word
-    logic [4*BLOCK-1:0] sh;                              // the payloads packed so far
-    scale_t             sc;
     logic [AW-1:0]      addr;
     logic [31:0]        nwords;
-    logic               busy;                            // 1 on the clock a word is written
     logic [31:0]        nbytes_q;
-    logic [AW-1:0]      wr_addr_q;                       // the address of the block being written
     logic [AW-1:0]      wbase;                           // the tile address of the window being filled
     logic [AW-1:0]      bcnt;                            // blocks completed in the window being filled
     logic [4:0]         win_w_q;
@@ -82,17 +83,17 @@ module dma_bridge
 
     // A WINDOW THAT IS BEING FILLED ALWAYS FINISHES, because a window only starts when a credit of space is free and a
     // credit is only returned by the consumer. So `credits < win_n` holds for the whole fill and it is the whole rule.
-    assign s_ready = ~busy && ((win_n == 5'd0) || (credits_q < win_n));
+    assign s_ready = ((win_n == 5'd0) || (credits_q < win_n));
 
-    // The four events, named once. `blk_done` is the clock the seventeenth byte of a block arrives.
+    // The four events, named once. `blk_done` is the clock a whole block is taken.
     logic blk_done, take, win_done;
-    assign blk_done = (s_valid & s_ready) && (cnt == 5'(BLOCK));
+    assign blk_done = s_valid & s_ready;
     assign take     = win_start && (credits_q != 3'd0);
     assign win_done = (win_n != 5'd0) && blk_done && ((bcnt + 1'b1) == win_blk);
 
     // NEXT VALUES, COMPUTED IN ONE PLACE, so each of these signals has exactly one assignment and the ring wrap is
     // visible on one line. `rtl/check_drivers.py` exists because a doubled driver cost a whole bring up.
-    logic [AW-1:0] addr_n, wbase_n, bcnt_n, wr_addr_d;
+    logic [AW-1:0] addr_n, wbase_n, bcnt_n;
     logic [4:0]    credits_n, win_w_n;
     logic          last_win;
     assign last_win = (win_w_q + 1'b1) == win_n;
@@ -103,7 +104,6 @@ module dma_bridge
         bcnt_n    = bcnt;
         credits_n = credits_q - (take ? 5'd1 : 5'd0);
         win_w_n   = win_w_q;
-        wr_addr_d = addr;
         if (blk_done) begin
             if (win_done) begin
                 credits_n = credits_n + 5'd1;
@@ -120,16 +120,11 @@ module dma_bridge
 
     always_ff @(posedge clk) begin
         if (clr) begin
-            cnt    <= 5'd0;
-            sh     <= '0;
-            sc     <= '0;
             nwords <= 32'd0;
             nbytes_q <= 32'd0;
-            busy   <= 1'b0;
             // THE RING STARTS AT ITS OWN BASE, and a store load starts where it is told to. Both are one line here
             // because `win_n` decides which flow this bridge is in.
             addr     <= (win_n == 5'd0) ? base_addr : win_base;
-            wr_addr_q <= (win_n == 5'd0) ? base_addr : win_base;
             wbase    <= win_base;
             bcnt     <= '0;
             win_w_q  <= 5'd0;
@@ -140,35 +135,26 @@ module dma_bridge
             bcnt      <= bcnt_n;
             win_w_q   <= win_w_n;
             addr      <= addr_n;
-            busy <= 1'b0;
-            if (s_valid & s_ready) begin
-                nbytes_q <= nbytes_q + 32'd1;
-                if (cnt < 5'(BLOCK)) begin
-                    sh  <= {s_data[3:0], sh[4*BLOCK-1:4]};   // the new nibble on top, the oldest at the bottom
-                    cnt <= cnt + 5'd1;
-                end else begin
-                    sc        <= scale_t'(s_data);
-                    cnt       <= 5'd0;
-                    busy      <= 1'b1;                       // one clock to raise the write
-                    wr_addr_q <= addr;                       // THE ADDRESS IS LATCHED, so the ring wrap cannot move it
-                    nwords    <= nwords + 32'd1;
-                end
+            if (blk_done) begin
+                nbytes_q <= nbytes_q + 32'(BBB);
+                nwords   <= nwords + 32'd1;
             end
         end
     end
 
-    assign wr_en  = busy;
-    // The address was latched on the clock the block completed, so the write happens with the register still holding it.
-    assign wr_addr = wr_addr_q;
+    // THE WRITE IS THE BLOCK BEING TAKEN, ON THE SAME CLOCK. `addr` is the address before the ring can move it, and the
+    // tile memory registers the write, so no latch is needed on this side any more.
+    assign wr_en   = blk_done;
+    assign wr_addr = addr;
     assign words   = nwords;
     assign nbytes  = nbytes_q;
 
     always_comb begin
         for (int i = 0; i < BLOCK; i++) begin
-            wr_block[i] = payload_t'(sh[4*i +: 4]);
+            wr_block[i] = s_block[i];
         end
     end
-    assign wr_scale = sc;
+    assign wr_scale = s_scale;
     assign credits  = credits_q;
     assign win_w    = win_w_q;
     assign win_bcnt = 16'(bcnt);

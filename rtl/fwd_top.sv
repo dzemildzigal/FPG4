@@ -173,25 +173,26 @@ module fwd_top
     // bytes per beat. The register byte stays for a single poke during bring up. The stream wins when both are
     // present, because a model load and a poke must never interleave inside a block.
     logic        gb_valid, gb_ready;
-    logic [7:0]  gb_byte;
+    payload_t    gb_block[BLOCK];
+    scale_t      gb_scale;
 
-    axis_gearbox u_gearbox (
+    axis_block_asm u_gearbox (
         .clk(clk), .clr(clr),
         .s_axis_tdata(s_axis_tdata), .s_axis_tvalid(s_axis_tvalid), .s_axis_tready(s_axis_tready),
         .s_axis_tlast(s_axis_tlast), .s_axis_tkeep(s_axis_tkeep),
-        .m_byte(gb_byte), .m_valid(gb_valid), .m_ready(gb_ready),
+        .blk_valid(gb_valid), .blk_payload(gb_block), .blk_scale(gb_scale), .blk_ready(gb_ready),
         .beats(axis_beats), .last_seen(axis_last_seen));
 
     logic s_valid;
-    logic [7:0] s_byte;
     // THE REGISTER BYTE PATH CANNOT LOAD A STORE AND IS KEPT ONLY FOR A SINGLE POKE.
     //
     // An AXI write cannot be held off once it has been accepted, and `dma_bridge` takes one byte per clock. So a byte
     // written through ST_DATA while the bridge is busy is DROPPED, and a store loaded that way is silently short.
     // Measured on silicon: the sequencer cycles its six phases forever and never reaches done, because the block
     // count never finishes. A store load goes through the stream, where `s_axis_tready` provides the back pressure.
-    assign s_valid = gb_valid | st_we;
-    assign s_byte  = gb_valid ? gb_byte : st_data[7:0];
+    // THE REGISTER POKE PATH IS RETIRED. It could never load a store, because an AXI write cannot be held off and a
+    // block is seventeen bytes. A block now arrives whole from the assembler, so there is nothing to poke byte by byte.
+    assign s_valid  = gb_valid;
     assign gb_ready = s_ready;
 
     // THE LOAD PATH IS COUNTED SO A FAILURE NAMES ITSELF. Three numbers answer it: how many times the register strobe
@@ -204,12 +205,12 @@ module fwd_top
             acc_bytes <= '0;
         end else begin
             if (st_we)              st_pulses <= st_pulses + 32'd1;
-            if (s_valid && s_ready) acc_bytes <= acc_bytes + 32'd1;
+            if (s_valid && s_ready) acc_bytes <= acc_bytes + 32'd17;   // one block is seventeen bytes of stream
         end
     end
 
     fwd_engine #(.AW(AW), .DEPTH(DEPTH), .LANES(LANES), .P_EXP(P_EXP)) u_engine (
-        .clk(clk), .clr(eng_clr), .s_valid(s_valid), .s_data(s_byte), .s_ready(s_ready),
+        .clk(clk), .clr(eng_clr), .s_valid(s_valid), .s_block(gb_block), .s_scale(gb_scale), .s_ready(s_ready),
         .base_addr('0), .words_loaded(words_loaded),
         // ONE FINISHED RUN RELEASES ONE WINDOW. The bridge may then refill it, because the engine is done with it.
         .win_base(win_base), .win_blk(win_blk), .win_n(win_n), .win_start(run_done),

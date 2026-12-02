@@ -1851,3 +1851,64 @@ costing more than the one clock this file accounts for, and the ping pong pair i
 `buf` is a SystemVerilog keyword. The staging area was called `buf`, the compiler refused the file with
 `SystemVerilog keyword 'buf' used in incorrect context`, and it is now `stage`. The list of reserved words that have
 already cost a build in this project is `ref`, `before` and now `buf`.
+
+## 5.37 WHOLE BLOCKS ON THE INPUT PATH: 386,238 IMAGES PER SECOND, 2026-12-02
+
+### What changed
+
+`axis_gearbox` handed over **one byte per clock**, so the machine could not be fed faster than 100 MB/s and the engine
+waited 71 per cent of the wall for it. `axis_block_asm` hands over **whole blocks**: one scale code and sixteen payload
+codes, which is seventeen bytes of the stream, and `dma_bridge` now counts blocks instead of bytes.
+
+| File | Change |
+|-|-|
+| `rtl/axis_block_asm.sv` | **new**: a two register skid buffer and a seventeen byte staging area |
+| `rtl/dma_bridge.sv` | the byte counter, the shift register and the scale latch are **gone**; it takes a block per clock |
+| `rtl/fwd_top.sv` | the assembler replaces the gearbox; **the register poke path is retired** |
+| `rtl/fwd_engine.sv` | takes a block and a scale instead of a byte |
+| `rtl/tb/tb_axis_block_asm.sv` | **new** gate: 40 blocks, **684 checks** |
+| `rtl/tb/tb_dma_bridge.sv`, `rtl/tb/tb_fwd_engine.sv` | drive whole blocks instead of bytes |
+
+### Measured, and the prediction was right
+
+| Measurement | Predicted | **Measured** |
+|-|-:|-:|
+| microseconds per image | 2.57 | **2.59** |
+| images per second, one start, 128 images | ~389,000 | **386,238** |
+| images per second, one run | — | **375,697** |
+
+| Measurement | Before | After |
+|-|-:|-:|
+| microseconds per image | 8.51 | **2.59** |
+| images per second | 117,477 | **386,238** |
+| engine clocks per image | 224 | **224** |
+| engine share of the wall | 26.3% | **86.5%** |
+| engine waiting for the stream | 77,246 clocks | **2,126 clocks, 6%** |
+| images against their own model answer | 128 of 128 | **128 of 128** |
+| the twenty four elements | 24 of 24 | **24 of 24** |
+| bytes | 106,624 | **106,624** |
+
+**The engine is the limit again, and the input path is fixed.** 2,126 clocks of waiting in 128 images is the handshake
+between the assembler and the bridge, not bandwidth.
+
+| Build 52 | |
+|-|-|
+| `FWD_TOP_WNS` | **+1.068 ns** |
+| slice LUTs | 4,965 (was 4,767) |
+| block RAM tiles | 29.5 |
+| DSP48E1 | **0** |
+| gates | **nine benches, 514,257 checks, 0 failures** |
+
+### The read out is now ten times the compute
+
+The 128 images take 2.50 ms and reading the 2,048 results out takes 23.7 ms. End to end that is 5,114 images per second
+against 386,238 for the compute alone. **The S2MM channel is the next job and it is worth a factor of ten**, and it needs a
+block design change: a new channel, a new stream port and one more address segment.
+
+### Faults of mine in this change, on the record
+
+| Fault | Symptom | Fix |
+|-|-|-|
+| `tb_dma_bridge`'s monitor sampled `wr_addr` one nanosecond after the clock edge | every address read one too high, **89 failures of 1,597**, and the bridge was right | the write now coincides with the clock edge, so the monitor samples at the edge |
+| `send_block(wsc[w], wpl[w])` passed a row of a two dimensional array into a one dimensional port | `elements must both be signed or both be unsigned` | the task takes an index and reads the module scope |
+| `buf` is a SystemVerilog keyword | the new file would not compile | the staging area is called `stage` |

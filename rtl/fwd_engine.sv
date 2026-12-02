@@ -31,7 +31,9 @@ module fwd_engine
 
     // the store arrives as a byte stream, seventeen beats per block, through the bridge
     input  logic                    s_valid,
-    input  logic [7:0]              s_data,
+    // A WHOLE BLOCK PER CLOCK, NOT A BYTE. See `axis_block_asm`: seventeen bytes of the stream arrive together.
+    input  payload_t                s_block[BLOCK],
+    input  scale_t                  s_scale,
     output logic                    s_ready,
     input  logic [AW-1:0]           base_addr,
     // THE RING, carried straight through to the bridge. `win_n` zero is a store load.
@@ -120,7 +122,7 @@ module fwd_engine
     scale_t        rd_scale_w[LANES];
 
     dma_bridge #(.AW(AW)) u_bridge (
-        .clk(clk), .clr(clr), .base_addr(base_addr), .s_valid(s_valid), .s_data(s_data), .s_ready(s_ready),
+        .clk(clk), .clr(clr), .base_addr(base_addr), .s_valid(s_valid), .s_block(s_block), .s_scale(s_scale), .s_ready(s_ready),
         .wr_en(wr_en), .wr_addr(wr_addr), .wr_block(wr_block), .wr_scale(wr_scale), .words(words_loaded),
         .nbytes(bridge_bytes),
         .win_base(win_base), .win_blk(win_blk), .win_n(win_n), .win_start(win_start),

@@ -28,7 +28,8 @@ module tb_dma_bridge
   logic          ring_mode = 1'b0;
   logic          clr = 1'b1;
   logic          s_valid = 1'b0;
-  logic [7:0]    s_data = '0;
+  payload_t      s_block[BLOCK];
+  scale_t        s_scale = '0;
   logic          s_ready;
   logic          wr_en;
   logic [AW-1:0] wr_addr;
@@ -36,7 +37,7 @@ module tb_dma_bridge
   scale_t        wr_scale;
   logic [31:0]   words;
 
-  dma_bridge #(.AW(AW)) dut (.clk(clk), .clr(clr), .base_addr(BASE), .s_valid(s_valid), .s_data(s_data),
+  dma_bridge #(.AW(AW)) dut (.clk(clk), .clr(clr), .base_addr(BASE), .s_valid(s_valid), .s_block(s_block), .s_scale(s_scale),
                              .s_ready(s_ready), .wr_en(wr_en), .wr_addr(wr_addr), .wr_block(wr_block),
                              .wr_scale(wr_scale), .words(words), .nbytes(),
                              .win_base(win_base), .win_blk(win_blk), .win_n(win_n), .win_start(win_start),
@@ -62,8 +63,12 @@ module tb_dma_bridge
   logic [AW-1:0] q_a [$];        // the address each block must land on, in ring mode
 
   // ------------------------------------------------------------------ the monitor
+  // THE WRITE IS SAMPLED ON THE CLOCK EDGE ITSELF, NOT A NANOSECOND AFTER IT. The bridge used to raise `wr_en` one clock
+  // AFTER the block completed, so the address was still held in a register and a delayed sample was right. It now takes a
+  // whole block per clock and writes on the same edge, so `wr_addr` is the CURRENT address at the edge and the next one
+  // after it. Sampling after the edge read every address one too high: measured, `word 2 addr got 5 want 4`, eighty nine
+  // failures out of one thousand five hundred and ninety seven checks, and the bridge was right.
   always @(posedge clk) begin
-    #1;
     if (wr_en) begin
       if (q_s.size() == 0) begin
         fails++;
@@ -100,13 +105,29 @@ module tb_dma_bridge
   // byte, waited a full cycle, and only then asked whether the bridge was ready. On the LAST byte of a full ring that
   // question comes after the bridge has legitimately pulled `s_ready` low, so the bench spun forever. Measured: a hung
   // simulator and no output. The bridge was right and the bench was wrong.
-  task automatic send_byte(input logic [7:0] v);
+  // ONE WHOLE BLOCK PER CALL. The bridge takes a block per clock now, so the store file's sixteen payloads and its scale
+  // go in together. The wait has to come FIRST, for the reason the comment above records.
+  // THE BLOCK IS READ FROM THE MODULE SCOPE, not passed as an array argument. Passing a row of a two dimensional array
+  // into a one dimensional port fails to compile with `elements must both be signed or both be unsigned`, and this is
+  // the shortest way round it.
+  // A BLOCK WHOSE PAYLOADS ARE 0 TO 15 AND WHOSE SCALE IS GIVEN. Three places in this bench send exactly that shape, and
+  // they used to send seventeen bytes one at a time.
+  task automatic send_flat(input logic [7:0] sc);
+    for (int b = 0; b < BLOCK; b++) s_block[b] = payload_t'(b);
+    s_scale = scale_t'(sc);
     while (!s_ready) @(negedge clk);
     s_valid = 1'b1;
-    s_data  = v;
     @(negedge clk);
     s_valid = 1'b0;
-    s_data  = '0;
+  endtask
+
+  task automatic send_block(input int w);
+    for (int b = 0; b < BLOCK; b++) s_block[b] = payload_t'(wpl[w][b]);
+    s_scale = scale_t'(wsc[w]);
+    while (!s_ready) @(negedge clk);
+    s_valid = 1'b1;
+    @(negedge clk);
+    s_valid = 1'b0;
   endtask
 
   // ------------------------------------------------------------------ the driver
@@ -139,15 +160,8 @@ module tb_dma_bridge
       nblocks++;
       q_s.push_back(wsc[w]);
       for (int i = 0; i < BLOCK; i++) q_p.push_back(int'(wpl[w][i]));
-      for (int b = 0; b <= BLOCK; b++) begin
-        s_data  = (b < BLOCK) ? 8'(wpl[w][b]) : wsc[w];
-        s_valid = 1'b1;
-        @(negedge clk);
-        while (!s_ready) @(negedge clk);
-        s_valid = 1'b0;
-        s_data  = '0;
-        repeat (($urandom % 3)) @(negedge clk);
-      end
+      send_block(w);
+      repeat (($urandom % 3)) @(negedge clk);
     end
     s_valid = 1'b0;
     repeat (10) @(negedge clk);
@@ -181,10 +195,8 @@ module tb_dma_bridge
       q_s.push_back(8'(w));
       for (int i = 0; i < BLOCK; i++) q_p.push_back(i);
       q_a.push_back(AW'(8 + w));
-      for (int b = 0; b <= BLOCK; b++) begin
-        send_byte((b < BLOCK) ? 8'(b) : 8'(w));
-        repeat (($urandom % 2)) @(negedge clk);
-      end
+      send_flat(8'(w));
+      repeat (($urandom % 2)) @(negedge clk);
     end
     repeat (4) @(negedge clk);
     checks += 3;
@@ -226,7 +238,7 @@ module tb_dma_bridge
     q_s.push_back(8'h9);
     for (int i = 0; i < BLOCK; i++) q_p.push_back(i);
     q_a.push_back(AW'(8));
-    for (int b = 0; b <= BLOCK; b++) send_byte((b < BLOCK) ? 8'(b) : 8'h9);
+    send_flat(8'h9);
     repeat (4) @(negedge clk);
     checks += 2;
     if (credits !== 3'd3 || win_w !== 3'd0) begin
@@ -242,7 +254,7 @@ module tb_dma_bridge
     q_s.push_back(8'hA);
     for (int i = 0; i < BLOCK; i++) q_p.push_back(i);
     q_a.push_back(AW'(9));
-    for (int b = 0; b <= BLOCK; b++) send_byte((b < BLOCK) ? 8'(b) : 8'hA);
+    send_flat(8'hA);
     repeat (4) @(negedge clk);
     checks += 2;
     if (credits !== 3'd4 || win_w !== 3'd1) begin
