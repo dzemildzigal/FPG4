@@ -15,8 +15,14 @@
 
 module fwd_top_bd #(
     parameter integer P_EXP     = 40,
-    parameter integer AW        = 10,
-    parameter integer DEPTH     = 1024,
+    // THESE MUST MATCH `fwd_top`, AND THEY DID NOT. The inner module's defaults went to eleven bits and two thousand
+    // blocks so the ring could hold twenty four windows, and this file kept ten bits and one thousand. A wrapper that
+    // overrides a parameter makes the inner default irrelevant, so the built design still had a thousand block memory
+    // and the ring wrapped at address one thousand and twenty four: the twenty four window run wrote over the weight
+    // blocks and over window zero, and the accumulators came back twenty four times too large. Every run with four
+    // windows was correct, which is why it hid: four windows end at block nine hundred and seventy nine.
+    parameter integer AW        = 11,
+    parameter integer DEPTH     = 2048,
     parameter integer LANES     = 4
 )(
     // THE INTERFACE ATTRIBUTES ARE WHAT THE BLOCK DESIGN READS. Without them Vivado refuses with

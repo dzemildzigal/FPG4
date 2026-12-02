@@ -47,9 +47,17 @@ module tb_axis_gearbox;
         tkeep  = keep;
         tvalid = 1'b1;
         n0 = beats;
+        // THE BEAT COUNTER IS READ AFTER THE NON-BLOCKING UPDATE LANDS, NOT AT THE EDGE. Verilog runs every process in
+        // the active region and applies non-blocking updates afterwards, so `while (beats == n0) @(posedge clk)` reads
+        // the OLD count at the very edge the beat was taken, waits one clock more, and TAKES THE SAME BEAT TWICE. The
+        // single beat design hid this because `tready` fell after the first take, and a queue of four exposed it.
         @(posedge clk);
-        while (beats == n0) @(posedge clk);
-        #1 tvalid = 1'b0;
+        #1;
+        while (beats == n0) begin
+            @(posedge clk);
+            #1;
+        end
+        tvalid = 1'b0;
            tlast  = 1'b0;
            tkeep  = 4'hF;
         for (int b = 0; b < 4; b++) if (keep[b]) exp_q.push_back((d >> (8*b)) & 32'hFF);
@@ -112,12 +120,32 @@ module tb_axis_gearbox;
         checks++;
         if (exp_q.size() != 0) begin fails++; $display("FAIL a byte was lost across the stall"); end
 
-        // 3: a beat is only taken when all four of its bytes can go, so tready must be low while one is held.
+        // 3: WITH A QUEUE, READY STAYS HIGH. One beat in a queue of four must leave room for three more.
         send(32'h0D0C0B0A, 1'b0);
         @(negedge clk);
         checks++;
-        if (tready !== 1'b0) begin fails++; $display("FAIL tready was high while a byte was still held"); end
+        if (tready !== 1'b1) begin fails++; $display("FAIL tready went low with room in the queue"); end
         collect(4);
+
+        // 3b: FOUR BEATS WITH THE CONSUMER STOPPED, THEN ALL SIXTEEN BYTES IN ORDER. This is the case the queue exists
+        // for: the DMA streams while the store packs. The fifth beat must find no room.
+        m_ready = 1'b0;
+        send(32'h04030201, 1'b0);
+        send(32'h08070605, 1'b0);
+        send(32'h0C0B0A09, 1'b0);
+        send(32'h100F0E0D, 1'b1);
+        @(negedge clk);
+        checks++;
+        if (tready !== 1'b0) begin fails++; $display("FAIL the queue took a fifth beat, it only holds four"); end
+        m_ready = 1'b1;
+        collect(16);
+        checks++;
+        if (exp_q.size() != 0) begin
+            fails++;
+            $display("FAIL %0d bytes were lost while the consumer was stopped", exp_q.size());
+        end
+        checks++;
+        if (!last_seen) begin fails++; $display("FAIL the last flag was lost with the queue full"); end
 
         // 4: a partial last beat. The store is 374 bytes, so the final beat carries two live bytes. Without the byte
         // enables the gearbox delivers two phantom bytes and the bridge counts 376 instead of 374.

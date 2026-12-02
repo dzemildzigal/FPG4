@@ -100,8 +100,8 @@ module tb_fwd_engine
       // the ring is disabled in this bench: zero windows means the bridge free runs, which is a store load
       // WIN_N IS ZERO ON PURPOSE. The ring is off, so the credit gate is bypassed and the bench can drive the bytes
       // itself. WIN_BLK is one block, so the automatic second run must move the activation base by exactly one.
-      .win_base('0), .win_blk(AW'(1)), .win_n(3'd0), .win_start(1'b0),
-      .win_credits(), .win_w(), .win_bcnt(), .ac_base_dbg(ac_base_dbg));
+      .win_base('0), .win_blk(AW'(1)), .win_n(5'd0), .win_start(1'b0),
+      .win_credits(), .win_w(), .win_bcnt(), .ac_base_dbg(ac_base_dbg), .wait_cycles());
 
   always @(posedge clk) if (acc_we_seen) acc_writes++;
 

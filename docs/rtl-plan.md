@@ -1546,3 +1546,70 @@ reads.
 The new gate check reads the highest accumulator address from `acc_stats`: 5 after one image, **13 after two** with eight
 words per image. A gate that only counts runs cannot see a machine that runs the right number of times into the same
 address, and that is exactly the fault this closes.
+
+## 5.32 The wrapper parameter fault, and what the probes said, 2026-12-02
+
+### The fault that cost the most, and it was mine
+
+`fwd_top_bd.v` is the plain Verilog pass through that the block design instantiates. It declares its own parameters
+and passes them down, so **changing a default inside `fwd_top` changes nothing in the built design.** I moved `fwd_top`
+to `AW = 11, DEPTH = 2048` so the ring could hold twenty four windows of forty nine blocks above block 784, and left the
+wrapper at `AW = 10, DEPTH = 1024`. The fabricated design therefore had a memory of a thousand blocks while the ring was
+planned for nearly two thousand.
+
+| Run | What it did | Result |
+|-|-|-|
+| four windows | blocks 784 to 979, inside a thousand | **128 of 128 correct**, three times running |
+| twenty four windows | blocks 784 to 1,911, wrapped at 1,024 | accumulators **twenty four times too large** |
+
+The wrapped addresses wrote over the weight blocks and over window zero while the engine read them. The size of the
+damage depended on how far the ring had filled before the run started, which is why it looked like a timing race and why
+a ten millisecond wait made it worse and a nine microsecond wait made it disappear. **Four windows fitted and hid it.**
+
+`rtl/check_ports.py` now carries `WRAPPER_CHECK`: every parameter of `fwd_top` must appear in `fwd_top_bd` at the same
+value. It was proved by injecting the fault back, and it names it: `AW is 10 in the wrapper and 11 in fwd_top.sv`.
+`13.5` block RAM tiles after the fix, against `11.5` before, is the proof that the bigger memory really is in the fabric.
+
+### What the probes said about the stream
+
+| Measurement | Value |
+|-|-:|
+| free running stream, no ring, one beat gearbox | 48.0 MB/s |
+| free running stream, no ring, **queue of four beats** | **58.6 MB/s** |
+| stream with a 104 KB transfer | 31.9 MB/s with the old gearbox, 36.2 with the queue |
+| the engine needs to run without waiting | 69 MB/s |
+| engine clocks it waited for the stream, 128 images | **0** |
+
+The queue is a real fifth faster on the raw stream and is kept. **But the engine never waits for it**, so the stream is
+not what sets the nineteen and a half microseconds per image. The engine is busy twelve of them. The remaining seven and
+a half are between runs and are **not yet explained**: the wait counter is zero, so they are not the ring, and the next
+probe splits the idle clocks by cause.
+
+### State after the fix, measured
+
+| Measurement | WIN_N 4 | WIN_N 24 |
+|-|-:|-:|
+| images against their own model answer | **128 of 128** | **128 of 128** |
+| images per second | 51,419 | 51,287 |
+| microseconds per image | 19.45 | 19.50 |
+| engine clocks it waited for the stream | 0 | 0 |
+
+| Build 48 | |
+|-|-|
+| `FWD_TOP_WNS` | **+0.876 ns** |
+| slice LUTs | 4,642 |
+| block RAM tiles | **13.5** |
+| DSP48E1 | **0** |
+| gates | **513,573 checks, 0 failures** |
+
+### Faults of mine, on the record
+
+| Fault | Effect |
+|-|-|
+| the wrapper kept `AW = 10, DEPTH = 1024` while the inner module moved to 11 and 2048 | the ring wrapped at 1,024 and wrote over the weights |
+| the bench read the beat counter at the clock edge, before the non-blocking update | with a queue of four it took every beat twice: the queue held beat zero, beat zero again, beat one |
+| `count + (push ? 1 : 0) - (pop ? 1 : 0)` | unsigned `0 - 1` is seven, so a pop increased the count |
+| I ran the gate and the synthesis build in the same directory at the same time | the gate failed on a file the build was rewriting |
+| I deleted the bench's tasks along with a temporary trace block | the bench would not elaborate |
+| I called `sendchannel.wait()` on a transfer that is correctly backpressured | two hung scripts |
+| I read `0xC4` on a bitstream that did not have it | a meaningless zero, reported as a measurement |

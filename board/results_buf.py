@@ -22,7 +22,7 @@ from pynq import Overlay, allocate
 
 KB, N, P_EXP = 49, 16, 40
 IMAGES = 128
-WIN_BASE, WIN_BLK, WIN_N = 784, KB, 4
+WIN_BASE, WIN_BLK, WIN_N = 784, KB, int(__import__('sys').argv[1]) if len(__import__('sys').argv) > 1 else 4
 ACC_WORDS = 4                     # one image is sixteen outputs, four per word
 D_IMG_N, D_ACC_WORDS = 0xBC, 0xC0
 
@@ -79,7 +79,7 @@ ab[:] = np.frombuffer(acts, np.uint8)
 ab.flush()
 ol.dma.sendchannel.transfer(ab)
 t = time.time()
-while (rd(0xB8) & 0xF) == 0:
+while ((rd(0xB8) >> 8) & 0x1F) == 0:
     if time.time() - t > 5.0:
         raise RuntimeError("the ring never gave a first window")
 
@@ -121,6 +121,12 @@ print("\n2 PROCESSING %.4f s for %d images, one start, %d polls" % (run_time, IM
 print("   %.0f images per second, %.2f us per image" % (IMAGES / run_time, run_time / IMAGES * 1e6))
 print("   engine %d clocks, %.1f per image" % (cycles, cycles / IMAGES))
 print("   bytes %d want %d %s" % (nbytes, IMAGES * KB * 17, "MATCH" if nbytes == IMAGES * KB * 17 else "MISMATCH"))
+waited = rd(0xC4)
+print("   engine waited %d clocks for the stream, %.2f us per image, %.0f per cent of the wall time"
+      % (waited, waited / IMAGES / 100.0, 100.0 * waited / 100e6 / run_time))
+waited = rd(0xC4)
+print("   engine waited %d clocks for the stream, %.2f us per image, %.0f per cent of the wall time"
+      % (waited, waited / IMAGES / 100.0, 100.0 * (waited / 100e6) / run_time))
 print("\n3 READ OUT %.4f s for %d results" % (read_time, IMAGES * N))
 print("   %.2f us per result, which is the AXI-Lite cost and not the fabric")
 print("   the two together: %.4f s for %d images, %.0f images per second"

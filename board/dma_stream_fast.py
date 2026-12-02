@@ -24,7 +24,7 @@ STORE, ACT, WANT = "stream_store.txt", "stream_act.bin", "stream_want.txt"
 KB, N, P_EXP = 49, 16, 40
 IMAGES = 128
 ACT_BYTES = KB * 17
-WIN_BASE, WIN_BLK, WIN_N = 784, KB, 4
+WIN_BASE, WIN_BLK, WIN_N = 784, KB, 24
 
 REG_CTRL, REG_STATUS, REG_AC_BASE, REG_WC_BASE = 0x04, 0x08, 0x18, 0x1C
 REG_STATE, REG_BYTES, REG_CYCLES = 0xB8, 0x50, 0xA8

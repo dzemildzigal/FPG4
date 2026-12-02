@@ -14,7 +14,7 @@ import fwd4
 from pynq import Overlay, allocate
 
 KB, N, P_EXP = 49, 16, 40
-WIN_BASE, WIN_BLK, WIN_N = 784, KB, 4
+WIN_BASE, WIN_BLK, WIN_N = 784, KB, 24
 D_IMG_N = 0xBC
 NIMG = int(sys.argv[1]) if len(sys.argv) > 1 else 1
 
@@ -70,7 +70,7 @@ ab[:] = np.frombuffer(acts, np.uint8)
 ab.flush()
 ol.dma.sendchannel.transfer(ab)
 t = time.time()
-while (rd(0xB8) & 0xF) == 0:
+while ((rd(0xB8) >> 8) & 0x1F) == 0:
     if time.time() - t > 5.0:
         raise SystemExit("no first window")
 print("first window ready, status %08x state %08x" % (rd(0x08), rd(0xB8)))

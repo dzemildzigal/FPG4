@@ -23,7 +23,7 @@ module tb_dma_bridge
   logic          clk = 1'b0;
   // the ring, disabled for the store load phase
   logic [AW-1:0] win_base = '0, win_blk = '0, win_bcnt;
-  logic [2:0]    win_n = 3'd0, credits, win_w;
+  logic [4:0]    win_n = 5'd0, credits, win_w;
   logic          win_start = 1'b0;
   logic          ring_mode = 1'b0;
   logic          clr = 1'b1;

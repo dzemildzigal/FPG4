@@ -16,8 +16,12 @@
 module fwd_engine
   import fpg4_pkg::*;
 #(
-    parameter int unsigned AW    = 10,
-    parameter int unsigned DEPTH = 1024,
+    parameter int unsigned AW    = 11,
+    parameter int unsigned DEPTH = 2048,
+    // THE ACCUMULATOR DEPTH IS NOT THE TILE DEPTH. It holds the answers, four 48 bit accumulators per word, and 1,024
+    // words covers 256 images of sixteen outputs. Tying it to the tile depth doubled it for nothing and cost 24 block
+    // RAM tiles.
+    parameter int unsigned ACC_DEPTH = 1024,
     parameter int unsigned LANES = 4,
     parameter scale_fmt_e FMT    = SCALE_UE6M2,
     parameter logic signed [8:0] P_EXP = 9'sd40   // the point the case's vectors were computed at
@@ -33,14 +37,18 @@ module fwd_engine
     // THE RING, carried straight through to the bridge. `win_n` zero is a store load.
     input  logic [AW-1:0]           win_base,
     input  logic [AW-1:0]           win_blk,
-    input  logic [2:0]              win_n,
+    input  logic [4:0]              win_n,
     input  logic                    win_start,
-    output logic [2:0]              win_credits,
-    output logic [2:0]              win_w,
+    output logic [4:0]              win_credits,
+    output logic [4:0]              win_w,
     output logic [15:0]             win_bcnt,
     // THE ACTIVATION BASE THIS RUN ACTUALLY USED. The gate records it at the start of every run, because a run that
     // starts one clock too early reads the PREVIOUS window and nothing else in the design shows it.
     output logic [AW-1:0]           ac_base_dbg,
+    // HOW MANY CLOCKS THE ENGINE SPENT WAITING FOR THE STREAM. Without this number the difference between twelve
+    // microseconds of arithmetic and nineteen and a half microseconds per image is a guess, and guessing cost three
+    // wrong theories and two builds.
+    output logic [31:0]             wait_cycles,
     output logic [31:0]             words_loaded,
 
     // the descriptor
@@ -171,7 +179,7 @@ module fwd_engine
     // credits and starts the moment one arrives.
     logic [7:0]    img_n;
     logic [7:0]    runs;
-    logic [2:0]    win_idx;
+    logic [4:0]    win_idx;
     logic [AW-1:0] ac_off;
     logic          seq_done, seq_done_d;
     logic          auto_en, more, run_req;
@@ -190,8 +198,18 @@ module fwd_engine
     // a hundred and twenty eight images were wrong the same way. `want_next` holds the request one clock so the offset
     // and the window index are already updated when the sequencer latches its base.
     logic want_next;
-    assign run_req     = start | (want_next & ((win_n == 3'd0) || (win_credits != 3'd0)));
+    assign run_req     = start | (want_next & ((win_n == 5'd0) || (win_credits != 5'd0)));
     assign ac_base_dbg = ac_base_eff;
+
+    // WAITING FOR A WINDOW. `want_next` is set when a run finishes and cleared when the next run starts, so every clock
+    // in between with no credit is a clock the arithmetic could not use.
+    logic [31:0] wait_q;
+    assign wait_cycles = wait_q;
+
+    always_ff @(posedge clk) begin
+        if (clr) wait_q <= '0;
+        else if (want_next && (win_n != 5'd0) && (win_credits == 5'd0)) wait_q <= wait_q + 32'd1;
+    end
 
     always_ff @(posedge clk) begin
         if (clr)                     want_next <= 1'b0;
@@ -217,7 +235,7 @@ module fwd_engine
         if (clr) begin
             img_n      <= 8'd0;
             runs       <= 8'd0;
-            win_idx    <= 3'd0;
+            win_idx    <= 5'd0;
             ac_off     <= '0;
             acc_img_off <= '0;
             seq_done_d <= 1'b0;
@@ -226,7 +244,7 @@ module fwd_engine
             if (start) begin
                 img_n   <= d_img_n;
                 runs    <= 8'd0;
-                win_idx <= 3'd0;
+                win_idx <= 5'd0;
                 ac_off  <= '0;
                 acc_img_off <= '0;
             end else if (run_done && auto_en && more) begin
@@ -234,8 +252,8 @@ module fwd_engine
                 // EVERY IMAGE KEEPS ITS OWN ANSWERS. The store is DEPTH words deep, which is the tile memory's depth, so
                 // the offset wraps inside it and the processing system must read before the buffer comes round again.
                 acc_img_off <= acc_img_off + d_acc_words;
-                win_idx <= ((win_idx + 3'd1) == win_n) ? 3'd0 : (win_idx + 3'd1);
-                ac_off  <= ((win_idx + 3'd1) == win_n) ? '0 : (ac_off + win_blk);
+                win_idx <= ((win_idx + 5'd1) == win_n) ? 5'd0 : (win_idx + 5'd1);
+                ac_off  <= ((win_idx + 5'd1) == win_n) ? '0 : (ac_off + win_blk);
             end
         end
     end
@@ -256,11 +274,11 @@ module fwd_engine
     logic signed [ACC_W-1:0] acc_rd[LANES];
     logic signed [ACC_W-1:0] bias_rd[LANES];
 
-    acc_store #(.AW(AW), .LANES(LANES), .DEPTH(DEPTH)) u_acc (
+    acc_store #(.AW(AW), .LANES(LANES), .DEPTH(ACC_DEPTH)) u_acc (
         .clk(clk), .wr_en(acc_we), .wr_addr(acc_addr), .wr_data(acc), .rd_en(o_req), .rd_addr(o_addr),
         .rd_data(acc_rd));
 
-    acc_store #(.AW(AW), .LANES(LANES), .DEPTH(DEPTH)) u_bias (
+    acc_store #(.AW(AW), .LANES(LANES), .DEPTH(ACC_DEPTH)) u_bias (
         .clk(clk), .wr_en(bw_en), .wr_addr(bw_addr), .wr_data(bw_data), .rd_en(o_req), .rd_addr(o_addr),
         .rd_data(bias_rd));
 

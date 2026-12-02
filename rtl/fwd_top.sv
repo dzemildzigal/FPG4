@@ -22,8 +22,12 @@
 module fwd_top
   import fpg4_pkg::*;
 #(
-    parameter int unsigned AW    = 10,
-    parameter int unsigned DEPTH = 1024,
+    // THE TILE MEMORY IS TWO THOUSAND BLOCKS NOW, NOT ONE THOUSAND. The weight store is 784 blocks and the ring needs
+    // room above it: with 1,024 blocks only four windows of 49 fit, the DMA stopped at every fourth image, and the
+    // restart cost about five microseconds per image. With 2,048 blocks twenty four windows fit and the DMA runs for
+    // thirteen kilobytes before it stops.
+    parameter int unsigned AW    = 11,
+    parameter int unsigned DEPTH = 2048,
     parameter int unsigned LANES = 4,
     parameter logic signed [8:0] P_EXP = 9'sd40
 )(
@@ -131,9 +135,10 @@ module fwd_top
     logic [7:0]    img_n;
     logic [AW-1:0] ac_base_dbg;
     logic [AW-1:0] acc_words;
+    logic [31:0]   wait_cycles;
     logic          run_done;
     logic [15:0]   win_bcnt;
-    logic [2:0]    win_n, win_credits, win_w;
+    logic [4:0]    win_n, win_credits, win_w;
 
     axil_regs #(.AW(AW), .LANES(LANES)) u_regs (
         .clk(clk), .clr(clr),
@@ -152,7 +157,7 @@ module fwd_top
         .dbg_word(dbg_word), .raw_acc(raw_acc), .fires32(fires32), .acc_stats(acc_stats), .busy_cycles(busy_cycles), .dbg_addr(dbg_addr), .dbg_req(dbg_req),
         .wr_pulses(wr_pulses), .first_fire(first_fire), .bridge_bytes(bridge_bytes), .tick_eng(tick_eng), .tick_top(tick_top),
         .start_pulses(start_pulses), .clr_pulses(clr_pulses),
-        .bw_en(bw_en), .bw_addr(bw_addr), .bw_data(bw_data),
+        .bw_en(bw_en), .bw_addr(bw_addr), .bw_data(bw_data), .wait_cycles(wait_cycles),
         .win_base(win_base), .win_blk(win_blk), .win_n(win_n), .win_credits(win_credits), .win_w(win_w),
         .win_bcnt(win_bcnt), .img_n(img_n), .acc_words(acc_words));
 
@@ -204,7 +209,7 @@ module fwd_top
         // ONE FINISHED RUN RELEASES ONE WINDOW. The bridge may then refill it, because the engine is done with it.
         .win_base(win_base), .win_blk(win_blk), .win_n(win_n), .win_start(run_done),
         .d_img_n(img_n), .run_done(run_done), .d_acc_words(acc_words),
-        .win_credits(win_credits), .win_w(win_w), .win_bcnt(win_bcnt), .ac_base_dbg(ac_base_dbg),
+        .win_credits(win_credits), .win_w(win_w), .win_bcnt(win_bcnt), .wait_cycles(wait_cycles), .ac_base_dbg(ac_base_dbg),
         .d_kb(d_kb), .d_n(d_n), .d_m(d_m), .d_ac_base(d_ac_base), .d_wc_base(d_wc_base), .d_p_exp(d_p_exp),
         .start(start), .busy(busy), .done(done),
         .bw_en(bw_en), .bw_addr(bw_addr), .bw_data(bw_data),

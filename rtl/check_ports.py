@@ -77,6 +77,48 @@ def instances(text):
     return out
 
 
+def params_of(text):
+    """The parameter list of a module and its defaults, read from its header."""
+    out = {}
+    head = text[:text.index(");")] if ");" in text else text
+    body = head[head.index("#("):] if "#(" in head else ""
+    for m in re.finditer(r"parameter\s+[^=]*?\b(\w+)\s*=\s*([^,\n\)]+)", body):
+        out[m.group(1)] = m.group(2).strip()
+    return out
+
+
+def norm(v):
+    """A sized literal and a plain number are the same value. `9'sd40` in one file and `40` in the other is not a
+    difference, and a checker that says it is would be turned off within a day."""
+    v = v.strip()
+    m = re.match(r"^\d*'\s*[sS]?([dDhHbBoO])([0-9a-fA-F_]+)$", v)
+    if m:
+        base = {"d": 10, "h": 16, "b": 2, "o": 8}[m.group(1).lower()]
+        return str(int(m.group(2).replace("_", ""), base))
+    return v
+
+
+def check_wrapper(wrapper_path, inner_path):
+    """A WRAPPER THAT OVERRIDES A PARAMETER SILENTLY UNDOES THE INNER DEFAULT. `fwd_top_bd` kept AW 10 and DEPTH 1024
+    while `fwd_top` moved to 11 and 2048, so the built design had a memory of a thousand blocks while the ring was planned
+    for twenty four windows of forty nine blocks above block 784. The ring wrapped at block 1024, the twenty four window
+    run wrote over the weights and over window zero, and every accumulator came back about twenty four times too large.
+    Four windows end at block 979 and were correct, which is exactly how this hid. This compares the two parameter lists
+    and fails on any difference."""
+    w = params_of(open(wrapper_path).read())
+    i = params_of(open(inner_path).read())
+    bad = []
+    for name, val in w.items():
+        if name not in i:
+            bad.append("%s is in the wrapper and not in %s" % (name, inner_path))
+        elif norm(i[name]) != norm(val):
+            bad.append("%s is %s in the wrapper and %s in %s" % (name, val, i[name], inner_path))
+    for name in i:
+        if name not in w:
+            bad.append("%s is in %s and not in the wrapper" % (name, inner_path))
+    return bad
+
+
 def main(paths):
     files = {p.name: strip_comments(p.read_text()) for p in paths}
     ports = {}
@@ -103,6 +145,14 @@ def main(paths):
                 if dup:
                     print("   CONNECTED TWICE: %s" % ", ".join(dup))
     print("PORT_CHECK %s, %d bad instances" % ("PASS" if bad == 0 else "FAIL", bad))
+    wrap = check_wrapper("fwd_top_bd.v", "fwd_top.sv")
+    if wrap:
+        print("WRAPPER_CHECK FAIL, the pass through wrapper does not match its module")
+        for line in wrap:
+            print("   %s" % line)
+        bad += 1
+    else:
+        print("WRAPPER_CHECK PASS, fwd_top_bd carries every fwd_top parameter at the same default")
     return 1 if bad else 0
 
 

@@ -24,7 +24,7 @@ from pynq import Overlay, allocate
 KB, N, P_EXP = 49, 16, 40
 IMAGES = 128
 ACT_BYTES = KB * 17
-WIN_BASE, WIN_BLK, WIN_N = 784, KB, 4
+WIN_BASE, WIN_BLK, WIN_N = 784, KB, 24
 D_IMG_N = 0xBC
 
 fd = os.open("/dev/mem", os.O_RDWR | os.O_SYNC)
@@ -82,7 +82,7 @@ ol.dma.sendchannel.transfer(ab)
 # THE FIRST WINDOW MUST BE THERE BEFORE THE FIRST RUN. The engine waits for the ring itself from the second image on,
 # but a start is a command and it starts at once, so one credit is read here, before the clock starts.
 t_wait = time.time()
-while (rd(0xB8) & 0xF) == 0:
+while ((rd(0xB8) >> 8) & 0x1F) == 0:
     if time.time() - t_wait > 5.0:
         raise RuntimeError("the ring never gave a first window")
 

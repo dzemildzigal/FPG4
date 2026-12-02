@@ -115,12 +115,13 @@ module axil_regs
     // Zero windows means the bridge free runs, which is how a store load still loads.
     output logic [AW-1:0]           win_base,
     output logic [AW-1:0]           win_blk,
-    output logic [2:0]              win_n,
+    output logic [4:0]              win_n,
     output logic [7:0]              img_n,       // images one start runs, zero or one means one
     output logic [AW-1:0]           acc_words,   // accumulator words one image uses
-    input  logic [2:0]              win_credits,
-    input  logic [2:0]              win_w,
+    input  logic [4:0]              win_credits,
+    input  logic [4:0]              win_w,
     input  logic [15:0]             win_bcnt,
+    input  logic [31:0]             wait_cycles,   // clocks the engine waited for the stream
     output logic                    bw_en,
     output logic [AW-1:0]           bw_addr,
     output logic signed [ACC_W-1:0] bw_data[LANES]
@@ -195,7 +196,7 @@ module axil_regs
     // `win_n` zero means the bridge free runs, which is how a store load still loads.
     logic [AW-1:0]           win_base_r;
     logic [AW-1:0]           win_blk_r;
-    logic [2:0]              win_n_r;
+    logic [4:0]              win_n_r;
     logic [7:0]              img_n_r;
     logic [AW-1:0]           acc_words_r;
     logic signed [ACC_W-1:0] bias_d[LANES];
@@ -250,7 +251,7 @@ module axil_regs
                 // THE RING DESCRIPTOR IS WRITTEN BEFORE THE CLEAR, so the bridge resets straight into ring mode.
                 if (aw_addr_q == 8'hAC) win_base_r <= w_data_q[AW-1:0];
                 if (aw_addr_q == 8'hB0) win_blk_r  <= w_data_q[AW-1:0];
-                if (aw_addr_q == 8'hB4) win_n_r    <= w_data_q[2:0];
+                if (aw_addr_q == 8'hB4) win_n_r    <= w_data_q[4:0];
                 if (aw_addr_q == 8'hBC) img_n_r    <= w_data_q[7:0];
                 if (aw_addr_q == 8'hC0) acc_words_r <= w_data_q[AW-1:0];
                 for (int k = 0; k < LANES; k++) begin
@@ -355,10 +356,11 @@ module axil_regs
         else if (ar_addr_q == 8'h70)      s_axil_rdata = {{(32-ACC_W+32){1'b0}}, raw_acc[ACC_W-1:32]};
         else if (ar_addr_q == 8'h74)      s_axil_rdata = acc_stats;
         else if (ar_addr_q == 8'hA8)      s_axil_rdata = busy_cycles;
+        else if (ar_addr_q == 8'hC4)      s_axil_rdata = wait_cycles;
         // THE RING STATE IN ONE WORD: the windows waiting, the window being filled, and the blocks done in it. A
         // stalled byte count with zero credits says the stream stopped for flow control, not that it was lost.
-        // [31:16] the blocks done in the window being filled, [7:4] that window, [3:0] the windows waiting.
-        else if (ar_addr_q == 8'hB8)      s_axil_rdata = {win_bcnt, 8'd0, 1'b0, win_w, 1'b0, win_credits};
+        // [31:16] blocks done in the window being filled, [12:8] windows waiting, [4:0] the window being filled.
+        else if (ar_addr_q == 8'hB8)      s_axil_rdata = {win_bcnt, 3'd0, win_credits, 3'd0, win_w};
         else if (ar_addr_q == 8'h78)      s_axil_rdata = {clr_pulses, start_pulses, tick_eng[7:0], tick_top[7:0]};
         else if (ar_addr_q == 8'h7C)      s_axil_rdata = first_fire;
         else if (ar_addr_q[5:2] == 6'd0)  s_axil_rdata = ID_VALUE;

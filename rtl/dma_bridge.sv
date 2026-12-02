@@ -58,10 +58,10 @@ module dma_bridge
     // the ring. `win_n` zero disables it
     input  logic [AW-1:0]   win_base,                   // the tile address of window zero
     input  logic [AW-1:0]   win_blk,                    // blocks in one window
-    input  logic [2:0]      win_n,                      // windows in the ring
+    input  logic [4:0]      win_n,                      // windows in the ring, up to 31
     input  logic            win_start,                  // the consumer took the oldest complete window
-    output logic [2:0]      credits,                    // complete windows waiting to be taken
-    output logic [2:0]      win_w,                      // the window being filled
+    output logic [4:0]      credits,                    // complete windows waiting to be taken
+    output logic [4:0]      win_w,                      // the window being filled
     output logic [15:0]     win_bcnt                    // blocks completed in it, for the register file
 );
 
@@ -77,38 +77,38 @@ module dma_bridge
     logic [AW-1:0]      wr_addr_q;                       // the address of the block being written
     logic [AW-1:0]      wbase;                           // the tile address of the window being filled
     logic [AW-1:0]      bcnt;                            // blocks completed in the window being filled
-    logic [2:0]         win_w_q;
-    logic [2:0]         credits_q;
+    logic [4:0]         win_w_q;
+    logic [4:0]         credits_q;
 
     // A WINDOW THAT IS BEING FILLED ALWAYS FINISHES, because a window only starts when a credit of space is free and a
     // credit is only returned by the consumer. So `credits < win_n` holds for the whole fill and it is the whole rule.
-    assign s_ready = ~busy && ((win_n == 3'd0) || (credits_q < win_n));
+    assign s_ready = ~busy && ((win_n == 5'd0) || (credits_q < win_n));
 
     // The four events, named once. `blk_done` is the clock the seventeenth byte of a block arrives.
     logic blk_done, take, win_done;
     assign blk_done = (s_valid & s_ready) && (cnt == 5'(BLOCK));
     assign take     = win_start && (credits_q != 3'd0);
-    assign win_done = (win_n != 3'd0) && blk_done && ((bcnt + 1'b1) == win_blk);
+    assign win_done = (win_n != 5'd0) && blk_done && ((bcnt + 1'b1) == win_blk);
 
     // NEXT VALUES, COMPUTED IN ONE PLACE, so each of these signals has exactly one assignment and the ring wrap is
     // visible on one line. `rtl/check_drivers.py` exists because a doubled driver cost a whole bring up.
     logic [AW-1:0] addr_n, wbase_n, bcnt_n, wr_addr_d;
-    logic [2:0]    credits_n, win_w_n;
+    logic [4:0]    credits_n, win_w_n;
     logic          last_win;
-    assign last_win = (win_w_q + 1'b1) == win_n[2:0];
+    assign last_win = (win_w_q + 1'b1) == win_n;
 
     always_comb begin
         addr_n    = addr;
         wbase_n   = wbase;
         bcnt_n    = bcnt;
-        credits_n = credits_q - (take ? 3'd1 : 3'd0);
+        credits_n = credits_q - (take ? 5'd1 : 5'd0);
         win_w_n   = win_w_q;
         wr_addr_d = addr;
         if (blk_done) begin
             if (win_done) begin
-                credits_n = credits_n + 3'd1;
+                credits_n = credits_n + 5'd1;
                 bcnt_n    = '0;
-                win_w_n   = last_win ? 3'd0 : (win_w_q + 3'd1);
+                win_w_n   = last_win ? 5'd0 : (win_w_q + 5'd1);
                 wbase_n   = last_win ? win_base : (wbase + win_blk);
                 addr_n    = wbase_n;
             end else begin
@@ -128,12 +128,12 @@ module dma_bridge
             busy   <= 1'b0;
             // THE RING STARTS AT ITS OWN BASE, and a store load starts where it is told to. Both are one line here
             // because `win_n` decides which flow this bridge is in.
-            addr     <= (win_n == 3'd0) ? base_addr : win_base;
-            wr_addr_q <= (win_n == 3'd0) ? base_addr : win_base;
+            addr     <= (win_n == 5'd0) ? base_addr : win_base;
+            wr_addr_q <= (win_n == 5'd0) ? base_addr : win_base;
             wbase    <= win_base;
             bcnt     <= '0;
-            win_w_q  <= 3'd0;
-            credits_q <= 3'd0;
+            win_w_q  <= 5'd0;
+            credits_q <= 5'd0;
         end else begin
             credits_q <= credits_n;
             wbase     <= wbase_n;

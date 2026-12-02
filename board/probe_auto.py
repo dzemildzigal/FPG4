@@ -18,7 +18,7 @@ from pynq import Overlay, allocate
 KB, N, P_EXP = 49, 16, 40
 IMAGES = 128
 ACT_BYTES = KB * 17
-WIN_BASE, WIN_BLK, WIN_N = 784, KB, 4
+WIN_BASE, WIN_BLK, WIN_N = 784, KB, 24
 D_IMG_N = 0xBC
 
 
@@ -84,7 +84,7 @@ def trial(nimg):
     ol.dma.sendchannel.transfer(ab)
     print("trial %d: waiting for a window" % nimg)
     t = time.time()
-    while (rd(0xB8) & 0xF) == 0:
+    while ((rd(0xB8) >> 8) & 0x1F) == 0:
         if time.time() - t > 8.0:
             raise RuntimeError("no first window")
     print("trial %d: credits %d, writing start" % (nimg, rd(0xB8) & 0xF))
