@@ -2059,3 +2059,49 @@ the destination address, and `0x58` the length, **and writing the length starts 
 |-|-|-|
 | the buffer was read without invalidating the processor cache | **9 of 128 images matched**, the word count right and the numbers wrong. The high performance ports write DRAM and do not snoop the ARM caches, so a cached line returns the OLD bytes | `buf.invalidate()` after the completion, which is what PYNQ's own `wait()` does |
 | the ring depth was swept for speed only | at `WIN_N` 31 the ring needs 2,303 blocks of a 2,048 block memory, **wrapped, overwrote the weights, and 7 of 128 images matched** | the scripts refuse any depth that does not fit, and 25 is the default |
+
+## 5.41 WHERE THE 224 CLOCKS GO, MEASURED, 2026-12-02
+
+### The experiment
+
+`D_N` is the output element count and the register file already holds it, so the walk can be shortened without touching
+the fabric. The prediction was written before the run and it was **wrong in a way that taught the law**.
+
+| `D_N` | groups | predicted clocks/image | **measured** | clocks/image |
+|-:|-:|-:|-:|-:|
+| 4 | 1 | 77 | **7,168 for 128 images** | **56.0** |
+| 8 | 2 | 126 | **14,336** | **112.0** |
+| 16 | 4 | 224 | **28,672** | **224.0** |
+
+**The law is `clocks = ceil(N / 4) x 56`, not `49 x ceil(N / 4) + 28`.** I put the 28 clocks of overhead once per image.
+They are **seven clocks once per output group**, and 4 x 7 = 28 only at the four group case, which is why sixteen looked
+right.
+
+### What the 56 clocks of one group are
+
+| Part | Clocks | Why |
+|-|-:|-|
+| one read only step at `kb = 0` | 1 | the lane clears here and the first block is only read, never fired |
+| forty nine fired steps | 49 | one accumulation per weight block |
+| the drain | 6 | `hold` waits for `acc_last`, and the lane pipeline is six deep |
+| **total** | **56** | measured, three times, at three different sizes |
+
+**Twenty eight clocks of the two hundred and twenty four are the idle pipe, twelve and a half per cent.** They are not
+arithmetic. They are the accumulator waiting to be written before the next group may clear it.
+
+### Two levers, with what each costs
+
+| Lever | Clocks per image | Compute images/s | Extra area | Also needs |
+|-|-:|-:|-:|-|
+| today | 224 | 375,960 | — | — |
+| **accumulator ping pong in `lane`, no `hold`** | **200** | 421,000 | ~192 FF and one mux per lane | `acc_store` takes two write addresses in flight |
+| **eight lanes** | 112 | 480,000, capped by the stream | ~2,700 LUT6, ~24 block RAM | a two byte per clock input path, or the stream caps it |
+| both | **100** | 480,000, capped by the stream | both | both |
+
+**The input path is now a real ceiling.** `axis_block_asm` takes four bytes per clock, which is 400 MB/s at 100 MHz. One
+image is 833 bytes of stream. Eight lanes halve the clocks per image, so it would ask for 745 MB/s, and the four byte
+path cannot give it. Eight lanes without a wider input is wasted area.
+
+**Recommendation, and it is not close: the ping pong first.** It is twelve and a half per cent for a few hundred flip
+flops and no block RAM, and it does not touch the input path. Eight lanes is fifty per cent but it is area and a second
+job.
