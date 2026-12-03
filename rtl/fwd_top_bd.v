@@ -34,7 +34,7 @@ module fwd_top_bd #(
     // attributes in one block above the list, which is what I tried first, is silently wrong: Verilog accepts it and
     // then no interface is built.
     (* X_INTERFACE_INFO = "xilinx.com:signal:clock:1.0 clk CLK" *)
-    (* X_INTERFACE_PARAMETER = "XIL_INTERFACENAME clk, ASSOCIATED_BUSIF s_axil:s_axis, ASSOCIATED_RESET clr, FREQ_HZ 100000000, FREQ_TOLERANCE_HZ 0, PHASE 0.0, CLK_DOMAIN fwd_clk, INSERT_VIP 0" *)
+    (* X_INTERFACE_PARAMETER = "XIL_INTERFACENAME clk, ASSOCIATED_BUSIF s_axil:s_axis:m_axis_result, ASSOCIATED_RESET clr, FREQ_HZ 100000000, FREQ_TOLERANCE_HZ 0, PHASE 0.0, CLK_DOMAIN fwd_clk, INSERT_VIP 0" *)
     input  wire        clk,
     (* X_INTERFACE_INFO = "xilinx.com:signal:reset:1.0 clr RST" *)
     (* X_INTERFACE_PARAMETER = "XIL_INTERFACENAME clr, POLARITY ACTIVE_HIGH, INSERT_VIP 0" *)
@@ -91,7 +91,20 @@ module fwd_top_bd #(
     (* X_INTERFACE_INFO = "xilinx.com:interface:axis:1.0 s_axis TKEEP" *)
     input  wire [3:0] s_axis_tkeep,
     output wire [31:0] axis_beats,
-    output wire        axis_last_seen
+    output wire        axis_last_seen,
+
+    // THE RESULTS STREAM, OUT TO THE S2MM CHANNEL. Thirty two bits per clock, the low half of one accumulator at a
+    // time, in lane order, with `tlast` on the last word of the last image. HAS_TKEEP is 0 because every word is a whole
+    // word: there is no partial last beat to describe.
+    (* X_INTERFACE_PARAMETER = "XIL_INTERFACENAME m_axis_result, TDATA_NUM_BYTES 4, TDEST_WIDTH 0, TID_WIDTH 0, TUSER_WIDTH 0, HAS_TLAST 1, HAS_TKEEP 0, HAS_TSTRB 0, HAS_TREADY 1, PHASE 0.0, CLK_DOMAIN fwd_clk, LAYERED_METADATA undef, INSERT_VIP 0" *)
+    (* X_INTERFACE_INFO = "xilinx.com:interface:axis:1.0 m_axis_result TDATA" *)
+    output wire [31:0] m_axis_result_tdata,
+    (* X_INTERFACE_INFO = "xilinx.com:interface:axis:1.0 m_axis_result TVALID" *)
+    output wire        m_axis_result_tvalid,
+    (* X_INTERFACE_INFO = "xilinx.com:interface:axis:1.0 m_axis_result TREADY" *)
+    input  wire        m_axis_result_tready,
+    (* X_INTERFACE_INFO = "xilinx.com:interface:axis:1.0 m_axis_result TLAST" *)
+    output wire        m_axis_result_tlast
 );
 
     fwd_top #(
@@ -124,7 +137,11 @@ module fwd_top_bd #(
         .s_axis_tlast(s_axis_tlast),
         .s_axis_tkeep(s_axis_tkeep),
         .axis_beats(axis_beats),
-        .axis_last_seen(axis_last_seen)
+        .axis_last_seen(axis_last_seen),
+        .m_axis_result_tdata(m_axis_result_tdata),
+        .m_axis_result_tvalid(m_axis_result_tvalid),
+        .m_axis_result_tready(m_axis_result_tready),
+        .m_axis_result_tlast(m_axis_result_tlast)
     );
 
 endmodule

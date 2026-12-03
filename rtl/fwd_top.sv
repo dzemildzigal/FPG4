@@ -64,7 +64,16 @@ module fwd_top
     input  logic        s_axis_tlast,
     input  logic [3:0]  s_axis_tkeep,
     output logic [31:0] axis_beats,
-    output logic        axis_last_seen
+    output logic        axis_last_seen,
+
+    // ------------------------------------------------------------------ AXI-Stream out, for the S2MM DMA channel
+    // ONE THIRTY TWO BIT WORD PER CLOCK, the low half of one accumulator at a time, in lane order, with `tlast` on the
+    // last word of the last image. The processing system used to read four registers two thousand and forty eight times
+    // and that cost twenty three point seven milliseconds against two point five milliseconds of compute.
+    output logic [31:0] m_axis_result_tdata,
+    output logic        m_axis_result_tvalid,
+    input  logic        m_axis_result_tready,
+    output logic        m_axis_result_tlast
 );
 
     // ------------------------------------------------------------------ the register file to the engine
@@ -82,6 +91,12 @@ module fwd_top
 
     logic        o_req;
     logic [AW-1:0] o_addr;
+    // THE WALKER AND THE REGISTER POKE SHARE ONE READ CHANNEL, and exactly one of them owns it at a time.
+    logic        ro_req, ro_busy, ro_go;
+    logic [AW-1:0] ro_addr;
+    logic [31:0] ro_sent;
+    logic        eng_req;
+    logic [AW-1:0] eng_addr;
     logic signed [ACC_W-1:0] o_data[LANES];
 
     // ------------------------------------------------------------------ the engine to the register file
@@ -164,7 +179,8 @@ module fwd_top
         .idle_cycles(idle_cycles), .noreq_cycles(noreq_cycles),
         .tick32(tick32), .last_run_at(last_run_at), .done_at(done_at),
         .win_base(win_base), .win_blk(win_blk), .win_n(win_n), .win_credits(win_credits), .win_w(win_w),
-        .win_bcnt(win_bcnt), .img_n(img_n), .acc_words(acc_words));
+        .win_bcnt(win_bcnt), .img_n(img_n), .acc_words(acc_words),
+        .ro_go(ro_go), .ro_busy(ro_busy), .ro_sent(ro_sent));
 
     // THE STORE LOAD IS ONE BYTE AT A TIME, AND THE BRIDGE ASSIGNS THE ADDRESSES. The engine's stream takes the
     // sixteen payload codes first and then the scale code, seventeen bytes per block, and `dma_bridge` counts them.
@@ -209,6 +225,19 @@ module fwd_top
         end
     end
 
+    // THE WALKER WINS THE READ PORT WHILE IT RUNS. Two masters, one port: a run of images has just finished and the store
+    // is not changing, so the walker reads it. The register poke stays for a single value during bring up.
+    assign eng_req  = ro_busy ? ro_req : o_req;
+    assign eng_addr = ro_busy ? ro_addr : o_addr;
+
+    out_stream #(.AW(AW), .LANES(LANES)) u_out (
+        .clk(clk), .clr(clr),
+        .start(ro_go), .img_n(img_n), .acc_words(acc_words),
+        .o_req(ro_req), .o_addr(ro_addr), .o_valid(o_valid), .o_data(o_data),
+        .m_valid(m_axis_result_tvalid), .m_data(m_axis_result_tdata), .m_last(m_axis_result_tlast),
+        .m_ready(m_axis_result_tready),
+        .busy(ro_busy), .sent(ro_sent));
+
     fwd_engine #(.AW(AW), .DEPTH(DEPTH), .LANES(LANES), .P_EXP(P_EXP)) u_engine (
         .clk(clk), .clr(eng_clr), .s_valid(s_valid), .s_block(gb_block), .s_scale(gb_scale), .s_ready(s_ready),
         .base_addr('0), .words_loaded(words_loaded),
@@ -221,7 +250,7 @@ module fwd_top
         .d_kb(d_kb), .d_n(d_n), .d_m(d_m), .d_ac_base(d_ac_base), .d_wc_base(d_wc_base), .d_p_exp(d_p_exp),
         .start(start), .busy(busy), .done(done),
         .bw_en(bw_en), .bw_addr(bw_addr), .bw_data(bw_data),
-        .o_req(o_req), .o_addr(o_addr), .o_valid(o_valid), .o_addr_out(o_addr_out), .o_data(o_data),
+        .o_req(eng_req), .o_addr(eng_addr), .o_valid(o_valid), .o_addr_out(o_addr_out), .o_data(o_data),
         .fires(fires), .phase(phase), .acc_we_seen(acc_we_seen),
         .dbg_addr(dbg_addr), .dbg_req(dbg_req), .dbg_word(dbg_word), .raw_acc(raw_acc), .fires32(fires32), .acc_stats(acc_stats), .busy_cycles(busy_cycles),
         .wr_pulses(wr_pulses), .first_fire(first_fire), .bridge_bytes(bridge_bytes), .tick_eng(tick_eng));

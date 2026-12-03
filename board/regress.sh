@@ -31,3 +31,7 @@ echo "=== 6 board, every image keeps its own answers"
 scp -q results_buf.py xilinx@192.168.0.123:/home/xilinx/fpg4/
 ssh xilinx@192.168.0.123 'echo xilinx | sudo -S -i bash -c "cd /home/xilinx/fpg4 && python3 -u results_buf.py"' 2>&1 | grep -E "RESULTS|images per second|READ OUT|bytes "
 echo "=== REGRESSION DONE"
+
+# 7  the results come out by DMA, and every image is compared
+echo "=== 7/7 s2mm_out.py ==="
+BOARD "cd /home/xilinx/fpg4 && timeout 320 python3 -u s2mm_out.py 2>&1 | grep -E 'RESULTS|per second|per result|the two together|READOUT|BITSTREAM'"

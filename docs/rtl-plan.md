@@ -1912,3 +1912,65 @@ block design change: a new channel, a new stream port and one more address segme
 | `tb_dma_bridge`'s monitor sampled `wr_addr` one nanosecond after the clock edge | every address read one too high, **89 failures of 1,597**, and the bridge was right | the write now coincides with the clock edge, so the monitor samples at the edge |
 | `send_block(wsc[w], wpl[w])` passed a row of a two dimensional array into a one dimensional port | `elements must both be signed or both be unsigned` | the task takes an index and reads the module scope |
 | `buf` is a SystemVerilog keyword | the new file would not compile | the staging area is called `stage` |
+
+## 5.38 THE RESULTS COME OUT BY DMA, 2026-12-02
+
+### The number
+
+| Measurement | Before | **After** |
+|-|-:|-:|
+| read out, 2,048 results | 23.7 ms | **0.6 ms** |
+| microseconds per result | 15.8 | **0.310** |
+| images end to end, compute plus read out | 5,114 | **124,333** |
+| images of compute alone | 386,238 | 324,982 |
+| images against their own model answer | 128 of 128 | **128 of 128** |
+| words out | 2,048 by register read | **2,048 by DMA, fabric counted 2,048** |
+
+**Twenty four times end to end, and fifty one times per word.**
+
+### What was built
+
+| File | Change |
+|-|-|
+| `rtl/out_stream.sv` | **new**: walks the accumulator store, one 32-bit word per clock, `tlast` on the last word of the last image |
+| `rtl/tb/tb_out_stream.sv` | **new gate**: 60 words, 125 checks, 1 cross of `tlast`, 10.37 clocks per address |
+| `rtl/fwd_top.sv` | the walker owns the read port while it runs, the register poke keeps it otherwise |
+| `rtl/axil_regs.sv` | `0xDC` start, `0xE0` state, `0xE4` words sent |
+| `rtl/fwd_top_bd.v` | four `m_axis_result` ports with interface info |
+| `rtl/fwd.bd` | **migrated in Tcl**: S2MM on, HP1 on, protocol converter, address segment |
+| `rtl/bd_s2mm.tcl` | **new**: the one-time migration, 43,683 bytes written back |
+| `board/s2mm_out.py` | **new**: S2MM receive, every image compared, read out timed apart |
+
+| Build 54 | Value |
+|-|-|
+| `FWD_TOP_WNS` | **+0.905 ns** |
+| slice LUTs | 6,301 (was 4,965) |
+| block RAM tiles | 31 |
+| DSP48E1 | **0** |
+| gates | **ten benches, 514,382 checks, 0 failures** |
+
+### The block design is edited in Tcl, and that was my mistake to say otherwise
+
+**I said this needed the GUI. That was mine and it was wrong.** `open_bd_design`, `set_property`, `connect_bd_intf_net`,
+`assign_bd_address`, `validate_bd_design`, `save_bd_design` do every part of it, and the saved file is the same `.bd` the
+GUI writes. The committed `.bd` is still the architecture and `bd_top.tcl` still only reads it.
+
+### Seven refusals, and what each one taught
+
+| Refusal | Cause | Fix |
+|-|-|-|
+| `Cannot set c_m_axis_s2mm_tdata_width. Parameter does not exist` | **the S2MM stream is an input, so it is `c_s_axis_...`** and it does not exist until `c_include_s2mm` is set | enable first, then set, two calls |
+| `protocols M_AXI_S2MM(AXI4) and S_AXI_HP1(AXI3) are incompatible` | the PS high performance port is AXI3 | a second `axi_protocol_converter`, `MI_PROTOCOL AXI3`, the same cell `pc` already proves on HP0 |
+| `clock pins are not connected: /ps/S_AXI_HP1_ACLK` | the new PS port has its own clock pin | one more net to `FCLK_CLK0` |
+| `Slave segment HP1_DDR_LOWOCM is not assigned into /dma/Data_S2MM` | the Address Editor step | `assign_bd_address` |
+| `AXI pin /fwdtop/m_axis_result is not associated to any clock pin`, then `CLK_DOMAIN does not match` | `update_module_reference` adds the pin but not its association, and `CLK_DOMAIN` is **read only** | **delete the cell and build it again from the RTL** |
+| `POLARITY does not match /fwdtop/clr(ACTIVE_HIGH) and /rst/peripheral_aresetn(ACTIVE_LOW)` | `clr` is active high | tie it to `gnd/dout`, which is what the built design already did |
+
+### Faults of mine in the RTL, on the record
+
+| Fault | Symptom | Fix |
+|-|-|-|
+| `if (m_ready)` advanced the lane without testing `m_valid` | lane 0 of every address skipped, **52 words sent where 60 were due**, values 1, 2, 3, 11, 12, 13 | `if (m_valid && m_ready)` |
+| `m_last` was a register | it rose the clock after the final word, when `m_valid` was already low, so the DMA never saw a last beat | `assign m_last = m_valid && last_word;` |
+| `total <= img_n * acc_words` | **one DSP48E1 in the area report**, where the rule is zero | a per image word counter, no multiply |
+| the counter also reset the address per image | the walker read addresses 0 to 4 three times, **got 0 where it wanted 50** | the address is flat across images, `w_left` counts inside one image |

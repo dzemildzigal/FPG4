@@ -88,6 +88,12 @@ module axil_regs
     output logic [AW-1:0] st_addr,
     output logic [31:0] st_data,
 
+    // THE READ OUT STREAM. `ro_go` is a one clock pulse from a write to 0xDC. `ro_busy` and `ro_sent` come back at
+    // 0xE0 and 0xE4, so the software can tell a finished stream from one that is still walking the store.
+    output logic        ro_go,
+    input  logic        ro_busy,
+    input  logic [31:0] ro_sent,
+
     output logic        o_req,
     output logic [AW-1:0] o_addr,
     input  logic signed [ACC_W-1:0] o_data[LANES],
@@ -204,6 +210,7 @@ module axil_regs
     logic [4:0]              win_n_r;
     logic [7:0]              img_n_r;
     logic [AW-1:0]           acc_words_r;
+    logic                    ro_pend;
     logic signed [ACC_W-1:0] bias_d[LANES];
 
     always_ff @(posedge clk) begin
@@ -230,6 +237,7 @@ module axil_regs
             req_pend      <= 1'b0;
             dbg_pend      <= 1'b0;
             bias_pend     <= 1'b0;
+            ro_pend       <= 1'b0;      // one clock wide, like `start`
             if (do_write) begin
                 // BYTE STROBES ARE HONOURED, because a driver that writes one byte must not clear the other three.
                 // THE REGISTER FILE IS SIXTY FOUR BYTES, SO ONLY THE LOW SIX ADDRESS BITS MAY REACH IT. The decode
@@ -259,6 +267,7 @@ module axil_regs
                 if (aw_addr_q == 8'hB4) win_n_r    <= w_data_q[4:0];
                 if (aw_addr_q == 8'hBC) img_n_r    <= w_data_q[7:0];
                 if (aw_addr_q == 8'hC0) acc_words_r <= w_data_q[AW-1:0];
+                if (aw_addr_q == 8'hDC) ro_pend     <= 1'b1;
                 for (int k = 0; k < LANES; k++) begin
                     if (aw_addr_q == 8'h84 + 8'd8*k) bias_d[k][31:0]          <= w_data_q;
                     if (aw_addr_q == 8'h88 + 8'd8*k) bias_d[k][ACC_W-1:32]    <= w_data_q[15:0];
@@ -288,6 +297,8 @@ module axil_regs
     assign bw_data  = bias_d;
     assign st_addr = regs[9][AW-1:0];
     assign st_data = w_data_q;
+
+    assign ro_go   = ro_pend;
 
     assign o_req   = req_pend;
     assign o_addr  = regs[12][AW-1:0];
@@ -367,6 +378,8 @@ module axil_regs
         else if (ar_addr_q == 8'hD0)      s_axil_rdata = tick32;
         else if (ar_addr_q == 8'hD4)      s_axil_rdata = last_run_at;
         else if (ar_addr_q == 8'hD8)      s_axil_rdata = done_at;
+        else if (ar_addr_q == 8'hE0)      s_axil_rdata = {ro_sent[15:0], 15'd0, ro_busy};
+        else if (ar_addr_q == 8'hE4)      s_axil_rdata = ro_sent;
         // THE RING STATE IN ONE WORD: the windows waiting, the window being filled, and the blocks done in it. A
         // stalled byte count with zero credits says the stream stopped for flow control, not that it was lost.
         // [31:16] blocks done in the window being filled, [12:8] windows waiting, [4:0] the window being filled.
