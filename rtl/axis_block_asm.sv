@@ -1,65 +1,71 @@
 // axis_block_asm.sv
 //
-// One building block: it takes the 32 bit AXI-Stream the DMA sends and hands over WHOLE BLOCKS, each one a scale code
-// and sixteen payload codes, at the rate of one block every five clock cycles.
-//
-// WHY THIS BLOCK EXISTS AT ALL. The stream is 833 bytes per image and one byte of it carried one payload code, so the old
-// path had to deliver one byte per clock: a hundred million bytes a second, and the engine could not be fed faster than
-// that no matter how few clocks it needed. Measured: the stream reached 93.4 MB/s against a ceiling of 100, and the engine
-// spent 71 per cent of the wall time waiting for it. This block is that ceiling removed.
+// One building block: it takes the wide AXI-Stream the DMA sends and hands over WHOLE BLOCKS, each one a scale code and
+// sixteen payload codes.
 //
 // WHAT A BLOCK IS. Seventeen bytes in this order, which is the order the store file has always used:
 //
 //     byte 0  to byte 15   sixteen payload codes, each in the LOW FOUR BITS of its byte
 //     byte 16              the scale code of the block
 //
-// THE ALIGNMENT PROBLEM, AND WHY IT COSTS A CLOCK. Seventeen is odd and four is even, so a four byte beat almost never
-// ends on a block boundary. The staging area is therefore seventeen bytes and a beat fills it from the current position,
-// never past the end: the bytes that do not fit stay in the beat and go in after the block has been handed over. That
-// handover is one clock, so a block costs five clocks and not four and a quarter. A ping pong pair of staging areas would
-// remove that clock and is the next change here, not a defect of this one.
+// WHY THIS BLOCK EXISTS AT ALL. The stream is 833 bytes per image and one byte of it carried one payload code, so the old
+// path had to deliver one byte per clock. This block turns a beat of `BEAT` bytes into whole blocks at a rate the engine
+// can actually consume.
+//
+// BEAT IS A PARAMETER AND IT IS THE CEILING OF THE WHOLE MACHINE. The engine takes one block per clock, so it needs
+// 17 bytes per clock. Four bytes per clock gives 4/17 of a block per clock, which is 0.235, and the engine asks for
+// 49 blocks in 206 clocks, which is 0.238. Measured on silicon: the stream ran at 335 MB/s of a 400 MB/s ceiling and the
+// engine waited sixteen per cent of the wall time. Eight bytes per clock doubles that ceiling and takes the stream out of
+// the critical path. The measurement is in docs/rtl-plan.md section 5.42.
+//
+// THE ALIGNMENT PROBLEM, AND WHY IT COSTS A CLOCK. Seventeen is odd and eight is even, so a beat almost never ends on a
+// block boundary. The staging area is therefore seventeen bytes and a beat fills it from the current position, never past
+// the end: the bytes that do not fit stay in the beat and go in after the block has been handed over. That handover is one
+// clock. A ping pong pair of staging areas would remove that clock and is the next change here, not a defect of this one.
 //
 // THE SKID BUFFER IS NOT OPTIONAL. AXI-Stream says `tdata` may change the clock after `tready`, so a beat that has been
 // partly used cannot be left on the wire. Two registers hold the beat being used and the beat waiting. `tready` rises when
-// the waiting slot is free OR when the used beat is about to be replaced from it, which is what keeps the rate at four
-// bytes per clock instead of two.
+// the waiting slot is free OR when the used beat is about to be replaced from it.
 //
-// COST: registers only, about six hundred flip flops and five hundred LUT6 for the staging muxes. No block RAM, no
-// arithmetic. See docs/rtl-plan.md section 5.36.
+// COST: registers only. No block RAM, no arithmetic. See docs/rtl-plan.md sections 5.36, 5.37 and 5.43.
 `timescale 1ns/1ps
 
 module axis_block_asm
   import fpg4_pkg::*;
-(
-    input  logic        clk,
-    input  logic        clr,
+#(
+    // BYTES PER BEAT. Four was the first form, eight is the shipped one, and the block only needs to be told which.
+    parameter int unsigned BEAT = 8
+)(
+    input  logic              clk,
+    input  logic              clr,
 
-    // ------------------------------------------------------------------ AXI-Stream slave, 32 bits
-    input  logic [31:0] s_axis_tdata,
-    input  logic        s_axis_tvalid,
-    output logic        s_axis_tready,
-    input  logic        s_axis_tlast,
-    input  logic [3:0]  s_axis_tkeep,
+    // ------------------------------------------------------------------ AXI-Stream slave
+    input  logic [BEAT*8-1:0] s_axis_tdata,
+    input  logic              s_axis_tvalid,
+    output logic              s_axis_tready,
+    input  logic              s_axis_tlast,
+    input  logic [BEAT-1:0]   s_axis_tkeep,
 
     // ------------------------------------------------------------------ whole blocks out
-    output logic        blk_valid,
-    output payload_t     blk_payload[BLOCK],
-    output scale_t       blk_scale,
-    input  logic        blk_ready,
+    output logic              blk_valid,
+    output payload_t          blk_payload[BLOCK],
+    output scale_t            blk_scale,
+    input  logic              blk_ready,
 
     // how many beats have been taken, for the driver to check against its own count
-    output logic [31:0] beats,
-    output logic        last_seen
+    output logic [31:0]       beats,
+    output logic              last_seen
 );
 
-    localparam int unsigned BB = BLOCK + 1;     // seventeen bytes: sixteen payloads then the scale
+    localparam int unsigned BB = BLOCK + 1;              // seventeen bytes: sixteen payloads then the scale
+    localparam int unsigned KW = $clog2(BEAT + 1);       // how many bits a byte count needs, four for a beat of eight
 
     // ------------------------------------------------------------------ the skid buffer
     // `b0` is the beat being used, `b1` is the beat waiting, `k0` and `k1` are how many of its bytes are still valid,
-    // which is what `tkeep` says and what the last beat of a transfer needs: 833 bytes is 208 beats and one byte.
-    logic [31:0] b0, b1;
-    logic [2:0]  k0, k1;
-    logic        v0, v1;
+    // which is what `tkeep` says and what the last beat of a transfer needs.
+    logic [BEAT*8-1:0] b0, b1;
+    logic [KW-1:0]     k0, k1;
+    logic              v0, v1;
 
     // ------------------------------------------------------------------ the staging area
     logic [7:0]  stage [BB];
@@ -84,22 +90,23 @@ module axis_block_asm
     end
 
     // THE BEAT IS FINISHED THIS CLOCK, so `b1` takes its place immediately. Without this the move costs a clock and the
-    // rate falls to two bytes per clock, which is half of what this block is for.
-    wire beat_done = v0 && !full_q && (take != 5'd0) && (3'(k0) == 3'(take));
+    // rate halves.
+    wire beat_done = v0 && !full_q && (take != 5'd0) && (KW'(k0) == KW'(take));
 
     // A beat can be accepted when the waiting slot is free, or when it is just about to be freed into `b0`.
     assign s_axis_tready = ~v1 | beat_done;
 
-    // HOW MANY BYTE ENABLES ARE SET. Four adds beat a loop here because this sits in the input path.
-    function automatic [2:0] count_ones(input [3:0] k);
-        count_ones = 3'(k[0]) + 3'(k[1]) + 3'(k[2]) + 3'(k[3]);
+    // HOW MANY BYTE ENABLES ARE SET. Adders beat a loop here because this sits in the input path.
+    function automatic [KW-1:0] count_ones(input [BEAT-1:0] k);
+        count_ones = '0;
+        for (int i = 0; i < BEAT; i++) count_ones = count_ones + KW'(k[i]);
     endfunction
 
     always_ff @(posedge clk) begin
         if (clr) begin
             v0 <= 1'b0; v1 <= 1'b0;
-            k0 <= 3'd0;  k1 <= 3'd0;
-            b0 <= 32'd0; b1 <= 32'd0;
+            k0 <= '0;   k1 <= '0;
+            b0 <= '0;   b1 <= '0;
             n  <= 5'd0;
             full_q    <= 1'b0;
             beats     <= 32'd0;
@@ -113,7 +120,7 @@ module axis_block_asm
 
             // 2  TAKE BYTES INTO THE STAGING AREA. Nothing is taken while a finished block is waiting.
             if (!full_q && v0 && (take != 5'd0)) begin
-                for (int i = 0; i < 4; i++) begin
+                for (int i = 0; i < BEAT; i++) begin
                     if (5'(i) < take) stage[n + 5'(i)] <= b0[8*i +: 8];
                 end
                 n <= n + take;
@@ -126,21 +133,21 @@ module axis_block_asm
                     b0 <= b1; k0 <= k1; v1 <= 1'b0;
                 end else begin
                     v0 <= 1'b0;
-                    k0 <= 3'd0;
+                    k0 <= '0;
                 end
             end else if (!v0 && v1) begin
                 b0 <= b1; k0 <= k1; v0 <= 1'b1; v1 <= 1'b0;
             end else if (v0 && (take != 5'd0) && !full_q) begin
                 b0 <= b0 >> (8 * take);
-                k0 <= k0 - take;
+                k0 <= k0 - KW'(take);
             end
 
             // 4  TAKE A NEW BEAT FROM THE STREAM.
             if (s_axis_tvalid && s_axis_tready) begin
                 b1 <= s_axis_tdata;
-                // A BEAT WITH NO ENABLES SET IS A FULL BEAT. PYNQ's DMA sets all four, and a driver that leaves them at
+                // A BEAT WITH NO ENABLES SET IS A FULL BEAT. PYNQ's DMA sets them all, and a driver that leaves them at
                 // zero must not be read as sending nothing.
-                k1 <= (s_axis_tkeep == 4'd0) ? 3'd4 : count_ones(s_axis_tkeep);
+                k1 <= (s_axis_tkeep == '0) ? KW'(BEAT) : count_ones(s_axis_tkeep);
                 v1 <= 1'b1;
                 beats <= beats + 32'd1;
                 if (s_axis_tlast) last_seen <= 1'b1;

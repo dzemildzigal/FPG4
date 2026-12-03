@@ -58,11 +58,11 @@ module fwd_top
     // ------------------------------------------------------------------ AXI-Stream in, for the DMA
     // THE STREAM IS THE REAL STORE LOAD PATH. The register byte is kept for a single poke during bring up, and the
     // stream carries the model: sixteen payload bytes then one scale byte per block, four bytes per beat.
-    input  logic [31:0] s_axis_tdata,
+    input  logic [63:0] s_axis_tdata,
     input  logic        s_axis_tvalid,
     output logic        s_axis_tready,
     input  logic        s_axis_tlast,
-    input  logic [3:0]  s_axis_tkeep,
+    input  logic [7:0]  s_axis_tkeep,
     output logic [31:0] axis_beats,
     output logic        axis_last_seen,
 
@@ -192,7 +192,7 @@ module fwd_top
     payload_t    gb_block[BLOCK];
     scale_t      gb_scale;
 
-    axis_block_asm u_gearbox (
+    axis_block_asm #(.BEAT(8)) u_gearbox (
         .clk(clk), .clr(clr),
         .s_axis_tdata(s_axis_tdata), .s_axis_tvalid(s_axis_tvalid), .s_axis_tready(s_axis_tready),
         .s_axis_tlast(s_axis_tlast), .s_axis_tkeep(s_axis_tkeep),

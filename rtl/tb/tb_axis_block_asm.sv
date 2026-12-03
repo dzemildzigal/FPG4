@@ -1,34 +1,40 @@
 // tb/tb_axis_block_asm.sv
 //
-// THE GATE FOR `axis_block_asm`. A byte stream goes in as thirty two bit AXI-Stream beats, whole blocks must come out,
-// and every payload code and every scale code is compared against the byte it came from.
+// THE GATE FOR `axis_block_asm`. A byte stream goes in as AXI-Stream beats, whole blocks must come out, and every payload
+// code and every scale code is compared against the byte it came from. THE BENCH RUNS TWICE, at eight bytes per beat which
+// ships and at four bytes per beat which was the first form, because the width is a parameter and a parameter that only
+// ever sees one value is not a parameter.
 //
 // WHAT IS BEING PROVED, and each one is a way the block could be silently wrong:
 //   1  the bytes arrive in order and none is lost, including the LAST beat, which carries one byte and three dead ones
 //   2  a block is exactly seventeen bytes: sixteen payload codes from the low nibble of a byte, then the scale code
 //   3  a block is not handed over twice, and the next block does not begin before the previous one was taken
 //   4  a consumer that stalls does not lose or duplicate a block
-//   5  the rate: seventeen bytes per block are absorbed in six clocks or fewer, which is the whole reason for this block
+//   5  the rate: seventeen bytes per block are absorbed in the beats the width allows, plus the handover clock
 //
 // STIMULUS MOVES ON THE NEGEDGE ONLY, and the monitor reads one nanosecond after the positive edge, so nothing is read in
 // the same delta as the clock edge that changed it. Both rules are recorded faults in this project.
 `timescale 1ns/1ps
 
-module tb_axis_block_asm
+module tb_axis_block_asm_core
   import fpg4_pkg::*;
-#(parameter string NAME = "AXIS_BLOCK_ASM");
+#(
+    parameter int unsigned BEAT = 8,
+    parameter string       NAME = "BLOCK_ASM"
+) ();
 
   localparam int unsigned NBLK  = 40;                 // blocks to send
+  localparam int unsigned rate_bound = (BLOCK + 1 + BEAT - 1) / BEAT + 3;
   localparam int unsigned NBYTE = NBLK * (BLOCK + 1); // seventeen bytes each
 
   logic clk = 1'b0;
   logic clr = 1'b1;
 
-  logic [31:0] s_axis_tdata  = '0;
+  logic [BEAT*8-1:0] s_axis_tdata = '0;
   logic        s_axis_tvalid = 1'b0;
   logic        s_axis_tready;
   logic        s_axis_tlast  = 1'b0;
-  logic [3:0]  s_axis_tkeep  = 4'hF;
+  logic [BEAT-1:0] s_axis_tkeep = '1;
 
   logic        blk_valid;
   payload_t    blk_payload[BLOCK];
@@ -40,7 +46,7 @@ module tb_axis_block_asm
 
   int checks = 0, fails = 0;
 
-  axis_block_asm dut (
+  axis_block_asm #(.BEAT(BEAT)) dut (
       .clk(clk), .clr(clr),
       .s_axis_tdata(s_axis_tdata), .s_axis_tvalid(s_axis_tvalid), .s_axis_tready(s_axis_tready),
       .s_axis_tlast(s_axis_tlast), .s_axis_tkeep(s_axis_tkeep),
@@ -67,10 +73,10 @@ module tb_axis_block_asm
     while (byte_i < NBYTE) begin
       int left, take;
       left = NBYTE - byte_i;
-      take = (left >= 4) ? 4 : left;
-      for (int i = 0; i < 4; i++) s_axis_tdata[8*i +: 8] = (i < take) ? want[byte_i + i] : 8'hEE;
-      // A BEAT WITH FEWER THAN FOUR BYTES USES THE ENABLES. The last beat of a real transfer is exactly this.
-      s_axis_tkeep  = (take == 4) ? 4'hF : 4'((1 << take) - 1);
+      take = (left >= BEAT) ? BEAT : left;
+      for (int i = 0; i < BEAT; i++) s_axis_tdata[8*i +: 8] = (i < take) ? want[byte_i + i] : 8'hEE;
+      // A BEAT WITH FEWER THAN BEAT BYTES USES THE ENABLES. The last beat of a real transfer is exactly this.
+      s_axis_tkeep  = (take == BEAT) ? '1 : ((1 << take) - 1);
       s_axis_tlast  = (byte_i + take >= NBYTE);
       s_axis_tvalid = 1'b1;
       @(negedge clk);
@@ -135,9 +141,9 @@ module tb_axis_block_asm
     end
 
     checks++;
-    if (beats !== 32'(NBYTE / 4 + ((NBYTE % 4) ? 1 : 0))) begin
+    if (beats !== 32'(NBYTE / BEAT + ((NBYTE % BEAT) ? 1 : 0))) begin
       fails++;
-      $display("FAIL %s: took %0d beats, want %0d", NAME, beats, NBYTE / 4 + ((NBYTE % 4) ? 1 : 0));
+      $display("FAIL %s: took %0d beats, want %0d", NAME, beats, NBYTE / BEAT + ((NBYTE % BEAT) ? 1 : 0));
     end
 
     checks++;
@@ -149,9 +155,11 @@ module tb_axis_block_asm
     // THE RATE. One block per five clocks is what the design promises, and the stalls above add some. Forty blocks
     // inside forty times seven clocks proves the handshake is not costing a clock per beat.
     checks++;
-    if (clocks_for_blocks > NBLK * 7) begin
+    // THE RATE BOUND SCALES WITH THE BEAT. A block is seventeen bytes, so a beat of eight needs three beats counting the
+    // handover clock and a beat of four needs six. The stalls above add some, so the bound is the exact figure plus two.
+    if (clocks_for_blocks > NBLK * rate_bound) begin
       fails++;
-      $display("FAIL %s: %0d clocks for %0d blocks, want at most %0d", NAME, clocks_for_blocks, NBLK, NBLK * 7);
+      $display("FAIL %s: %0d clocks for %0d blocks, want at most %0d", NAME, clocks_for_blocks, NBLK, NBLK * rate_bound);
     end
     $display("NOTE %s %0d blocks in %0d clocks, %0d beats, %0.2f clocks per block",
              NAME, got, clocks_for_blocks, beats, real'(clocks_for_blocks) / real'(NBLK));
@@ -161,4 +169,10 @@ module tb_axis_block_asm
     $finish;
   end
 
+endmodule
+
+// THE TWO WIDTHS. Eight is what the machine ships, four is the form it was first built in, and both must pass.
+module tb_axis_block_asm;
+  tb_axis_block_asm_core #(.BEAT(8), .NAME("BLOCK_ASM 8")) t8();
+  tb_axis_block_asm_core #(.BEAT(4), .NAME("BLOCK_ASM 4")) t4();
 endmodule

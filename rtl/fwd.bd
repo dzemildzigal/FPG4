@@ -24,8 +24,8 @@
       "rst": "",
       "pc": "",
       "gnd": "",
-      "fwdtop": "",
-      "s2mm_pc": ""
+      "s2mm_pc": "",
+      "fwdtop": ""
     },
     "components": {
       "ps": {
@@ -314,7 +314,7 @@
             "value": "64"
           },
           "c_m_axis_mm2s_tdata_width": {
-            "value": "32"
+            "value": "64"
           },
           "c_mm2s_burst_size": {
             "value": "16"
@@ -839,6 +839,27 @@
           }
         }
       },
+      "s2mm_pc": {
+        "vlnv": "xilinx.com:ip:axi_protocol_converter:2.1",
+        "ip_revision": "32",
+        "xci_name": "fwd_s2mm_pc_0",
+        "xci_path": "ip\\fwd_s2mm_pc_0\\fwd_s2mm_pc_0.xci",
+        "inst_hier_path": "s2mm_pc",
+        "parameters": {
+          "MI_PROTOCOL": {
+            "value": "AXI3"
+          }
+        },
+        "interface_ports": {
+          "S_AXI": {
+            "vlnv": "xilinx.com:interface:aximm_rtl:1.0",
+            "mode": "Slave",
+            "bridges": [
+              "M_AXI"
+            ]
+          }
+        }
+      },
       "fwdtop": {
         "vlnv": "xilinx.com:module_ref:fwd_top_bd:1.0",
         "ip_revision": "1",
@@ -1073,7 +1094,7 @@
             "vlnv": "xilinx.com:interface:axis_rtl:1.0",
             "parameters": {
               "TDATA_NUM_BYTES": {
-                "value": "4",
+                "value": "8",
                 "value_src": "constant"
               },
               "TDEST_WIDTH": {
@@ -1128,13 +1149,13 @@
               "TDATA": {
                 "physical_name": "s_axis_tdata",
                 "direction": "I",
-                "left": "31",
+                "left": "63",
                 "right": "0"
               },
               "TKEEP": {
                 "physical_name": "s_axis_tkeep",
                 "direction": "I",
-                "left": "3",
+                "left": "7",
                 "right": "0"
               },
               "TLAST": {
@@ -1288,27 +1309,6 @@
             "direction": "O"
           }
         }
-      },
-      "s2mm_pc": {
-        "vlnv": "xilinx.com:ip:axi_protocol_converter:2.1",
-        "ip_revision": "32",
-        "xci_name": "fwd_s2mm_pc_0",
-        "xci_path": "ip\\fwd_s2mm_pc_0\\fwd_s2mm_pc_0.xci",
-        "inst_hier_path": "s2mm_pc",
-        "parameters": {
-          "MI_PROTOCOL": {
-            "value": "AXI3"
-          }
-        },
-        "interface_ports": {
-          "S_AXI": {
-            "vlnv": "xilinx.com:interface:aximm_rtl:1.0",
-            "mode": "Slave",
-            "bridges": [
-              "M_AXI"
-            ]
-          }
-        }
       }
     },
     "interface_nets": {
@@ -1387,10 +1387,10 @@
           "dma/m_axi_mm2s_aclk",
           "ps/S_AXI_HP0_ACLK",
           "pc/aclk",
-          "fwdtop/clk",
           "dma/m_axi_s2mm_aclk",
           "ps/S_AXI_HP1_ACLK",
-          "s2mm_pc/aclk"
+          "s2mm_pc/aclk",
+          "fwdtop/clk"
         ]
       },
       "ps_FCLK_RESET0_N": {

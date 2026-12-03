@@ -79,9 +79,9 @@ module fwd_top_bd #(
     output wire       s_axil_rvalid,
     (* X_INTERFACE_INFO = "xilinx.com:interface:aximm:1.0 s_axil RREADY" *)
     input  wire       s_axil_rready,
-    (* X_INTERFACE_PARAMETER = "XIL_INTERFACENAME s_axis, TDATA_NUM_BYTES 4, TDEST_WIDTH 0, TID_WIDTH 0, TUSER_WIDTH 0, HAS_TLAST 1, HAS_TKEEP 1, HAS_TSTRB 0, HAS_TREADY 1, PHASE 0.0, CLK_DOMAIN fwd_clk, LAYERED_METADATA undef, INSERT_VIP 0" *)
+    (* X_INTERFACE_PARAMETER = "XIL_INTERFACENAME s_axis, TDATA_NUM_BYTES 8, TDEST_WIDTH 0, TID_WIDTH 0, TUSER_WIDTH 0, HAS_TLAST 1, HAS_TKEEP 1, HAS_TSTRB 0, HAS_TREADY 1, PHASE 0.0, CLK_DOMAIN fwd_clk, LAYERED_METADATA undef, INSERT_VIP 0" *)
     (* X_INTERFACE_INFO = "xilinx.com:interface:axis:1.0 s_axis TDATA" *)
-    input  wire [31:0] s_axis_tdata,
+    input  wire [63:0] s_axis_tdata,
     (* X_INTERFACE_INFO = "xilinx.com:interface:axis:1.0 s_axis TVALID" *)
     input  wire       s_axis_tvalid,
     (* X_INTERFACE_INFO = "xilinx.com:interface:axis:1.0 s_axis TREADY" *)
@@ -89,7 +89,7 @@ module fwd_top_bd #(
     (* X_INTERFACE_INFO = "xilinx.com:interface:axis:1.0 s_axis TLAST" *)
     input  wire       s_axis_tlast,
     (* X_INTERFACE_INFO = "xilinx.com:interface:axis:1.0 s_axis TKEEP" *)
-    input  wire [3:0] s_axis_tkeep,
+    input  wire [7:0] s_axis_tkeep,
     output wire [31:0] axis_beats,
     output wire        axis_last_seen,
 

@@ -2147,3 +2147,49 @@ becomes worth eight per cent the moment the input path is wider. It costs one LU
 |-|-|-|
 | the store address was latched at the closing fire and held | on a three clock element the next element's closing fire relatched the address before the previous answer arrived: **6 elements, 5 writes, every element carrying its neighbour's number** | the address travels with the marker through a six stage pipe, `LAST_DLY` |
 | `last_pend` was a latch set at the closing fire | `done` rose on the FIFTH write of a six element case, so the sixth answer landed after the engine said it was finished | the last-element flag rides in the top bit of the same pipe, so write, address and last-ness always agree |
+
+## 5.43 EIGHT BYTES PER BEAT: THE STREAM STOPS BEING THE WALL, 2026-12-03
+
+### What changed
+
+`axis_block_asm` gained a `BEAT` parameter and the DMA's memory to stream channel went from thirty two bits to sixty
+four. The staging area still holds seventeen bytes, so a wider beat only changes how many bytes arrive per clock.
+
+| | build 55 | **build 56** |
+|-|-:|-:|
+| bytes per beat | 4 | **8** |
+| blocks per clock the stream can supply | 0.235 | **0.33**, measured 4.45 clocks per block |
+| clocks per image | 206 | **206**, unchanged |
+| **engine waited for the stream** | 5,468 clocks, 16 per cent | **0 clocks, 0 per cent** |
+| compute, by the wall clock | 367,468 images/s | **450,773** |
+| read out | 79 us | 80 us |
+| **end to end** | **299,259 images/s** | **351,816 images/s** |
+| answers right | 128 of 128 | **128 of 128** |
+| WNS | +0.545 ns | **+0.633 ns** |
+| LUT6 | 6,302 | 6,684 |
+| flip flops | 6,718 | 6,856 |
+| block RAM, DSP | 31, 0 | 31, 0 |
+
+**Prediction on the record before the run: 206 clocks, under 1,000 clocks of wait, about 370,000 images per second.**
+Measured 206, **0**, and 351,816. The wait prediction was right, the end to end figure was five per cent optimistic.
+
+### The machine is compute bound now
+
+The wait is zero. The 206 clocks per image are all arithmetic and pipeline. The next lever is lanes, and the assembler
+must be widened with them: eight lanes need 49 blocks per 112 clocks, which is 0.44 blocks per clock, and the staging
+handover costs one clock per block, so 8 bytes per beat gives 0.33 and not enough. The ping pong staging area that
+section 5.36 named is the change that makes eight lanes possible.
+
+### The fault, and it was not in the Tcl
+
+Three migrations refused to widen the interface:
+
+| Attempt | Result |
+|-|-|
+| `update_module_reference` | `fwdtop/s_axis` stayed at **4 bytes** |
+| remove the file, add it again, update, rebuild the cell | still **4** |
+| `set_property CONFIG.TDATA_NUM_BYTES 8` | `[BD 41-737] Cannot set the parameter TDATA_NUM_BYTES ... It is read-only` |
+
+**The width is not read from the port declaration. It is written in the interface attribute in the RTL**, and
+`fwd_top_bd.v` said `TDATA_NUM_BYTES 4` while `s_axis_tdata` was declared `[63:0]`. I changed the port and left the
+attribute. One edit to that string is the whole fix, and no amount of Tcl could ever have done it.
