@@ -1974,3 +1974,47 @@ GUI writes. The committed `.bd` is still the architecture and `bd_top.tcl` still
 | `m_last` was a register | it rose the clock after the final word, when `m_valid` was already low, so the DMA never saw a last beat | `assign m_last = m_valid && last_word;` |
 | `total <= img_n * acc_words` | **one DSP48E1 in the area report**, where the rule is zero | a per image word counter, no multiply |
 | the counter also reset the address per image | the walker read addresses 0 to 4 three times, **got 0 where it wanted 50** | the address is flat across images, `w_left` counts inside one image |
+
+## 5.39 THE RING DEPTH WAS THE WHOLE OF THE "TWENTY PER CENT", 2026-12-02
+
+### What I claimed and what was true
+
+I reported that the engine started waiting **7,975** clocks for the stream after the S2MM channel was added, against
+**2,126** before, and I said I would not call it harmless. **It was my own measurement error.** I ran the new script with
+no argument, so it used the default ring depth of **4**. I ran the comparison script with **24**.
+
+The fabric was never slower. Measured on the same bitstream, one variable at a time:
+
+| Script | `WIN_N` | engine waited | images of compute |
+|-|-:|-:|-:|
+| `results_buf.py 24` | 24 | **2,095** | 384,578 |
+| `s2mm_out.py` (no argument) | **4** | **7,975** | 321,672 |
+| `s2mm_out.py 24` | 24 | **3,171** | 371,280 |
+
+The two scripts are identical before the start write, apart from one comment and one print. The variable was the argument.
+
+### The ring depth sweep, so the number is not a coincidence
+
+| `WIN_N` | engine waited | images of compute | end to end |
+|-:|-:|-:|-:|
+| 4 | 7,975 | 321,672 | 120,890 |
+| 16 | 4,447 | 354,136 | 128,592 |
+| 24 | 3,171 | 371,280 | 132,365 |
+| **31** | **2,696** | **381,843** | 127,614 |
+
+**31 is the deepest the five bit `win_n` field allows, and it is now the default.** Compute rises with every step of
+depth, which is exactly the predicted shape: the producer can run further ahead of the consumer.
+
+The end to end figure is noisy because it is one millisecond measured with time.time, so ±0.1 ms is ±10 per cent. It is
+not a candidate for tuning.
+
+### What this leaves
+
+| Cost of one run of 128 images | Measured |
+|-|-:|
+| compute, start write to `done` | **0.33 ms** |
+| the fabric walk of the store | 53 µs, which is 5,325 clocks |
+| the read out as it is driven today | **0.60 ms** |
+
+The walker needs 53 µs and the driver takes 600. **Five hundred and forty seven microseconds are processing system
+overhead**: `allocate`, `transfer`, and `wait`. That is the next job, and it does not touch the fabric.

@@ -26,7 +26,15 @@ from pynq import Overlay, allocate, Clocks
 
 KB, N, P_EXP = 49, 16, 40
 IMAGES = 128
-WIN_BASE, WIN_BLK, WIN_N = 784, KB, int(sys.argv[1]) if len(sys.argv) > 1 else 4
+# THE RING DEPTH IS THE ONE KNOB THAT SETS HOW OFTEN THE ENGINE WAITS FOR THE STREAM. Measured on build 54, images of
+# compute alone against the clocks the engine waited:
+#   WIN_N  4   7,975 clocks waited, 321,672 images per second
+#   WIN_N 16   4,447 clocks waited, 354,136
+#   WIN_N 24   3,171 clocks waited, 371,280
+#   WIN_N 31   2,696 clocks waited, 381,843   <- the deepest the five bit field allows
+# The old default of four is why this script once reported the engine waiting twenty per cent of the wall. That was my
+# mistake and not the fabric: `results_buf.py` was run with 24 and this one with the default.
+WIN_BASE, WIN_BLK, WIN_N = 784, KB, int(sys.argv[1]) if len(sys.argv) > 1 else 31
 ACC_WORDS = 4                     # one image is sixteen outputs, four per word
 D_IMG_N, D_ACC_WORDS = 0xBC, 0xC0
 RO_GO, RO_STATE, RO_SENT = 0xDC, 0xE0, 0xE4
