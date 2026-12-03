@@ -2002,8 +2002,14 @@ The two scripts are identical before the start write, apart from one comment and
 | 24 | 3,171 | 371,280 | 132,365 |
 | **31** | **2,696** | **381,843** | 127,614 |
 
-**31 is the deepest the five bit `win_n` field allows, and it is now the default.** Compute rises with every step of
-depth, which is exactly the predicted shape: the producer can run further ahead of the consumer.
+**CORRECTION, SAME DAY. 31 IS NOT LEGAL AND THE SWEEP ABOVE IS VOID AT THE TOP OF IT.** The tile memory holds 2,048 blocks,
+the ring starts at 784, and 31 windows of 49 blocks need 2,303 of them. The ring wraps at the depth and writes over the
+weights, which is the exact fault of section 5.32. **Measured: at `WIN_N` 31 only 7 of 128 images matched their own
+answer, and the sweep still reported 381,843 images per second, because I swept that knob for speed and did not check
+correctness at the top of it.** The largest legal depth is **25**, because 784 + 25 x 49 = 2,009 and 784 + 26 x 49 = 2,058.
+Both result scripts now refuse a depth that does not fit, and 25 is the default.
+
+At the legal depths the shape still holds. Compute rises with depth and the difference above 24 is inside the noise.
 
 The end to end figure is noisy because it is one millisecond measured with time.time, so ±0.1 ms is ±10 per cent. It is
 not a candidate for tuning.
@@ -2018,3 +2024,38 @@ not a candidate for tuning.
 
 The walker needs 53 µs and the driver takes 600. **Five hundred and forty seven microseconds are processing system
 overhead**: `allocate`, `transfer`, and `wait`. That is the next job, and it does not touch the fabric.
+
+## 5.40 THE READ OUT DRIVEN BY RAW REGISTER WRITES: 307,134 IMAGES PER SECOND, 2026-12-02
+
+### The number, and it is the third read out path
+
+| Read out path | 2,048 results | per result | end to end |
+|-|-:|-:|-:|
+| register file, `OUT_SEL` and four reads | 23.7 ms | 15.8 µs | 5,114 images/s |
+| PYNQ DMA object, `transfer` and `wait` | 0.60 ms | 0.310 µs | 132,365 images/s |
+| **raw memory map, five writes and one poll** | **0.076 ms** | **0.04 µs** | **307,134 images/s** |
+
+**Sixty times the register file, end to end.** The fabric walk needs 53.2 µs for the same 2,048 words, so 23 µs of the
+76 is the processing system and the rest is the machine.
+
+| Build 54, raw driver, `WIN_N` 25 | |
+|-|-|
+| images against their own model answer | **128 of 128** |
+| images of compute | 375,960, which is 2.66 µs |
+| engine waited for the stream | 3,064 clocks, 9 per cent |
+| end to end | **307,134 images per second** |
+| S2MM status at completion | `0x00001002`, idle and interrupt on complete |
+
+### Why raw registers win
+
+`allocate` and `transfer` and `wait` are three Python objects' worth of work, and the channel itself is five register
+writes. The writer is `board/s2mm_raw.py`, and it maps the DMA control port at `0x40400000` with the same `/dev/mem` call
+the fabric registers already use. The S2MM registers are the standard AXI DMA ones: `0x30` control, `0x34` status, `0x48`
+the destination address, and `0x58` the length, **and writing the length starts the transfer.**
+
+### Two faults of mine on the record
+
+| Fault | Symptom | Fix |
+|-|-|-|
+| the buffer was read without invalidating the processor cache | **9 of 128 images matched**, the word count right and the numbers wrong. The high performance ports write DRAM and do not snoop the ARM caches, so a cached line returns the OLD bytes | `buf.invalidate()` after the completion, which is what PYNQ's own `wait()` does |
+| the ring depth was swept for speed only | at `WIN_N` 31 the ring needs 2,303 blocks of a 2,048 block memory, **wrapped, overwrote the weights, and 7 of 128 images matched** | the scripts refuse any depth that does not fit, and 25 is the default |

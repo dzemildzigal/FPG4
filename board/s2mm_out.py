@@ -34,10 +34,22 @@ IMAGES = 128
 #   WIN_N 31   2,696 clocks waited, 381,843   <- the deepest the five bit field allows
 # The old default of four is why this script once reported the engine waiting twenty per cent of the wall. That was my
 # mistake and not the fabric: `results_buf.py` was run with 24 and this one with the default.
-WIN_BASE, WIN_BLK, WIN_N = 784, KB, int(sys.argv[1]) if len(sys.argv) > 1 else 31
+WIN_BASE, WIN_BLK, WIN_N = 784, KB, int(sys.argv[1]) if len(sys.argv) > 1 else 25
 ACC_WORDS = 4                     # one image is sixteen outputs, four per word
 D_IMG_N, D_ACC_WORDS = 0xBC, 0xC0
 RO_GO, RO_STATE, RO_SENT = 0xDC, 0xE0, 0xE4
+
+# THE RING MUST FIT INSIDE THE TILE MEMORY, AND THIS IS NOT A WARNING.
+#
+# The tile memory holds DEPTH blocks. The ring starts at WIN_BASE and needs WIN_N * WIN_BLK of them. With DEPTH 2048, base
+# 784 and 49 blocks per window the largest legal depth is 25, because 784 + 25 * 49 = 2,009 and 784 + 26 * 49 = 2,058.
+# A deeper ring WRAPS AT THE DEPTH AND WRITES OVER THE WEIGHTS, which is the exact fault of section 5.32. Measured today:
+# with WIN_N 31 only 7 of 128 images matched their own answer, and the speed was still reported as 381,843 images per
+# second, because I swept that knob for speed and never checked correctness at the top of it.
+DEPTH = 2048
+if WIN_BASE + WIN_N * WIN_BLK > DEPTH:
+    raise SystemExit("WIN_N %d needs %d blocks above %d but the tile memory holds %d. Use 25 or less."
+                     % (WIN_N, WIN_N * WIN_BLK, WIN_BASE, DEPTH))
 
 fd = os.open("/dev/mem", os.O_RDWR | os.O_SYNC)
 pg = mmap.mmap(fd, 4096, mmap.MAP_SHARED, mmap.PROT_READ | mmap.PROT_WRITE, offset=0x43C00000)
