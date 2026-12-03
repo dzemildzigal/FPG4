@@ -2193,3 +2193,27 @@ Three migrations refused to widen the interface:
 **The width is not read from the port declaration. It is written in the interface attribute in the RTL**, and
 `fwd_top_bd.v` said `TDATA_NUM_BYTES 4` while `s_axis_tdata` was declared `[63:0]`. I changed the port and left the
 attribute. One edit to that string is the whole fix, and no amount of Tcl could ever have done it.
+
+## 5.44 THE PING PONG STAGING AREA: NEUTRAL TODAY, PREREQUISITE FOR THE LANES, 2026-12-03
+
+| | build 56 | **build 57** |
+|-|-:|-:|
+| clocks per block in the assembler bench | 4.45 | **3.38** |
+| bytes per clock the assembler can sustain | 3.8 | **5.0** |
+| clocks per image | 206 | **206** |
+| **engine waited for the stream** | 0 | **0** |
+| end to end | 351,816 images/s | **344,590** |
+| answers right | 128 of 128 | **128 of 128** |
+| WNS | +0.633 | **+0.620** |
+| LUT6 | 6,684 | **7,297** |
+| flip flops | 6,856 | 6,927 |
+| block RAM, DSP | 31, 0 | 31, 0 |
+
+**It buys nothing on its own.** The engine already waited zero clocks, so a faster assembler has nothing to feed. The
+613 extra LUT6 are the `nxt` mux that lets a completing block be copied into `hold` in the same clock, and the 0.7 clocks
+per block it saves are worth nothing until the engine asks for more than 5 bytes per clock.
+
+**Two changes are now in that are each neutral alone: the marker in section 5.42 and this one.** The sections name them
+plainly because they are kept only as the two halves of the same next job, eight lanes, which needs 0.4375 blocks per
+clock and 7.44 bytes per clock. Everything measured today is in the table above, so the decision to keep or revert is
+his and it rests on numbers, not on my word.

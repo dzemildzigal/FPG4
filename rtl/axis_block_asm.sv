@@ -18,10 +18,16 @@
 // engine waited sixteen per cent of the wall time. Eight bytes per clock doubles that ceiling and takes the stream out of
 // the critical path. The measurement is in docs/rtl-plan.md section 5.42.
 //
-// THE ALIGNMENT PROBLEM, AND WHY IT COSTS A CLOCK. Seventeen is odd and eight is even, so a beat almost never ends on a
-// block boundary. The staging area is therefore seventeen bytes and a beat fills it from the current position, never past
-// the end: the bytes that do not fit stay in the beat and go in after the block has been handed over. That handover is one
-// clock. A ping pong pair of staging areas would remove that clock and is the next change here, not a defect of this one.
+// THE ALIGNMENT PROBLEM. Seventeen is odd and eight is even, so a beat almost never ends on a block boundary. The staging
+// area is therefore seventeen bytes and a beat fills it from the current position, never past the end: the bytes that do
+// not fit stay in the beat and go in after the block has been handed over.
+//
+// WHY THERE ARE TWO STAGING AREAS AND NOT ONE. One area cost a whole clock per block: while the finished block was being
+// handed over, nothing could be taken, and the rate fell from 8 bytes per clock to 5.3. Measured, 4.45 clocks per block
+// where 2.13 is what the width allows. Now the finished block is copied into `hold` in the same clock that it completes, so
+// `stage` is free on the very next clock and the bytes keep moving. `hold` is a plain register copy, so it costs no LUT.
+// `room` drops by one while `hold` is occupied, which stops a second block from completing on top of it. Measured after:
+// see docs/rtl-plan.md section 5.44.
 //
 // THE SKID BUFFER IS NOT OPTIONAL. AXI-Stream says `tdata` may change the clock after `tready`, so a beat that has been
 // partly used cannot be left on the wire. Two registers hold the beat being used and the beat waiting. `tready` rises when
@@ -67,31 +73,46 @@ module axis_block_asm
     logic [KW-1:0]     k0, k1;
     logic              v0, v1;
 
-    // ------------------------------------------------------------------ the staging area
-    logic [7:0]  stage [BB];
-    logic [4:0]  n;                             // bytes in the staging area, 0 to sixteen
-    logic        full_q;                        // a whole block is staged and waiting to be handed over
+    // ------------------------------------------------------------------ the two staging areas
+    logic [7:0]  stage [BB];                    // the block being filled
+    logic [7:0]  hold  [BB];                    // the finished block, waiting to be handed over
+    logic [4:0]  n;                             // bytes in `stage`, 0 to sixteen
+    logic        have;                          // `hold` carries a whole block
 
-    assign blk_valid = full_q;
+    assign blk_valid = have;
 
     always_comb begin
-        blk_scale = scale_t'(stage[BB-1]);
+        blk_scale = scale_t'(hold[BB-1]);
         for (int i = 0; i < BLOCK; i++) begin
-            blk_payload[i] = payload_t'(stage[i][3:0]);
+            blk_payload[i] = payload_t'(hold[i][3:0]);
         end
     end
 
-    // HOW MANY OF THE BEAT'S BYTES FIT IN THE BLOCK BEING FILLED. At least one always fits, because the staging area is
-    // emptied when it reaches seventeen and `n` never exceeds sixteen.
+    // HOW MANY OF THE BEAT'S BYTES FIT IN THE BLOCK BEING FILLED. While a finished block is waiting, one byte is held back,
+    // so a second block can never complete on top of the first. That is the whole cost of the second staging area.
     logic [4:0] room, take;
     always_comb begin
-        room = 5'(BB) - n;
+        room = (have ? 5'(BB) - 5'd1 : 5'(BB)) - n;
         take = (5'(k0) <= room) ? 5'(k0) : room;
     end
 
+    // THE STAGING AREA AS IT WILL BE AFTER THIS CLOCK, because a block that completes here must be copied WHOLE, including
+    // the bytes arriving now. It is the same mux the write already needs, so it costs no extra logic.
+    logic [7:0] nxt [BB];
+    always_comb begin
+        for (int i = 0; i < BB; i++) begin
+            nxt[i] = stage[i];
+            for (int j = 0; j < BEAT; j++) begin
+                if ((n + 5'(j)) == 5'(i)) nxt[i] = (5'(j) < take) ? b0[8*j +: 8] : stage[i];
+            end
+        end
+    end
+
+    wire block_here = (take != 5'd0) && ((n + take) == 5'(BB));
+
     // THE BEAT IS FINISHED THIS CLOCK, so `b1` takes its place immediately. Without this the move costs a clock and the
     // rate halves.
-    wire beat_done = v0 && !full_q && (take != 5'd0) && (KW'(k0) == KW'(take));
+    wire beat_done = v0 && (take != 5'd0) && (KW'(k0) == KW'(take));
 
     // A beat can be accepted when the waiting slot is free, or when it is just about to be freed into `b0`.
     assign s_axis_tready = ~v1 | beat_done;
@@ -108,23 +129,29 @@ module axis_block_asm
             k0 <= '0;   k1 <= '0;
             b0 <= '0;   b1 <= '0;
             n  <= 5'd0;
-            full_q    <= 1'b0;
+            have      <= 1'b0;
             beats     <= 32'd0;
             last_seen <= 1'b0;
         end else begin
-            // 1  HAND THE FINISHED BLOCK OVER. One clock, and during it no new bytes are taken.
-            if (full_q && blk_ready) begin
-                full_q <= 1'b0;
-                n      <= 5'd0;
+            // 1  HAND THE FINISHED BLOCK OVER. The reader takes it and `hold` is free on the next clock. No byte is lost
+            //    because the bytes of the block live in `stage`, which is untouched by this.
+            if (have && blk_ready) begin
+                have <= 1'b0;
             end
 
-            // 2  TAKE BYTES INTO THE STAGING AREA. Nothing is taken while a finished block is waiting.
-            if (!full_q && v0 && (take != 5'd0)) begin
+            // 2  TAKE BYTES INTO THE STAGING AREA. This runs whether or not a finished block is waiting: that is the whole
+            //    point of the second area. A block that completes here is copied whole into `hold` in this same clock.
+            if (v0 && (take != 5'd0)) begin
                 for (int i = 0; i < BEAT; i++) begin
                     if (5'(i) < take) stage[n + 5'(i)] <= b0[8*i +: 8];
                 end
-                n <= n + take;
-                if ((n + take) == 5'(BB)) full_q <= 1'b1;
+                if (block_here) begin
+                    for (int i = 0; i < BB; i++) hold[i] <= nxt[i];
+                    have <= 1'b1;
+                    n    <= 5'd0;
+                end else begin
+                    n <= n + take;
+                end
             end
 
             // 3  DRAIN THE BEAT BEING USED. A finished beat is replaced from the waiting slot at once.
@@ -137,7 +164,7 @@ module axis_block_asm
                 end
             end else if (!v0 && v1) begin
                 b0 <= b1; k0 <= k1; v0 <= 1'b1; v1 <= 1'b0;
-            end else if (v0 && (take != 5'd0) && !full_q) begin
+            end else if (v0 && (take != 5'd0)) begin
                 b0 <= b0 >> (8 * take);
                 k0 <= k0 - KW'(take);
             end
