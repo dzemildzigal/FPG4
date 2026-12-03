@@ -2105,3 +2105,45 @@ path cannot give it. Eight lanes without a wider input is wasted area.
 **Recommendation, and it is not close: the ping pong first.** It is twelve and a half per cent for a few hundred flip
 flops and no block RAM, and it does not touch the input path. Eight lanes is fifty per cent but it is area and a second
 job.
+
+## 5.42 THE WALK NO LONGER WAITS: 224 TO 206 CLOCKS, 2026-12-03
+
+### What changed
+
+The lane used to report the end of an output element by looking for a bubble in its own pipeline:
+`valid_q & ~(r1_v | r1b_v | r2_v | r3_v | r4_v)`. That is true only when nothing is behind the accumulator, so the
+sequencer had to stop firing for six clocks after every element. The lane now carries a marker with the block,
+`in_last`, through the same six stages, and raises it at the clock the accumulator is final. The walk runs straight
+through and the store write happens in the background.
+
+| | before | after |
+|-|-:|-:|
+| clocks per output element | 56 | 50 |
+| **clocks per image** | **224** | **206** |
+| fires per image | 196 | 196, unchanged |
+| accumulator writes per image | 6 | 6, unchanged |
+| answers right | 128 of 128 | **128 of 128** |
+| engine waited for the stream | 3,064 clocks, 9 per cent | **5,468 clocks, 16 per cent** |
+| compute, by the wall clock | 375,960 images/s | 367,468 |
+| **end to end** | **307,134 images/s** | **299,259 images/s** |
+| WNS | +0.905 ns | **+0.545 ns** |
+| LUT6 | 6,301 | 6,302 |
+| flip flops | 6,534 | 6,718 |
+| block RAM, DSP | 31, 0 | 31, 0 |
+
+### The honest reading
+
+**The compute is eight per cent faster and the machine is 2.6 per cent slower end to end.** The engine now finishes
+sooner and then waits for the stream, so the gain moves from the compute column into the wait column. The stream
+delivers 106,624 bytes in 31,836 clocks, which is 335 MB/s against a four byte per clock ceiling of 400 MB/s.
+
+**The input path is the wall.** Not the lanes, not the drain, not the walk. Every further compute speedup lands in the
+wait column until the input path widens. This change is kept because it is correct, gated and measured, and because it
+becomes worth eight per cent the moment the input path is wider. It costs one LUT and 0.36 ns of slack.
+
+### Two faults of mine, both found by the gate
+
+| Fault | What the bench said | Fix |
+|-|-|-|
+| the store address was latched at the closing fire and held | on a three clock element the next element's closing fire relatched the address before the previous answer arrived: **6 elements, 5 writes, every element carrying its neighbour's number** | the address travels with the marker through a six stage pipe, `LAST_DLY` |
+| `last_pend` was a latch set at the closing fire | `done` rose on the FIFTH write of a six element case, so the sixth answer landed after the engine said it was finished | the last-element flag rides in the top bit of the same pipe, so write, address and last-ness always agree |

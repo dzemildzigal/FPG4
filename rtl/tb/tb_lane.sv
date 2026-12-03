@@ -31,6 +31,10 @@ module tb_lane
   logic signed [8:0]       p_exp = P_EXP;      // the point arrives on a port now, not a generic
   logic                    clk = 1'b0;
   logic                    clr = 1'b0, in_valid = 1'b0;
+  // THIS BENCH CLEARS BY `clr`, WHICH THE VECTOR FILE DRIVES AT EVERY TILE BOUNDARY, so it does not need the marker.
+  // The marker's own gate is `tb_fwd_engine`: there the sequencer fires every clock and a wrong marker leaves the
+  // accumulator uncleared, which shows up as wrong store words.
+  logic                    in_last = 1'b0;
   payload_t                ia[BLOCK], iw[BLOCK];
   scale_t                  sc_a = '0, sc_w = '0;
   logic signed [ACC_W-1:0] acc;

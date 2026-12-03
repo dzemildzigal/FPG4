@@ -197,7 +197,7 @@ module fwd_engine
     end
 
     // ------------------------------------------------------------------ the lanes and the sequencer
-    logic                     lane_clr, lane_valid, acc_valid, acc_last;
+    logic                     lane_clr, lane_valid, lane_last, acc_valid, acc_last;
     payload_t                 ia[LANES][BLOCK];
     payload_t                 iw[LANES][BLOCK];
     scale_t                   sc_a[LANES];
@@ -353,13 +353,13 @@ module fwd_engine
         .rd_addr_a(seq_rd_addr_a), .rd_addr_w(seq_rd_addr_w),
         .rd_block_a(rd_block_a), .rd_scale_a(rd_scale_a),
         .rd_block_w(rd_block_w), .rd_scale_w(rd_scale_w),
-        .lane_clr(lane_clr), .lane_valid(lane_valid),
+        .lane_clr(lane_clr), .lane_valid(lane_valid), .lane_last(lane_last),
         .ia(ia), .iw(iw), .sc_a(sc_a), .sc_w(sc_w), .acc_last(acc_last),
         .acc_we(acc_we), .acc_addr(acc_addr), .acc_base(acc_img_off),
         .busy(busy), .done(seq_done), .fires(fires), .phase(phase));
 
     lane_array #(.FMT(FMT), .LANES(LANES)) u_lanes (
-        .clk(clk), .clr(lane_clr), .in_valid(lane_valid), .ia(ia), .iw(iw),
+        .clk(clk), .clr(lane_clr), .in_valid(lane_valid), .in_last(lane_last), .ia(ia), .iw(iw),
         .sc_a(sc_a), .sc_w(sc_w), .p_exp(d_p_exp), .acc(acc), .ovf(ovf), .nan(nan), .acc_valid(acc_valid),
         .acc_last(acc_last));
 

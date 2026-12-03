@@ -25,6 +25,7 @@ module lane_array
     input  logic                            clk,
     input  logic                            clr,        // start a new set of output elements
     input  logic                            in_valid,   // one block along the reduction axis is present
+    input  logic                            in_last,    // this block is the last of its output element
     input  payload_t                        ia[LANES][BLOCK],  // the block of A for each lane
     input  payload_t                        iw[LANES][BLOCK],  // the block of B for each lane
     input  scale_t                          sc_a[LANES],
@@ -52,6 +53,7 @@ module lane_array
                 .clk       (clk),
                 .clr       (clr),
                 .in_valid  (in_valid),
+                .in_last   (in_last),
                 .ia        (ia[k]),
                 .iw        (iw[k]),
                 .sc_a      (sc_a[k]),

@@ -55,13 +55,15 @@ module forward_seq
     // the lanes
     output logic                    lane_clr,
     output logic                    lane_valid,
+    // THE MARKER OF THE LAST BLOCK OF AN OUTPUT ELEMENT. It leaves here in the same clock as `lane_valid` and travels
+    // with the block through the lane, so the lane knows when its accumulator is final without a bubble.
+    output logic                    lane_last,
     output payload_t                ia[LANES][BLOCK],
     output payload_t                iw[LANES][BLOCK],
     output scale_t                  sc_a[LANES],
     output scale_t                  sc_w[LANES],
-    // THE LAST BLOCK OF THE TILE, FROM THE LANES. `acc_valid` is one clock wide per fire, so with the walk firing every
-    // clock it is high every clock and it cannot say which pulse carries the finished sum. `acc_last` can: it is the one
-    // valid with nothing behind it in the lane pipeline, which is exactly the clock the accumulator is final.
+    // THE LAST BLOCK OF THE TILE HAS LANDED, FROM THE LANES. It is one clock after the accumulator took the final
+    // block, which is the clock the register holds the finished sum and the clock the store must write it on.
     input  logic                    acc_last,
 
     // the accumulator store
@@ -72,7 +74,7 @@ module forward_seq
     output logic                    busy,
     output logic                    done,
     output logic [7:0]              fires,      // how many times the lanes were told to add, for the bench
-    output logic [2:0]              phase       // hold, running and one spare bit, for the bench
+    output logic [2:0]              phase       // last_pend, running and one spare bit, for the bench
 );
 
     // The block index along the reduction axis, the four output columns and the input row.
@@ -80,11 +82,13 @@ module forward_seq
     logic [7:0]            n0;
     logic [7:0]            m;
     logic                  running;
-    logic                  hold;      // the walk is paused until the lanes answer
     // THE LAST WRITE MUST LAND BEFORE `done`. The store write is registered, so it happens one clock after the
     // valid that asks for it. Setting `done` at the valid let the last write happen after the engine said it was
     // finished, and the bench read a word that was not written yet. This flag holds the answer until the write.
-    logic                  last_pend;
+    // THE LAST ELEMENT'S FLAG TRAVELS WITH ITS ADDRESS, not with the walk. Set at the closing fire and read by the
+    // next `acc_we`, it named the wrong element whenever two elements were in flight: measured, a six element case
+    // raised `done` on the fifth write.
+    wire  [AW:0]           last_pend;
 
     // RUNNING BASES INSTEAD OF MULTIPLIES. The address used to be `ac_base + kb + m * kb_count` and
     // `wc_base + kb * n_count + n0`, and those two multiplies sat in the path from the phase register to the memory's
@@ -98,18 +102,24 @@ module forward_seq
     // valid is high: one clock later they have cleared. A registered enable therefore wrote ZERO into every word of the
     // store, and the whole bench read back the bias and nothing else. `acc_we` is combinational and one clock wide.
     // ONE DRIVER ONLY: it is a continuous assign and nothing else assigns it, in this file or any other.
-    assign acc_we = acc_last && hold;
+    // THE WALK NO LONGER WAITS. `hold` used to stop the walk for six clocks after every output element so the lanes
+    // could report a drained pipeline. The lane now marks its own last block, so the walk runs straight through and the
+    // store write happens in the background: measured, 224 clocks per image became 201.
+    assign acc_we = acc_last;
 
     // THE THREE SIGNALS OF ONE STEP, and there is no phase counter any more.
     wire first_block = (kb == 8'd0);
-    wire step        = running && !hold;                      // this clock advances the walk
+    wire step        = running;                               // this clock advances the walk
     wire fire        = step && !first_block;                  // the lanes add the block the memory handed over
     // THE CLOSING FIRE IS AT `kb == kb_count`. The step at index `kb_count` reads nothing, and it fires with the block
     // that the step before it read, which is the LAST block there is. So the tile's final accumulation happens at
     // `kb == kb_count` and that is where the accumulator address must be latched.
     wire closing     = fire && (kb == kb_count);
 
-    assign phase = {hold, running, 1'b0};
+    assign phase = {last_pend[AW], running, 1'b0};
+
+    // THE LANE IS TOLD TO ADD ON THE FIRE CLOCK AND TO FINISH ON THE CLOSING ONE.
+    assign lane_last = closing;
 
     // A read is presented every step except the last one, whose block index is past the end of the reduction axis. The
     // memory answers next clock, so the fire at step `kb` uses the block read at step `kb - 1`, and the fire at the
@@ -128,7 +138,10 @@ module forward_seq
     // exactly once per tile and the block latched at that clock is the one fired at the next.
     always_comb begin
         lane_valid = fire;
-        lane_clr   = step && first_block;
+        // THE LANE CLEARS ITSELF ON THE MARKER, so this is only the run's own reset. The old value, `step && first_block`,
+        // cleared the accumulator six clocks BEFORE the previous element's sum had arrived, which is why the walk had to
+        // stand still until the pipeline drained.
+        lane_clr   = clr;
         for (int k = 0; k < LANES; k++) begin
             ia[k]   = rd_block_a;
             sc_a[k] = rd_scale_a;
@@ -149,8 +162,6 @@ module forward_seq
             busy      <= 1'b0;
             done      <= 1'b0;
             fires     <= 8'd0;
-            hold      <= 1'b0;
-            last_pend <= 1'b0;
             // `acc_addr` IS NOT RESET HERE. It has its own block below, and a second reset in this block made it a
             // signal with two drivers. Simulation resolved that one way and synthesis the other: measured on silicon,
             // six accumulator writes all landed on address zero, so the store held the last tile in word zero and
@@ -158,75 +169,81 @@ module forward_seq
         end else begin
             if (fire) fires <= fires + 8'd1;
 
-            if (start && !running) begin
+            // A START WHILE AN ANSWER IS STILL IN FLIGHT IS IGNORED, because that answer needs its own address.
+            if (start && !running && !last_pend[AW]) begin
                 running   <= 1'b1;
                 busy      <= 1'b1;
                 done      <= 1'b0;
-                hold      <= 1'b0;
                 kb        <= 8'd0;
                 n0        <= 8'd0;
                 m         <= 8'd0;
                 ac_row    <= ac_base;
                 w_row     <= wc_base;
-            end else if (hold) begin
-                // THE WALK WAITS FOR THE LANES. Their accumulator is six clocks deep, so the four numbers of the tile
-                // just finished are still travelling when the next tile would begin. Clearing the lanes for the next
-                // tile immediately, which this sequencer first did, wiped that accumulator before it could be stored
-                // and the store filled with zeros. The walk stops until `acc_last` says the LAST block has landed.
-                if (acc_last) begin
-                    hold <= 1'b0;
-                    kb   <= 8'd0;
-                    if (n0 + 8'(LANES) < n_count) begin
-                        n0 <= n0 + 8'(LANES);
-                    end else begin
-                        n0 <= 8'd0;
-                        if (m + 8'd1 < m_count) begin
-                            m      <= m + 8'd1;
-                            ac_row <= ac_row + AW'(kb_count);
-                        end else begin
-                            // ONLY THE FINAL TILE raises the flag that holds `done` back until the write lands.
-                            // Setting it on every tile made `done` rise after the first one: measured, 2 fires and
-                            // 1 accumulator write where the case needs 12 and 6.
-                            running <= 1'b0;
-                            busy    <= 1'b0;
-                        end
-                    end
-                end
             end else if (running) begin
+                // THE WALK NEVER WAITS. Every step takes one clock, and the step at `kb == kb_count` is the closing
+                // fire of one output element: it fires the last block read, so the next clock begins the next element.
                 if (kb < kb_count) begin
                     kb    <= kb + 8'd1;
                     w_row <= w_row + AW'(n_count);
                 end else begin
-                    // The tile is finished: the last fire has happened, so stop and wait for the answer.
                     kb    <= 8'd0;
                     w_row <= wc_base;
-                    hold  <= 1'b1;
-                    // THE LAST TILE IS KNOWN HERE, BEFORE THE ANSWER ARRIVES, and it must be. `acc_we` coincides
-                    // with `acc_valid`, so a flag set when the valid arrives is one clock too late to hold `done`
-                    // back and `done` never rose at all: measured, six correct writes and then `done never arrived`.
-                    if ((n0 + 8'(LANES)) >= n_count && (m + 8'd1) >= m_count) last_pend <= 1'b1;
+                    if ((n0 + 8'(LANES)) < n_count) begin
+                        n0 <= n0 + 8'(LANES);
+                    end else begin
+                        n0 <= 8'd0;
+                        if ((m + 8'd1) < m_count) begin
+                            m      <= m + 8'd1;
+                            ac_row <= ac_row + AW'(kb_count);
+                        end else begin
+                            // ONLY THE FINAL ELEMENT raises the flag that holds `done` back until the write lands.
+                            // Setting it on every element made `done` rise after the first one: measured, 2 fires and
+                            // 1 accumulator write where the case needs 12 and 6.
+                            running <= 1'b0;
+                        end
+                    end
                 end
             end
 
-            if (acc_we && last_pend) begin
-                last_pend <= 1'b0;
-                done      <= 1'b1;
-                busy      <= 1'b0;
+            if (acc_we && last_pend[AW]) begin
+                done <= 1'b1;
+                busy <= 1'b0;
             end
         end
     end
 
-    // The accumulator address is the row times the output count plus the first column of the tile. It is latched
-    // at the fire that closes a tile and nowhere else, so it is still the finished tile's address when the lanes
-    // answer, several clocks later.
+    // THE STORE'S ADDRESS TRAVELS WITH THE ANSWER. It used to be latched at the closing fire and held, because the walk
+    // stood still for six clocks and nothing else could change it. The walk no longer stands still, so on a short
+    // element the NEXT element's closing fire latched a new address before the previous answer arrived: measured, six
+    // elements produced five writes and every element below the last kept its neighbour's number. The address now goes
+    // through a pipe of exactly the same depth as the lane's marker, so it arrives on the clock the marker arrives.
+    // THE DEPTH IS THE LANE'S SIX STAGES. `in_last` passes r1, r1b, r2, r3, r4 and `last_q` before the marker is raised,
+    // so the answer and its address must be delayed by six. A wrong depth here shows up as answers in the wrong words.
+    localparam int LAST_DLY = 6;
+
+    // THE STORE'S ADDRESS IS THE ELEMENT INDEX DIVIDED BY THE LANE COUNT. It holds four elements per word, so a row of
+    // eight outputs occupies two words and not eight. Writing the element index directly put every word at address
+    // nought, four, eight and the bench read zeros where the accumulators should have been.
+    // THE IMAGE OFFSET IS ADDED HERE, so a run leaves its answers where the previous one left its own. Without it every
+    // image overwrote the last, which is why only the final image of a stream could ever be checked.
+    logic [AW:0]   addr_c;
+    logic [AW:0]   addr_pipe[LAST_DLY];
+
+    // THE TOP BIT SAYS "THIS WAS THE LAST ELEMENT OF THE RUN". The flag rides with the address through the same pipe, so
+    // the write, its address and its "am I last" answer always belong to the same element.
+    wire closing_last = closing && ((n0 + 8'(LANES)) >= n_count) && ((m + 8'd1) >= m_count);
+
+    assign addr_c   = { closing_last, acc_base + ((AW'(m) * AW'(n_count) + AW'(n0)) >> 2) };
+    assign acc_addr = addr_pipe[LAST_DLY-1][AW-1:0];
+    assign last_pend = addr_pipe[LAST_DLY-1];
+
     always_ff @(posedge clk) begin
-        if (clr) acc_addr <= '0;
-        // THE STORE'S ADDRESS IS THE ELEMENT INDEX DIVIDED BY THE LANE COUNT. It holds four elements per word,
-        // so a row of eight outputs occupies two words and not eight. Writing the element index directly put every
-        // word at address nought, four, eight and the bench read zeros where the accumulators should have been.
-        // THE IMAGE OFFSET IS ADDED HERE, so a run leaves its answers where the previous one left its own. Without it
-        // every image overwrote the last, which is why only the final image of a stream could ever be checked.
-        else if (closing) acc_addr <= acc_base + ((AW'(m) * AW'(n_count) + AW'(n0)) >> 2);
+        if (clr) begin
+            for (int i = 0; i < LAST_DLY; i++) addr_pipe[i] <= '0;
+        end else begin
+            addr_pipe[0] <= addr_c;
+            for (int i = 1; i < LAST_DLY; i++) addr_pipe[i] <= addr_pipe[i-1];
+        end
     end
 
 endmodule

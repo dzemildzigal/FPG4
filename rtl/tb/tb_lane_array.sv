@@ -28,6 +28,7 @@ module tb_lane_array
   scale_t                  sc_a[4], sc_w[4];
   logic signed [ACC_W-1:0] acc[4];
   logic                    ovf[4], nan[4], acc_valid, acc_last;
+  logic                    in_last = 1'b0;   // cleared by `clr` here, see tb_lane
 
   lane_array #(.FMT(FMT), .LANES(4)) dut (.*);
 
