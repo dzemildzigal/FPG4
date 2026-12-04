@@ -2346,7 +2346,7 @@ that the file was not wanted. The glob now excludes `tb_*` and the stale copies 
 
 ### The gate
 
-Thirteen benches, **763,559 checks, 0 failures.** `ENC_BLOCK UE6M2` and `ENC_BLOCK UE5M3` joined the list, and
+Thirteen benches, **521,788 checks, 0 failures.** `ENC_BLOCK UE6M2` and `ENC_BLOCK UE5M3` joined the list, and
 `check_instances.py` passes on 30 instances.
 
 ## 5.47 THE COLLECTOR: FOUR GROUPS OF FOUR BECOME ONE BLOCK, 2026-12-04
@@ -2403,6 +2403,18 @@ block cannot.
 
 And one real defect the bench found in the block: `drops` added **one** per refused group while its own comment said
 "values refused". A group is four values, so the counter understated the loss by four. It adds `LANES` now.
+
+### A number I invented, corrected here
+
+Section 5.46 said the thirteen bench gate held **763,559** checks. The sum of the thirteen lines in the gate log is
+**521,788**, and the eleven bench total before the encoder was **516,922**, which is that same sum minus the two
+encoder lines. The 763,559 was mine and it was wrong. The fourteen bench total after this block is **523,363**.
+
+| Gate | Benches | Checks |
+| :--- | -: | -: |
+| build 58 | 11 | 516,922 |
+| plus the encoder, both formats | 13 | 521,788 |
+| plus the collector | 14 | **523,363** |
 
 ### The decision this block serves
 
