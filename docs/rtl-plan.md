@@ -2348,3 +2348,64 @@ that the file was not wanted. The glob now excludes `tb_*` and the stale copies 
 
 Thirteen benches, **763,559 checks, 0 failures.** `ENC_BLOCK UE6M2` and `ENC_BLOCK UE5M3` joined the list, and
 `check_instances.py` passes on 30 instances.
+
+## 5.47 THE COLLECTOR: FOUR GROUPS OF FOUR BECOME ONE BLOCK, 2026-12-04
+
+### Why it exists
+
+| Fact | Number |
+| :--- | -: |
+| one store address answers | 4 values, one per lane |
+| the encoder needs at once | 16 values, because one scale covers a block of sixteen |
+| so one address is a quarter of a block | 4 of 16 |
+| buffer | 16 times 48 bits = **768 flip flops** |
+
+`rtl/collector.sv` is the buffer, a two bit count of the groups that have arrived, and one lock flag. There is no
+arithmetic in it and it does not read the store. The caller owns the read.
+
+### The three signals that matter
+
+| Signal | Meaning | Why it is not a convenience |
+| :--- | :--- | :--- |
+| `start` | combinational, on the very clock the sixteenth value lands | the encoder sees a complete block, not a block one value short |
+| `full` | rises with the last group, falls on `done` | a value arriving in the middle of encoding cannot overwrite a slot the encoder is reading |
+| `send` | `done && full`, one clock | the block is handed on once, not on every clock that `done` happens to be low |
+| `drops` | adds **four** per refused group | a silent drop is a lie. The counter is in values, so a count of groups is never mistaken for a count of values |
+
+The counter counts **arrivals**, not clocks. The store read has latency and the caller decides when to ask, so counting
+clocks would count time the caller never filled. The bench puts an idle clock between every group to prove it.
+
+### Measured out of context, `xc7z020clg400-1`, `-max_dsp 0`
+
+| | |
+| :--- | -: |
+| LUT6 | **9** |
+| flip flops | **801** (768 buffer, 2 count, 1 lock, 32 drop) |
+| DSP, block RAM | **0, 0** |
+| worst path | **3.083 ns**, 8 levels |
+| bench | **63 blocks, 1,575 checks, 0 failures** |
+
+### The bench was proven able to fail
+
+The gather was broken on purpose: the slot became `lane * 4 + group` instead of `group * 4 + lane`. The bench failed
+on the first value of the first block, with `x` in the slots the wrong order never wrote. Then the fault was reverted
+and the bench passed again. Every one of the 63 blocks rejects the wrong gather, and the bench refuses to pass if any
+block cannot.
+
+### Four faults of mine in this block
+
+| # | Fault | How it showed |
+| :--- | :--- | :--- |
+| 1 | the vector file's first corner block used **MIN+1 and -MAX**, which are the same number | the duplicate guard refused to write the file |
+| 2 | the same file carried an **all zero block**, which cannot tell a right gather from a wrong one | the same guard, on the group comparison |
+| 3 | the bench checked `groups != 3` after four arrivals | the counter is two bits and wraps to **zero**, which is correct. The bench was wrong, not the block |
+| 4 | the bench sampled `send` one clock late, after the edge that cleared `full` | read zero. A combinational pulse is checked before the edge, the edge after |
+
+And one real defect the bench found in the block: `drops` added **one** per refused group while its own comment said
+"values refused". A group is four values, so the counter understated the loss by four. It adds `LANES` now.
+
+### The decision this block serves
+
+ADR-046: `a_src` is one bit per layer. `STREAM` keeps the DMA input path. `STORE` writes the encoder's output into
+the tile memory and reads it back as the next layer's input. Zero new block RAM, one mux of 288 bits, one descriptor
+bit per layer.
