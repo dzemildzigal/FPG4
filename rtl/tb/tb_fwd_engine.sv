@@ -87,16 +87,43 @@ module tb_fwd_engine
     $fflush();
   end
 
+  // ---------------------------------------------------------------- the encoder, added 2026-12-04
+  logic                      enc_en = 1'b0, enc_up = 1'b0;
+  logic [AW-1:0]             enc_base = '0;
+  logic [31:0]               enc_blocks, enc_clips, enc_drops;
+  logic                      enc_pend_w;
+  logic [AW-1:0]             dbg_addr = '0;
+  logic                      dbg_req = 1'b0;
+  logic [71:0]               dbg_word;
+
+  // THE REFERENCE ENCODER. A second copy of the same block, fed by hand with the sixteen values the way out produced, in
+  // the order the collector gathered them. Its answer is compared with the word that landed in the tile memory. That
+  // separates two questions: the encoder's arithmetic is proven against Python by `tb_enc_block`, and what is proven here
+  // is the wiring, the gather order and the write.
+  logic signed [ACC_W-1:0]   ref_v[BLOCK];
+  payload_t                  ref_p[BLOCK];
+  scale_t                    ref_scale;
+  logic                      ref_clip, ref_start = 1'b0, ref_done;
+
   localparam logic signed [8:0] P_EXP_CASE = 9'sd40;   // the point python/fwd_vectors.py computed at
+
+  enc_block #(.FMT(SCALE_UE6M2), .LANES(BLOCK)) u_ref (
+      .clk(clk), .clr(clr), .p_exp(P_EXP_CASE), .start(ref_start), .up(enc_up), .v(ref_v), .p(ref_p),
+      .scale(ref_scale), .clip(ref_clip), .nan(), .done(ref_done));
   fwd_engine #(.AW(AW), .DEPTH(DEPTH), .LANES(LANES)) dut (
       .clk(clk), .clr(clr), .s_valid(s_valid), .s_block(s_block), .s_scale(s_scale), .s_ready(s_ready), .base_addr(base_addr),
       .words_loaded(words_loaded), .d_kb(d_kb), .d_n(d_n), .d_m(d_m), .d_ac_base(d_ac_base),
       .d_wc_base(d_wc_base), .d_p_exp(P_EXP_CASE), .d_img_n(d_img_n), .run_done(run_done), .d_acc_words(acc_words),
       .start(start), .busy(busy), .done(done), .bw_en(bw_en), .bw_addr(bw_addr),
+      // THE ACTIVATION IS OFF IN THIS BENCH, AND THE VECTORS ARE PRE ACTIVATION VALUES. Build 58 added the port and
+      // this instance never named it, so it floated. Naming it zero says which personality the bench is testing.
+      .relu_en(1'b0),
       .bw_data(bw_data), .o_req(o_req), .o_addr(o_addr), .o_valid(o_valid), .o_addr_out(o_addr_out),
       .o_data(o_data), .fires(fires), .acc_we_seen(acc_we_seen),
-      // the read back ports: the bench drives the debug request low and watches the two counters
-      .dbg_addr('0), .dbg_req(1'b0), .dbg_word(), .raw_acc(), .fires32(fires32), .acc_stats(acc_stats_dbg), .busy_cycles(busy_cycles),
+      .enc_en(enc_en), .enc_up(enc_up), .enc_base(enc_base), .enc_blocks(enc_blocks), .enc_clips(enc_clips),
+      .enc_drops(enc_drops), .enc_pend(enc_pend_w),
+      // the read back ports: the bench drives the debug request and reads the store word back
+      .dbg_addr(dbg_addr), .dbg_req(dbg_req), .dbg_word(dbg_word), .raw_acc(), .fires32(fires32), .acc_stats(acc_stats_dbg), .busy_cycles(busy_cycles),
       .wr_pulses(wr_pulses), .first_fire(), .bridge_bytes(bridge_bytes), .tick_eng(), .phase(phase_dbg),
       // the ring is disabled in this bench: zero windows means the bridge free runs, which is a store load
       // WIN_N IS ZERO ON PURPOSE. The ring is off, so the credit gate is bypassed and the bench can drive the bytes
@@ -420,6 +447,93 @@ module tb_fwd_engine
                  maxaddr_p3 + 8);
       end
       d_img_n = 8'd1;
+    end
+
+    // ------------------------------------------------------------------ 8 the encoder and the memory write
+    // WHAT IS PROVEN HERE. Not the encoder's arithmetic: `tb_enc_block` proves that against Python on 128 blocks in both
+    // formats. What is proven here is the part only this bench can see: the collector gathers the way out's answers in
+    // ARRIVAL ORDER, the encoder is handed those sixteen values, and the block that lands in the tile memory is the
+    // block the encoder made. The reference is a second copy of the same encoder, fed by hand in the same order, so a
+    // swapped pair or a lost group changes the word.
+    begin : encoder
+      int j, guard;
+      logic [71:0] want_word, got_word;
+      logic [AW-1:0] last_grp, base_try;
+      // A FREE AREA OF THE TILE MEMORY, AND IN RANGE. My first version used 1400 while this bench builds the engine with
+      // AW of ten bits, so 1400 truncated to 376 and the address was not the one the test thought it was. The encoder and
+      // the debug read both truncated, so they agreed with each other and the test looked fine.
+      base_try = AW'(1000);
+      enc_base = base_try;
+      enc_up   = 1'b0;
+      enc_en   = 1'b1;
+      @(negedge clk);
+
+      // The last image's four groups, read the way the stream reads them. Every value is also copied into the
+      // reference encoder's input, in the order it arrives.
+      // FOUR GROUPS, AND THIS CASE HAS TWO GROUPS PER IMAGE. `vec_fwd.txt` is eight outputs wide, so one image is eight
+      // answers and two groups. Four groups is therefore the last two groups of one image plus the first two of the next,
+      // which is exactly what the collector does in silicon when a layer has fewer than sixteen outputs. MY FIRST
+      // VERSION read the last image plus two addresses past the end of the store, got X for the top half of the block,
+      // and the X guard is what caught it.
+      last_grp = AW'((M_ELEM - 2) * groups_dbg);
+      for (j = 0; j < 4; j++) begin
+        o_addr = last_grp + AW'(j);
+        o_req  = 1'b1;
+        @(negedge clk);
+        o_req  = 1'b0;
+        repeat (6) @(negedge clk);
+        checks += 1 + LANES;
+        if (!seen_valid) begin fails++; $display("FAIL %s: the encoder read of address %0d never answered", NAME, last_grp + AW'(j)); end
+        for (int k = 0; k < LANES; k++) ref_v[j * LANES + k] = o_data[k];
+      end
+
+      // the reference encoder, started by hand once its sixteen values are in place
+      ref_start = 1'b1;
+      @(negedge clk);
+      ref_start = 1'b0;
+      guard = 0;
+      while (ref_done !== 1'b1 && guard < 200) begin @(negedge clk); guard++; end
+      if (ref_done !== 1'b1) begin fails++; $display("FAIL %s: the reference encoder never finished", NAME); end
+
+      // the pend flag and the block count, checked before the write has had time to land
+      guard = 0;
+      while (enc_blocks !== 32'd1 && guard < 400) begin @(negedge clk); guard++; end
+      checks += 2;
+      if (enc_blocks !== 32'd1) begin fails++; $display("FAIL %s: the encoder finished %0d blocks, want 1", NAME, enc_blocks); end
+      if (enc_drops !== 32'd0) begin fails++; $display("FAIL %s: the collector dropped %0d values it should have kept", NAME, enc_drops); end
+
+      // and the memory word at the base
+      repeat (4) @(negedge clk);
+      dbg_addr = base_try;
+      dbg_req  = 1'b1;
+      @(negedge clk);
+      dbg_req  = 1'b0;
+      repeat (4) @(negedge clk);
+
+      // THE WORD IS PACKED THE SAME WAY THE MEMORY PACKS IT: bits 7:0 the scale, then four bits per payload from bit 8.
+      want_word = '0;
+      want_word[7:0] = ref_scale;
+      for (int i = 0; i < BLOCK; i++) want_word[8 + 4*i +: 4] = ref_p[i];
+      got_word = dbg_word;
+      checks += 3;
+      // AN X AGAINST AN X IS NOT A PASS. The first version compared two unknown words and printed PASS, because `!==`
+      // says two identical unknowns are equal. An unwritten address, a truncated address or a decoder that never fired
+      // all produce X, and both sides of the comparison had it.
+      if ($isunknown(got_word)) begin
+        fails++;
+        $display("FAIL %s: the word at %0d is unknown, so the comparison proves nothing: %018h", NAME, base_try, got_word);
+      end
+      if ($isunknown(want_word)) begin
+        fails++;
+        $display("FAIL %s: the reference encoder's block is unknown: %018h", NAME, want_word);
+      end
+      if (got_word !== want_word) begin
+        fails++;
+        $display("FAIL %s: the encoded block in memory is %018h, the encoder made %018h", NAME, got_word, want_word);
+      end
+      if (enc_pend_w !== 1'b0) begin fails++; $display("FAIL %s: the block is still waiting after the write", NAME); end
+      $display("NOTE %s encoder: scale %02h, clip %0d, word %018h, blocks %0d", NAME, ref_scale, ref_clip, got_word, enc_blocks);
+      enc_en = 1'b0;
     end
 
     if (checks == 0) begin fails++; $display("FAIL %s: nothing was compared", NAME); end

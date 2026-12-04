@@ -15,7 +15,8 @@ echo "=== 1 static checks"
 ( cd ../rtl && python3 check_ports.py *.sv tb/*.sv | tail -1 && python3 check_drivers.py *.sv | tail -1 )
 # EVERY INSTANCE NAMES EVERY PORT OF ITS MODULE. This is the check that would have caught the ReLU enable reaching the
 # register file and nothing else on 2026-12-04. See board/check_instances.py.
-python3 check_instances.py | tail -1
+python3 check_instances.py
+python3 check_sources.py | tail -1
 echo "=== 2 RTL gates in simulation"
 ( cd ../rtl && ./push.sh >/dev/null 2>&1 || ./push.sh; ssh dzemi@192.168.0.50 'cmd /c "cd /d C:\Users\dzemi\fpg4\rtl && gate.bat"' 2>&1 | grep -E "PASS:|FAIL|GATES" )
 echo "=== 3 board, the full comparison"

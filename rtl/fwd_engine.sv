@@ -104,7 +104,19 @@ module fwd_engine
     output logic [31:0]             tick_eng,
     output logic [7:0]              fires,      // how many fires the sequencer issued, for the bench
     output logic [2:0]              phase,      // the sequencer phase, for the bench
-    output logic                    acc_we_seen // one pulse per accumulator write, for the bench
+    output logic                    acc_we_seen,// one pulse per accumulator write, for the bench
+
+    // ---------------------------------------------------------------- the encoder, added 2026-12-04
+    // THE ENCODER TURNS THIS LAYER'S SIXTEEN ANSWERS INTO THE NEXT LAYER'S INPUT BLOCK. It gathers from the way out, so
+    // the values it sees already have the bias, the saturation and the activation. ADR-046, and the block is only
+    // wired, not proven on silicon yet.
+    input  logic                    enc_en,     // CTRL bit 3: gather sixteen answers and encode them
+    input  logic                    enc_up,     // CTRL bit 4: the scale rule, 0 nearest, 1 at or above. ADR-032
+    input  logic [AW-1:0]           enc_base,   // where the first encoded block is written in the tile memory
+    output logic [31:0]             enc_blocks, // how many blocks the encoder finished
+    output logic [31:0]             enc_clips,  // how many of those blocks had a value above six scale units
+    output logic [31:0]             enc_drops,  // values refused because the sixteen slot buffer was full
+    output logic                    enc_pend    // a finished block is waiting to be written
 );
 
     // ------------------------------------------------------------------ the tile memory and its loader
@@ -122,6 +134,26 @@ module fwd_engine
     payload_t      rd_block_w[LANES][BLOCK];
     scale_t        rd_scale_w[LANES];
 
+    // ONE WRITE PORT, TWO OWNERS. The processing system streams weights and activations in through the bridge. The encoder
+    // writes the block it just made. The bridge wins a tie, so a download in flight is never damaged, and the encoder
+    // holds its block until the port is free. `enc_pend` is that hold, and it is readable, because a block that never
+    // lands must not be silent.
+    logic                     enc_we;
+    logic                     enc_pend_q;
+    logic [AW-1:0]            enc_idx;
+    logic                     tile_we;
+    logic [AW-1:0]            tile_addr;
+    payload_t                 tile_block[BLOCK];
+    scale_t                   tile_scale;
+    payload_t                 enc_block[BLOCK];
+    scale_t                   enc_scale;
+
+    assign enc_we     = enc_pend_q && !wr_en;
+    assign tile_we    = wr_en | enc_we;
+    assign tile_addr  = wr_en ? wr_addr : (enc_base + enc_idx);
+    assign tile_block = wr_en ? wr_block : enc_block;
+    assign tile_scale = wr_en ? wr_scale : enc_scale;
+
     dma_bridge #(.AW(AW)) u_bridge (
         .clk(clk), .clr(clr), .base_addr(base_addr), .s_valid(s_valid), .s_block(s_block), .s_scale(s_scale), .s_ready(s_ready),
         .wr_en(wr_en), .wr_addr(wr_addr), .wr_block(wr_block), .wr_scale(wr_scale), .words(words_loaded),
@@ -136,7 +168,7 @@ module fwd_engine
 
     // A DEBUG READ BORROWS ALL FIVE PORTS, and that is wired further down with the one read mux this file has.
     tile_mem_bank5 #(.DEPTH(DEPTH), .AW(AW)) u_tile (
-        .clk(clk), .wr_en(wr_en), .wr_addr(wr_addr), .wr_block(wr_block), .wr_scale(wr_scale),
+        .clk(clk), .wr_en(tile_we), .wr_addr(tile_addr), .wr_block(tile_block), .wr_scale(tile_scale),
         .rd_en(rd_en),
         .rd_addr_a(rd_addr_a),
         .rd_addr_w0(rd_addr_w[0]), .rd_addr_w1(rd_addr_w[1]),
@@ -390,6 +422,67 @@ module fwd_engine
         .clk(clk), .clr(clr), .relu_en(relu_en), .req(req_d), .req_addr(o_addr), .bias(bias_rd), .acc(acc_rd),
         .o_valid(o_valid), .o_addr(o_addr_out), .o_data(o_data));
 
+
+    // ------------------------------------------------------------------ the encoder: sixteen answers become one block
+    // WHERE THE COLLECTOR TAPS. `o_valid` is the way out telling the caller that four activated answers are on `o_data`.
+    // That is the same strobe the stream uses, so the collector adds no timing of its own. Four groups of four make the
+    // sixteen values the encoder needs, and one block covers exactly one image when the layer has sixteen outputs.
+    //
+    // THE ORDER IS THE ARRIVAL ORDER. Group zero fills slots 0 to 3, group one fills 4 to 7, and so on. The bench proves
+    // the order by feeding a second encoder the same sixteen values and comparing what landed in the memory.
+    //
+    // THE LIMIT, AND IT IS A REAL ONE. The collector takes four groups, which is sixteen answers, and it does not know
+    // where one image ends. So the encoder is only correct when the layer has EXACTLY SIXTEEN OUTPUTS: `d_n` of sixteen
+    // and `d_acc_words` of four. With eight outputs the block would hold the last eight answers of one image and the
+    // first eight of the next, and the scale would cover both. The processing system must refuse to raise `enc_en` for
+    // any other width. A ten output class layer is padded to sixteen and that is fine, a thirteen output layer is not.
+    logic                     col_full, col_start, col_send, enc_done;
+    logic signed [ACC_W-1:0]  col_q[BLOCK];
+    logic [1:0]               col_groups;
+
+    collector #(.LANES(LANES), .BLOCK(BLOCK)) u_col (
+        .clk(clk), .clr(clr | ~enc_en), .v_valid(o_valid), .v_data(o_data), .q(col_q),
+        .full(col_full), .start(col_start), .done(enc_done), .send(col_send),
+        .groups(col_groups), .drops(enc_drops));
+
+    payload_t enc_p[BLOCK];
+    scale_t   enc_scale_now;
+    logic     enc_clip_now;
+
+    enc_block #(.FMT(FMT), .LANES(BLOCK)) u_enc (
+        .clk(clk), .clr(clr), .p_exp(d_p_exp), .start(col_start), .up(enc_up), .v(col_q), .p(enc_p),
+        .scale(enc_scale_now), .clip(enc_clip_now), .nan(), .done(enc_done));
+
+    // THE BLOCK IS HELD UNTIL IT LANDS. `enc_done` latches the encoder's answer and raises `enc_pend`. `enc_we` clears
+    // the pend and advances the address, so a block is written exactly once and the next one goes to the next address.
+    // `enc_done` is applied LAST so that a block finishing on the same clock as the previous write is never lost.
+    logic [31:0] enc_blocks_q, enc_clips_q;
+
+    always_ff @(posedge clk) begin
+        if (clr) begin
+            enc_pend_q   <= 1'b0;
+            enc_idx      <= '0;
+            enc_blocks_q <= 32'd0;
+            enc_clips_q  <= 32'd0;
+            enc_scale    <= '0;
+        end else begin
+            if (enc_we) begin
+                enc_pend_q <= 1'b0;
+                enc_idx    <= enc_idx + 1'b1;
+            end
+            if (enc_done) begin
+                for (int i = 0; i < BLOCK; i++) enc_block[i] <= enc_p[i];
+                enc_scale    <= enc_scale_now;
+                enc_pend_q   <= 1'b1;
+                enc_blocks_q <= enc_blocks_q + 32'd1;
+                if (enc_clip_now) enc_clips_q <= enc_clips_q + 32'd1;
+            end
+        end
+    end
+
+    assign enc_blocks = enc_blocks_q;
+    assign enc_clips  = enc_clips_q;
+    assign enc_pend   = enc_pend_q;
 
     // THE LANE'S OWN FIRST SUM. The store read back is the accumulator store, which is one stage later. This takes the
     // lane array's output on its first write, so a wrong number here is the lane and a right number here is the store.

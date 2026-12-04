@@ -67,7 +67,19 @@ module collector
         else if (done)                                                 full <= 1'b0;
     end
 
-    assign start  = v_valid && !full && (g == 2'(LANES - 1));
+    // `START` IS REGISTERED, AND THAT IS A FAULT FOUND IN THE ENGINE, NOT A STYLE CHOICE. As a combinational pulse it
+    // rose on the very clock the sixteenth value was written into the buffer, so the encoder sampled slots 12 to 15 on
+    // the edge that was still writing them and got X. Measured in `tb_fwd_engine`: the block that reached memory had
+    // twelve good payloads and four unknowns, while the same encoder fed by hand produced all sixteen. One clock of
+    // delay costs nothing here, because the encoder takes fifty clocks and one block is one image.
+    logic start_q;
+
+    always_ff @(posedge clk) begin
+        if (clr) start_q <= 1'b0;
+        else     start_q <= v_valid && !full && (g == 2'(LANES - 1));
+    end
+
+    assign start  = start_q;
     assign send   = done && full;
     assign groups = g;
 

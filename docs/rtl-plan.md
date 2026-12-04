@@ -2421,3 +2421,79 @@ encoder lines. The 763,559 was mine and it was wrong. The fourteen bench total a
 ADR-046: `a_src` is one bit per layer. `STREAM` keeps the DMA input path. `STORE` writes the encoder's output into
 the tile memory and reads it back as the next layer's input. Zero new block RAM, one mux of 288 bits, one descriptor
 bit per layer.
+
+## 5.48 THE ENCODER IS IN THE ENGINE AND THE BLOCK REACHES MEMORY, 2026-12-04, BUILD 59
+
+### What was built
+
+| Piece | Where | State |
+| :--- | :--- | :--- |
+| `collector` instance | `fwd_engine`, taps `out_path.o_valid` / `o_data` | in the build |
+| `enc_block` instance | `fwd_engine`, fed by the collector's sixteen slots | in the build |
+| the block written into the tile memory | `enc_base + enc_idx`, through the bridge's write port, bridge wins a tie | in the build |
+| `ENC_BASE` | `0xE8`, write | in the build |
+| `ENC_BLOCKS`, `ENC_FLAGS` | `0xEC`, `0xF0`, read | in the build |
+| `enc_en`, `enc_up` | `CTRL` bits 3 and 4 | in the build |
+| the `a_src` mux | **does not exist and is not needed** | see below |
+
+### Build 59, measured
+
+| | Build 58 | Build 59 |
+| :--- | -: | -: |
+| WNS | +0.811 | **+0.327** |
+| LUT6 | 7,416 | **8,369** |
+| Block RAM | 35 | **35** |
+| DSP | 0 | **0** |
+| gate | 14 benches green | **14 benches green** |
+| silicon | 128 of 128 | **128 of 128, 206 clocks/image, waited 0** |
+
+The encoder costs 953 LUT6 and 0.484 ns of slack. Nothing was bought on the board because no firmware raises
+`enc_en` yet, and that is stated as a fact and not as a win.
+
+### The `a_src` mux does not exist, and the ADR was wrong
+
+ADR-046 said the lane's activation comes from the input stream and needs a 288 bit mux to choose between the stream and
+the encoder's output. **I wrote that from memory.** `forward_seq` reads `rd_block_a` from `tile_mem_bank5` bank A, and
+the bridge has already written the stream into that memory. The lane has never seen the stream.
+
+So the next layer's input needs no mux. The encoder writes one word, and the next run's `ac_base` points at it. **The
+layer boundary is an address.** ADR-046 carries the correction on its own face.
+
+### A real fault found by composing the blocks
+
+`collector.start` was combinational, so it rose on the very clock the sixteenth value was written into the buffer. The
+encoder sampled slots 12 to 15 on the edge that was still writing them and got X.
+
+| Evidence | Value |
+| :--- | :--- |
+| the block that reached memory | `xxxx10007531100033` |
+| the same encoder fed by hand | `753110007531100033` |
+| the collector's slots at the same moment | all sixteen correct, `39 76 159 310 ...` |
+
+The bench could not have found this with one block in isolation: `tb_collector` never reads its buffer and
+`tb_enc_block` never writes it. It took both in the same design. The fix is one flip flop: `start` is registered, so
+the encoder starts one clock after the last write. Cost, one clock in fifty, and the encoder is a fifth of an image.
+
+### Three faults of mine in this step
+
+| # | Fault | Cost |
+| :--- | :--- | :--- |
+| 1 | `collector.sv` was added to `gate.bat` and **not** to `bd_top.tcl` | one build launch and one wait, `[Synth 8-439] module 'collector' not found` |
+| 2 | the encoder's five dependencies were in **neither** tcl list | a second launch, `module 'amax16' not found`. **The same rule, twice, in one evening** |
+| 3 | the bench read past the end of the store and compared **X against X**, which `!==` calls equal | it printed PASS on a block with four unknown payloads |
+
+The answer to faults 1 and 2 is `board/check_sources.py`, in `regress.sh` stage 1. It compares `rtl/*.sv` against both
+lists and fails on any file that is in one and not the other. Two files are excluded on purpose and each says why:
+`acc48_dsp.sv` is the DSP variant the project forbids, `fwd_top_bd.v` is the block design's module reference wrapper.
+The checker was proven able to fail by deleting `collector.sv` from the tcl, and by adding an exclusion that names a
+file that does not exist.
+
+The answer to fault 3 is two guards: `$isunknown` on both sides of the comparison before any equality test.
+
+### The limit that must be enforced in firmware
+
+The collector takes four groups and does not know where an image ends. So the encoder is correct only when the layer
+has **exactly sixteen outputs**, that is `d_n` of sixteen and `d_acc_words` of four. With eight outputs the block holds
+the last eight answers of one image and the first eight of the next, and one scale covers both. A ten output class
+layer is padded to sixteen and is fine. A thirteen output layer is not. **No firmware raises `enc_en` yet, so this is a
+constraint to write into the driver before it can bite.**

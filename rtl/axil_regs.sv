@@ -30,6 +30,9 @@
 //   0x3C  OUT2      read   accumulator lane 2
 //   0x40  OUT3      read   accumulator lane 3
 //   0x44  PHASE     read   which of the six sequencer phases is running, for a stall
+//   0xE8  ENC_BASE  write  where the first encoded block is written in the tile memory
+//   0xEC  ENC_BLOCKS read  how many blocks the encoder has finished
+//   0xF0  ENC_FLAGS read   bit 0 a block is waiting to be written, bits 15:8 blocks that clipped, bits 23:16 values dropped
 //
 // THE ADDRESS PORT IS SEVEN BITS because 0x40 and 0x44 are above the sixteen word window. It was six bits, and the
 // consequence on silicon was that a read of 0x40 arrived as 0x00 and returned the identifier register.
@@ -78,6 +81,13 @@ module axil_regs
     output logic signed [8:0] d_p_exp,
     output logic        start,
     output logic        relu_en,     // CTRL bit 2, the run time activation choice
+    output logic        enc_en,      // CTRL bit 3, gather sixteen answers and encode them
+    output logic        enc_up,      // CTRL bit 4, the scale rule. ADR-032
+    output logic [AW-1:0] enc_base,  // 0xE8, where the encoded blocks go
+    input  logic [31:0] enc_blocks,  // 0xEC
+    input  logic [31:0] enc_clips,
+    input  logic [31:0] enc_drops,
+    input  logic        enc_pend_w,  // is a finished block waiting for the write port
     output logic        eng_clr,
     input  logic        busy,
     input  logic        done,
@@ -142,6 +152,7 @@ module axil_regs
     localparam logic [31:0] ID_VALUE = 32'h4650_4734;   // "FPG4"
 
     logic [31:0] regs[16];
+    logic [AW-1:0] enc_base_r;   // 0xE8, a plain register and not one of the sixteen, because the window is full
 
     // ------------------------------------------------------------------ the two handshakes
     // The address and the data of a write arrive on two channels, so the slave holds whichever came first.
@@ -227,6 +238,7 @@ module axil_regs
             bias_addr_r <= '0;
             for (int k = 0; k < LANES; k++) bias_d[k] <= '0;
             for (int i = 0; i < 16; i++) regs[i] <= '0;
+            enc_base_r <= '0;
         end else begin
             // BVALID IS HELD UNTIL BREADY. AXI requires it, and pulsing it for one clock drops the response
             // whenever the master is one cycle late. Measured on silicon: two of three hundred and seventy four store
@@ -269,6 +281,7 @@ module axil_regs
                 if (aw_addr_q == 8'hBC) img_n_r    <= w_data_q[7:0];
                 if (aw_addr_q == 8'hC0) acc_words_r <= w_data_q[AW-1:0];
                 if (aw_addr_q == 8'hDC) ro_pend     <= 1'b1;
+                if (aw_addr_q == 8'hE8) enc_base_r  <= w_data_q[AW-1:0];
                 for (int k = 0; k < LANES; k++) begin
                     if (aw_addr_q == 8'h84 + 8'd8*k) bias_d[k][31:0]          <= w_data_q;
                     if (aw_addr_q == 8'h88 + 8'd8*k) bias_d[k][ACC_W-1:32]    <= w_data_q[15:0];
@@ -303,10 +316,13 @@ module axil_regs
 
     assign o_req   = req_pend;
     assign o_addr  = regs[12][AW-1:0];
+    assign enc_base = enc_base_r;
 
     assign start    = regs[1][0];                                // held, so a driver clears it or rewrites CTRL
     assign eng_clr  = regs[1][1] | clr;
     assign relu_en  = regs[1][2];                                // CTRL bit 2: activation on. Off is a plain GEMM
+    assign enc_en   = regs[1][3];                                // CTRL bit 3: the encoder gathers and encodes
+    assign enc_up   = regs[1][4];                                // CTRL bit 4: the scale rule of the encoder, ADR-032
 
     assign d_kb      = regs[3][7:0];
     assign d_n       = regs[4][7:0];
@@ -388,6 +404,8 @@ module axil_regs
         else if (ar_addr_q == 8'hB8)      s_axil_rdata = {win_bcnt, 3'd0, win_credits, 3'd0, win_w};
         else if (ar_addr_q == 8'h78)      s_axil_rdata = {clr_pulses, start_pulses, tick_eng[7:0], tick_top[7:0]};
         else if (ar_addr_q == 8'h7C)      s_axil_rdata = first_fire;
+        else if (ar_addr_q == 8'hEC)      s_axil_rdata = enc_blocks;
+        else if (ar_addr_q == 8'hF0)      s_axil_rdata = {8'd0, enc_drops[7:0], enc_clips[7:0], 7'd0, enc_pend_w};
         else if (ar_addr_q[5:2] == 6'd0)  s_axil_rdata = ID_VALUE;
         else if (ar_addr_q[5:2] == 6'd2)  s_axil_rdata = {29'd0, acc_we_seen, done, busy};
         else if (ar_addr_q[5:2] == 6'd11) s_axil_rdata = {24'd0, fires};

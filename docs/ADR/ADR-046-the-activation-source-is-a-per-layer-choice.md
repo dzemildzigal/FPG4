@@ -71,3 +71,25 @@ write port is arbitrated, and the arbitration rule is decided separately, not he
 | the write arbitration rule between host and encoder | it needs the walk's timing first |
 | where in the tile memory an activation block lives | an address range that no weight uses, or a sixth bank |
 | whether `STORE` is fast enough at a layer boundary | layer 2 reads one block along the contraction axis instead of 49, so the walk's fixed cost dominates and it has not been measured |
+
+## Correction, 2026-12-04, same day, after reading the engine
+
+The context above says "today `a` comes from the input stream and nothing else can supply it". **That is wrong.** I
+wrote it from memory and I did not read `forward_seq.sv` before I wrote it.
+
+`forward_seq` takes `rd_block_a` and `rd_scale_a` from the **tile memory**, through `tile_mem_bank5` bank A. The bridge
+writes the stream into the tile memory first. So the activation is already read from the memory, and there is no input
+stream in the lane's path at all.
+
+What follows from the correction:
+
+| Claim above | Correct statement |
+| :--- | :--- |
+| a mux of 288 bits on the lane's `a` input | **no mux is needed.** The lane already reads `a` from memory |
+| `a_src` selects between the stream and the store | `a_src` selects **nothing in the datapath**. The next layer's input is the descriptor's `ac_base` pointing at the block the encoder wrote |
+| one descriptor bit per layer | still true, and it is the only thing that was right. Zero bits, in fact: no new field is needed |
+
+The decision itself stands and gets cheaper: the encoder writes one word into the tile memory, and the next run's
+`ac_base` points at it. The layer boundary is an address.
+
+**What was learned.** I described a datapath from memory instead of reading the file. The file is eighty lines long.
