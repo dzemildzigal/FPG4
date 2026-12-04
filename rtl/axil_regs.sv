@@ -77,6 +77,7 @@ module axil_regs
     output logic [AW-1:0] d_wc_base,
     output logic signed [8:0] d_p_exp,
     output logic        start,
+    output logic        relu_en,     // CTRL bit 2, the run time activation choice
     output logic        eng_clr,
     input  logic        busy,
     input  logic        done,
@@ -305,6 +306,7 @@ module axil_regs
 
     assign start    = regs[1][0];                                // held, so a driver clears it or rewrites CTRL
     assign eng_clr  = regs[1][1] | clr;
+    assign relu_en  = regs[1][2];                                // CTRL bit 2: activation on. Off is a plain GEMM
 
     assign d_kb      = regs[3][7:0];
     assign d_n       = regs[4][7:0];

@@ -23,6 +23,7 @@ module out_path
 )(
     input  logic                    clk,
     input  logic                    clr,
+    input  logic                    relu_en,    // the run time activation choice, see docs/ADR/ADR-044
     input  logic                    req,        // read this address and offer the four elements
     input  logic [AW-1:0]           req_addr,
     input  logic signed [ACC_W-1:0] bias[LANES],   // the bias of the four elements at this address
@@ -68,6 +69,23 @@ module out_path
         end
     end
 
+    // THE SATURATION, THEN THE ACTIVATION. The clamp comes first because the activation must never see a wrapped
+    // value: a sum that overflowed is already the largest it can be, and ReLU then keeps it.
+    logic signed [ACC_W-1:0] sat[LANES];
+    logic signed [ACC_W-1:0] act[LANES];
+
+    always_comb begin
+        for (int k = 0; k < LANES; k++) begin
+            if (sum[k] > $signed({1'b0, {ACC_W{1'b1}}}))       sat[k] = {1'b0, {ACC_W-1{1'b1}}};
+            else if (sum[k] < $signed({1'b1, {ACC_W{1'b0}}}))  sat[k] = {1'b1, {ACC_W-1{1'b0}}};
+            else                                               sat[k] = sum[k][ACC_W-1:0];
+        end
+    end
+
+    for (genvar k = 0; k < LANES; k++) begin : g_act
+        relu #(.W(ACC_W)) u_relu (.en(relu_en), .d(sat[k]), .q(act[k]));
+    end
+
     always_ff @(posedge clk) begin
         if (clr) begin
             o_valid <= 1'b0;
@@ -76,11 +94,7 @@ module out_path
         end else begin
             o_valid <= v1;
             o_addr  <= a1;
-            for (int k = 0; k < LANES; k++) begin
-                if (sum[k] > $signed({1'b0, {ACC_W{1'b1}}}))       o_data[k] <= {1'b0, {ACC_W-1{1'b1}}};
-                else if (sum[k] < $signed({1'b1, {ACC_W{1'b0}}}))  o_data[k] <= {1'b1, {ACC_W-1{1'b0}}};
-                else                                               o_data[k] <= sum[k][ACC_W-1:0];
-            end
+            for (int k = 0; k < LANES; k++) o_data[k] <= act[k];
         end
     end
 

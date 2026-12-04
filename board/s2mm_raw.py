@@ -122,64 +122,105 @@ wr(0x18, WIN_BASE)
 ab = allocate(shape=(len(acts),), dtype=np.uint8)
 ab[:] = np.frombuffer(acts, np.uint8)
 ab.flush()
-ol.dma.sendchannel.transfer(ab)
-t = time.time()
-while ((rd(0xB8) >> 8) & 0x1F) == 0:
-    if time.time() - t > 5.0:
-        raise RuntimeError("the ring never gave a first window")
 
-# ---------------------------------------------------------------- 1  the images
-t0 = time.time()
-wr(0x04, 1)
-polls = 0
-while not (rd(0x08) & 0x2):
-    polls += 1
-    if time.time() - t0 > 20.0:
-        raise RuntimeError("no done after %.3f s, status %08x" % (time.time() - t0, rd(0x08)))
-run_time = time.time() - t0
-cycles, nbytes = rd(0xA8), rd(0x50)
-waited, idle = rd(0xC4), rd(0xC8)
 
-# ---------------------------------------------------------------- 2  the read out, five writes and one poll
-# THE TRANSFER IS ARMED BEFORE THE FABRIC IS TOLD TO WALK, so the first word does not wait for the channel.
-dwr(S2MM_DMASR, 0x1000)                    # clear any stale completion, it is write one to clear
-t1 = time.time()
-dwr(S2MM_DA, phys)
-dwr(S2MM_LENGTH, NWORDS * 4)
-wr(RO_GO, 1)
-for _ in range(2000000):
-    if drd(S2MM_DMASR) & 0x1000:
-        break
-read_time = time.time() - t1
-st = drd(S2MM_DMASR)
-if st & 0x70:
-    raise RuntimeError("the S2MM transfer failed: status 0x%08x" % st)
-dwr(S2MM_DMASR, 0x1000)
-# THE CACHE MUST BE INVALIDATED BEFORE THE BUFFER IS READ, AND THE HP PORTS DO NOT DO IT FOR US.
-#
-# The high performance ports write straight to DRAM and do not snoop the ARM caches. The processor had cached lines of the
-# buffer, so a read returned the OLD bytes for the lines it held and the new bytes for the lines it did not. Measured: nine
-# of one hundred and twenty eight images matched, the words were right and the numbers were wrong. PYNQ's own
-# `recvchannel.wait()` calls this; a raw driver has to do it itself.
-buf.invalidate()
-sent = rd(RO_SENT)
+# ---------------------------------------------------------------- one whole pass over the images
+# THE SAME CODE RUNS TWICE, once with the activation off and once with it on. One build, two personalities, and both are
+# compared against the Python model element by element. CTRL bit 2 is the activation, docs/ADR/ADR-044.
+def run_pass(relu_on):
+    wr(0x04, 2)                         # clear the engine state and its counters
+    wr(0x04, 0)
+    wr(0x18, WIN_BASE)
+    ol.dma.sendchannel.transfer(ab)     # the ring needs its activations again, the last pass consumed them
+    t = time.time()
+    while ((rd(0xB8) >> 8) & 0x1F) == 0:
+        if time.time() - t > 5.0:
+            raise RuntimeError("the ring never gave a first window")
+
+    t0 = time.time()
+    wr(0x04, 1 | (0x4 if relu_on else 0x0))
+    polls = 0
+    while not (rd(0x08) & 0x2):
+        polls += 1
+        if time.time() - t0 > 20.0:
+            raise RuntimeError("no done after %.3f s, status %08x" % (time.time() - t0, rd(0x08)))
+    run_time = time.time() - t0
+    cycles = rd(0xA8)
+    waited = rd(0xC4)
+
+    # THE TRANSFER IS ARMED BEFORE THE FABRIC IS TOLD TO WALK, so the first word does not wait for the channel.
+    dwr(S2MM_DMASR, 0x1000)             # clear any stale completion, it is write one to clear
+    t1 = time.time()
+    dwr(S2MM_DA, phys)
+    dwr(S2MM_LENGTH, NWORDS * 4)
+    wr(RO_GO, 1)
+    for _ in range(2000000):
+        if drd(S2MM_DMASR) & 0x1000:
+            break
+    read_time = time.time() - t1
+    st = drd(S2MM_DMASR)
+    if st & 0x70:
+        raise RuntimeError("the S2MM transfer failed: status 0x%08x" % st)
+    dwr(S2MM_DMASR, 0x1000)
+    # THE CACHE MUST BE INVALIDATED BEFORE THE BUFFER IS READ, AND THE HP PORTS DO NOT DO IT FOR US.
+    #
+    # The high performance ports write straight to DRAM and do not snoop the ARM caches. The processor had cached lines of
+    # the buffer, so a read returned the OLD bytes for the lines it held and the new bytes for the lines it did not.
+    # Measured: nine of one hundred and twenty eight images matched, the words were right and the numbers were wrong.
+    # PYNQ's own `recvchannel.wait()` calls this; a raw driver has to do it itself.
+    buf.invalidate()
+    sent = rd(RO_SENT)
+    print("PASS relu %d: stream bytes %d, credits %d, words sent %d"
+          % (int(relu_on), rd(0x50), (rd(0xB8) >> 8) & 0x1F, sent))
+    res = [int(v) - (1 << 32) if int(v) & 0x80000000 else int(v) for v in np.asarray(buf)]
+    return res, run_time, read_time, cycles, waited, sent, polls, st
+
+
+# ---------------------------------------------------------------- 1  the images, activation off
+res_raw, run_time, read_time, cycles, waited, sent, polls, st = run_pass(False)
 print("READOUT words %d want %d %s, fabric counted %d %s, status 0x%08x"
       % (NWORDS, IMAGES * N, "MATCH" if NWORDS == IMAGES * N else "MISMATCH",
          sent, "MATCH" if sent == NWORDS else "MISMATCH", st))
-res = [int(v) - (1 << 32) if int(v) & 0x80000000 else int(v) for v in np.asarray(buf)]
 
-ok, bad = 0, []
-for i in range(IMAGES):
-    got = res[i * N:(i + 1) * N]
-    if got == wants[i]:
-        ok += 1
-    else:
-        bad.append(i)
+# ---------------------------------------------------------------- 2  the same images, activation on
+wants_relu = [[0 if v < 0 else v for v in row] for row in wants]
+res_relu, _, _, _, _, _, _, _ = run_pass(True)
 
-print("\n1 RESULTS %d of %d images match their own model answer" % (ok, IMAGES))
-for i in bad[:3]:
-    print("   image %d got  %s" % (i, res[i * N:(i + 1) * N]))
-    print("   image %d want %s" % (i, wants[i]))
+
+def compare(res, want, label):
+    ok, bad = 0, []
+    for i in range(IMAGES):
+        if res[i * N:(i + 1) * N] == want[i]:
+            ok += 1
+        else:
+            bad.append(i)
+    print("%s %d of %d images match their own model answer" % (label, ok, IMAGES))
+    for i in bad[:3]:
+        print("   image %d got  %s" % (i, res[i * N:(i + 1) * N]))
+        print("   image %d want %s" % (i, want[i]))
+    return ok
+
+
+ok_raw  = compare(res_raw,  wants,      "ACTIVATION OFF")
+ok_relu = compare(res_relu, wants_relu, "ACTIVATION ON ")
+
+# THE GUARD THAT MAKES THIS TEST MEAN SOMETHING. If no element is negative the two passes are identical and comparing them
+# proves nothing about the activation. The count must be large.
+neg = sum(1 for row in wants for v in row if v < 0)
+diff = sum(1 for a, b in zip(res_raw, res_relu) if a != b)
+print("NEGATIVE elements in the model %d, elements the activation changed on the wire %d" % (neg, diff))
+
+fails = []
+if ok_raw != IMAGES:
+    fails.append("activation off: %d of %d" % (ok_raw, IMAGES))
+if ok_relu != IMAGES:
+    fails.append("activation on: %d of %d" % (ok_relu, IMAGES))
+if neg < 100:
+    fails.append("only %d negative elements, the test proves nothing" % neg)
+if diff != neg:
+    fails.append("the activation changed %d elements, the model says %d" % (diff, neg))
+
+print("\n1 RESULTS %s" % ("PASS, the fabric matches Python bit for bit with the activation off and on" if not fails else "FAIL " + ", ".join(fails)))
 print("\n2 PROCESSING %.4f s for %d images, one start, %d polls" % (run_time, IMAGES, polls))
 print("   %.0f images per second, %.2f us per image" % (IMAGES / run_time, run_time / IMAGES * 1e6))
 print("   engine %d clocks, %.1f per image, waited %d clocks for the stream (%.0f per cent)"

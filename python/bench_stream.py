@@ -40,9 +40,24 @@ def encode_image(img):
 
 def main():
     rng = np.random.default_rng(20261201)
-    # Positive weights and positive activations, so the reduction cannot cancel: a wrong block cannot hide behind a
-    # small sum.
+    # HALF THE WEIGHTS ARE NEGATIVE, AND THAT IS A DELIBERATE CHANGE OF 2026-12-04.
+    #
+    # The first version drew strictly positive weights and activations, so that the reduction could not cancel and a
+    # wrong block could not hide behind a small sum. That property cost the fixture its other job: every one of the two
+    # thousand and forty eight answers came out positive, so the activation block could not be seen at all, and a
+    # comparison with the activation on would have passed against a block that does nothing. Measured, the model's
+    # answers ran from 25 to 44 with zero negatives.
+    #
+    # A mixed sign store gives both jobs at once. The answers stay large because the weights stay large, so a wrong
+    # block still cannot hide, and several hundred answers are negative, so the activation is observable. The script
+    # refuses to write the files unless the count of negative answers is high.
+    # THE SIGN IS CHOSEN BY OUTPUT COLUMN AND NOT AT RANDOM, so the fixture always has both. A random sign per weight
+    # gave two thousand and forty eight negative answers out of two thousand and forty eight, because every activation
+    # is positive and the column sums happened to land on one side. A fixture that cannot show the activation keeping a
+    # value cannot test the activation. Columns zero to seven are positive, columns eight to fifteen are negative, so
+    # exactly half of every image's answers are negative by construction and ReLU must zero exactly those.
     W = rng.integers(1, 2200, size=(K, N), dtype=np.int64)
+    W[:, N // 2:] = -W[:, N // 2:]
     wc, ws, _ = F.encode_blocks_t(W, P_W, "nearest", FMT)
 
     # THE WEIGHTS GO FIRST, so the ring has room above them. Address zero is weight block zero.
@@ -75,6 +90,15 @@ def main():
     # the wrong window would pass.
     same = sum(1 for i in range(1, IMAGES) if wants[i] == wants[i - 1])
     distinct = len({tuple(w) for w in wants})
+    flat = [v for w in wants for v in w]
+    neg = sum(1 for v in flat if v < 0)
+    smallest = min(abs(v) for v in flat)
+    print("ANSWERS %d elements, %d negative, smallest magnitude %d, largest %d"
+          % (len(flat), neg, smallest, max(abs(v) for v in flat)))
+    if neg < 400:
+        raise SystemExit("bench_stream: only %d negative answers, the activation cannot be tested" % neg)
+    if smallest < 16:
+        raise SystemExit("bench_stream: an answer of %d is too small to separate a one code error" % smallest)
     print("STORE %d blocks, %d bytes" % (len(lines), len(lines) * 17))
     print("ACTS %d images, %d bytes, %d bytes per image" % (IMAGES, IMAGES * KB * 17, KB * 17))
     print("WANTS %d lines, %d distinct, %d equal to the line before" % (len(wants), distinct, same))

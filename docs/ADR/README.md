@@ -61,6 +61,7 @@ the option set and the reason for waiting are not lost. It is not a decision.
 | 041 | [The memory streams from DDR](ADR-041-the-memory-streams-from-ddr.md) | E, engine | storage, memory | **Decided** | 2026-11-26 | BRAM holds one tile, DDR holds the store and the state, a bridge moves tiles |
 | 042 | [The PS sets up and leaves](ADR-042-the-ps-sets-up-and-leaves.md) | E, engine | scope, control | **Decided** | 2026-11-26 | the PS writes the descriptor list and stops. softmax moves to the fabric after the first board run |
 | 043 | [What is ours and what is not](ADR-043-what-is-ours-and-what-is-not.md) | E, record | claims, literature | **Accepted** | 2026-11-27 | three classes: ours, not ours, and unverified. No novelty claim is made for an unverified item |
+| 044 | [The activation is a block with a run time enable](ADR-044-the-activation-is-a-block-with-a-run-time-enable.md) | E, engine | datapath, scope | **Accepted** | 2026-12-04 | ReLU is its own file, one per lane, after the saturating bias add. CTRL bit 2 chooses it. Saturation first, then activation. One build proves both personalities on the board |
 
 ## What is not recorded here
 

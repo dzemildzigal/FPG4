@@ -70,6 +70,7 @@ module fwd_engine
     input  logic [7:0]              d_img_n,
     input  logic [AW-1:0]           d_acc_words,  // accumulator words one image uses, for the offset of the next one
     output logic                    run_done,    // one clock per finished run, for the ring
+    input  logic                    relu_en,     // the run time activation choice
     input  logic                    start,
     output logic                    busy,
     output logic                    done,
@@ -386,7 +387,7 @@ module fwd_engine
     end
 
     out_path #(.AW(AW), .LANES(LANES)) u_out (
-        .clk(clk), .clr(clr), .req(req_d), .req_addr(o_addr), .bias(bias_rd), .acc(acc_rd),
+        .clk(clk), .clr(clr), .relu_en(relu_en), .req(req_d), .req_addr(o_addr), .bias(bias_rd), .acc(acc_rd),
         .o_valid(o_valid), .o_addr(o_addr_out), .o_data(o_data));
 
 

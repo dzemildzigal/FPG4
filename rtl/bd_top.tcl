@@ -40,7 +40,7 @@ puts "STEP compile order"
 add_files -norecurse [list \
     $root/fpg4_pkg.sv $root/payload_dec.sv $root/payload_carry16.sv $root/align_shift.sv \
     $root/scale_prod.sv $root/term_mul.sv $root/acc48.sv $root/block_sum_tree.sv $root/lane.sv \
-    $root/lane_array.sv $root/tile_mem.sv $root/tile_mem_bank5.sv $root/axis_block_asm.sv $root/out_stream.sv $root/dma_bridge.sv $root/forward_seq.sv $root/acc_store.sv \
+    $root/lane_array.sv $root/tile_mem.sv $root/tile_mem_bank5.sv $root/axis_block_asm.sv $root/out_stream.sv $root/relu.sv $root/dma_bridge.sv $root/forward_seq.sv $root/acc_store.sv \
     $root/out_path.sv $root/fwd_engine.sv $root/axis_gearbox.sv $root/axil_regs.sv $root/fwd_top.sv \
     $root/fwd_top_bd.v ]
 update_compile_order -fileset sources_1

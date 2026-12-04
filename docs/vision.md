@@ -48,7 +48,7 @@ bench. A bigger module imports the smaller ones and adds nothing else.
 | Memory | `tile_mem`, `tile_mem_bank5`, `acc_store` | yes |
 | Host path | `axis_block_asm`, `dma_bridge`, `out_stream`, `axil_regs` | yes |
 | Encoder | `amax16`, `mag48`, `norm_window`, `payload_quant`, `scale_snap` | yes |
-| Non-linear | not built | per architecture |
+| Non-linear | `relu` | per architecture |
 | Sequencer | `forward_seq`, `fwd_engine` | **the seam** |
 
 The seam is the sequencer and the non-linear block. A convolution, a recurrent
@@ -61,7 +61,7 @@ memory does not care. The host path does not care.
 | Phase | Goal | Ends when |
 | :--- | :--- | :--- |
 | **P0 done** | one lane array, one layer, accumulators out by DMA | 128 of 128 images match the Python model. Done |
-| **P1** | activation in the fabric | a 784 by 16 ReLU result from the board matches Python element by element, not by argmax |
+| **P1 done** | activation in the fabric | a 784 by 16 ReLU result from the board matches Python element by element, not by argmax. Done 2026-12-04, build 58, 128 of 128 with the activation on and 128 of 128 with it off |
 | **P2** | more than one layer, loop or chain | the 784-16-16-10 logits from the board match Python, then argmax accuracy matches at 96.96 on MNIST |
 | **P3** | loss and accuracy in the fabric | the loss and the accuracy of one batch match Python |
 | **P4** | training, piece by piece | one weight gradient matches the Python integer model bit for bit, then one whole step does |
@@ -96,10 +96,10 @@ produces a design that cannot be connected.
 | :--- | :--- |
 | Lane array, 4 lanes | 206 clocks per image, 435,418 images/s compute, 344,590 end to end |
 | Answers right, 128 images | 128 of 128 |
-| Area, build 57 | 7,297 LUT6, 6,927 flip flops, 31 block RAM, **0 DSP** |
-| Worst slack | +0.620 ns at 100 MHz |
+| Area, build 58 | 7,416 LUT6, 6,976 flip flops, 35 block RAM, **0 DSP** |
+| Worst slack | +0.811 ns at 100 MHz |
 | Floats in the training loop | 0, proven by `python/audit_float.py` |
-| Non-linear block in the fabric | **none** |
+| Non-linear block in the fabric | **ReLU, CTRL bit 2, bit identical to Python** |
 | Encoder wired in | **no** |
 | Layers in the fabric | **one**, 784 by 16 |
 | Training blocks in SystemVerilog | **none** |

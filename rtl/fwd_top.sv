@@ -157,6 +157,7 @@ module fwd_top
     logic          run_done;
     logic [15:0]   win_bcnt;
     logic [4:0]    win_n, win_credits, win_w;
+    logic          relu_en;                      // CTRL bit 2, the activation choice the user sets at run time
 
     axil_regs #(.AW(AW), .LANES(LANES)) u_regs (
         .clk(clk), .clr(clr),
@@ -168,7 +169,7 @@ module fwd_top
         .s_axil_rdata(s_axil_rdata), .s_axil_rresp(s_axil_rresp), .s_axil_rvalid(s_axil_rvalid),
         .s_axil_rready(s_axil_rready),
         .d_kb(d_kb), .d_n(d_n), .d_m(d_m), .d_ac_base(d_ac_base), .d_wc_base(d_wc_base), .d_p_exp(d_p_exp),
-        .start(start), .eng_clr(eng_clr), .busy(busy), .done(done), .acc_we_seen(acc_we_seen), .fires(fires), .phase(phase),
+        .start(start), .relu_en(relu_en), .eng_clr(eng_clr), .busy(busy), .done(done), .acc_we_seen(acc_we_seen), .fires(fires), .phase(phase),
         .st_we(st_we), .st_addr(st_addr), .st_data(st_data),
         .o_req(o_req), .o_addr(o_addr), .o_data(o_data), .o_valid(o_valid), .words_loaded(words_loaded),
         .st_pulses(st_pulses), .acc_bytes(acc_bytes),
@@ -248,6 +249,7 @@ module fwd_top
         .idle_cycles(idle_cycles), .noreq_cycles(noreq_cycles),
         .tick32(tick32), .last_run_at(last_run_at), .done_at(done_at), .ac_base_dbg(ac_base_dbg),
         .d_kb(d_kb), .d_n(d_n), .d_m(d_m), .d_ac_base(d_ac_base), .d_wc_base(d_wc_base), .d_p_exp(d_p_exp),
+        .relu_en(relu_en),
         .start(start), .busy(busy), .done(done),
         .bw_en(bw_en), .bw_addr(bw_addr), .bw_data(bw_data),
         .o_req(eng_req), .o_addr(eng_addr), .o_valid(o_valid), .o_addr_out(o_addr_out), .o_data(o_data),

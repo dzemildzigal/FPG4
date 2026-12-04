@@ -2217,3 +2217,69 @@ per block it saves are worth nothing until the engine asks for more than 5 bytes
 plainly because they are kept only as the two halves of the same next job, eight lanes, which needs 0.4375 blocks per
 clock and 7.44 bytes per clock. Everything measured today is in the table above, so the decision to keep or revert is
 his and it rests on numbers, not on my word.
+
+## 5.45 THE ACTIVATION IS IN THE FABRIC AND BIT IDENTICAL TO PYTHON, 2026-12-04
+
+### What was built
+
+| Piece | File | State |
+| :--- | :--- | :--- |
+| the ReLU block | `rtl/relu.sv` | new, 3 ports, one AND per bit, no flip flop |
+| its place in the chain | `rtl/out_path.sv` | after the saturating bias add, before the output register |
+| the choice | `CTRL` bit 2 at `0x04` | one build proves both personalities |
+| the record | `docs/ADR/ADR-044` | accepted |
+| the model | `python/relu_vectors.py` | 2,540 rows, signed meaning taken before the model |
+| the bench | `rtl/tb/tb_relu.sv` | vectors, a self written model, and a deliberate wrong reference |
+
+### The numbers
+
+| | build 57 | **build 58** |
+| :--- | -: | -: |
+| LUT6 | 7,297 | **7,416** |
+| flip flops | 6,927 | **6,976** |
+| block RAM | 31 | **35** |
+| DSP | 0 | **0** |
+| WNS at 100 MHz | +0.620 ns | **+0.811 ns** |
+| benches green | 10 | **11**, 516,922 checks |
+| board, activation off | 128 of 128 | **128 of 128** |
+| board, activation on | not possible | **128 of 128** |
+| negative answers in the fixture | 0 | **1,024 of 2,048** |
+| answers the activation changed on the wire | 0 | **1,024** |
+| end to end | 344,590 images/s | **348,617 images/s** |
+
+Both passes match the Python integer model element by element, not by an error count. The activation changed exactly
+the elements the model says are negative, and no others.
+
+### Three faults of mine, in the order they were found
+
+**1  The fixture could not see the activation, and I nearly shipped a test that could not fail.** The streaming
+fixture drew strictly positive weights and activations on purpose, so a wrong block could not hide behind a small
+sum. Every one of the 2,048 answers came out between 25 and 44, all positive. A comparison with the activation on
+would have passed against a block that does nothing. The fixture now takes its sign by output column: columns zero
+to seven positive, eight to fifteen negative. Measured after: 1,024 negative, smallest magnitude 26, 128 distinct
+images. `python/bench_stream.py` refuses to write the files if fewer than 400 answers are negative.
+
+**2  My vector file fed unsigned values above two to the forty seventh into a signed model.** Ninety six rows
+disagreed and the bench's own guard found it: the file said the value passes through, the model said zero. Every row
+now takes its signed meaning first.
+
+**3  The ReLU enable reached the register file and NOTHING ELSE.** `fwd_top.sv` holds two instances that both begin
+`.start(start), .eng_clr(eng_clr)`, and my edit matched the register file. The engine's new `relu_en` port was left
+out. An unconnected input reads as zero, so synthesis removed the activation as dead logic, and the board returned
+the raw accumulators with the bit set. **Measured: 0 of 128 with the activation on, and the count of LUT6 was
+identical to build 57 to the digit, which is the signature of dead logic.** The gate was green and the build was
+clean. Nothing but silicon could see it.
+
+### The guard that now catches it
+
+`board/check_instances.py`: every instance in `rtl/*.sv` and `rtl/*.v` must name every port of its module, and may
+not name one the module does not declare. Proven against the fault itself, twice:
+
+| Put back | The guard printed |
+| :--- | :--- |
+| the missing `.relu_en` | `MISSING fwd_top.sv:241 u_engine of fwd_engine does not name: relu_en` |
+| `.done` misspelt `.dnne` | `MISSING ... does not name: done` and `EXTRA ... names ports the module does not declare: dnne` |
+
+It runs in `board/regress.sh` stage 1, next to the two existing static checks. Its own first two versions were wrong
+and would have passed a broken design: one mixed two strings and saw ten instances where the design has twenty nine,
+and one missed every port with an unpacked dimension. Both faults are written in its comments.
