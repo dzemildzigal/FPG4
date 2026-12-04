@@ -5,6 +5,7 @@ the work that follows it.
 
 | Document | Content | Status |
 | :--- | :--- | :--- |
+| `vision.md` | The target: a user picks the lane count, the non-linear block and the output form, and synthesis builds the accelerator for that choice. Six phases, each ended by a number. The layers that every architecture reuses, and the two that are architecture specific | Active |
 | `engine.md` | What FPG4 is: a general purpose FP4 GEMM engine for inference and training. The model is a test fixture. The cost scoreboard, and the figure of merit | Active |
 | `spec.md` | The format, the scale algebra, and the integer datapath. Authority for numbers | Active. Version 0.13. The layer accumulator is decided: 48 bits, point at `min(y)` of the layer, and a fixed `24.24` for the experiments. Section 5.7 states the width rule with the distance term |
 | `datapath.md` | One GEMM, stage by stage, from the payload codes to the encoded result. Widths, LUT counts, and what is decided | Active |
