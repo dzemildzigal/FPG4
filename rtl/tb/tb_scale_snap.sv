@@ -24,12 +24,13 @@ module tb_scale_snap
   scale_t                  code;
   logic                    out_valid;
 
-  scale_snap #(.FMT(FMT), .P_EXP(P_EXP)) dut (.clk(clk), .in_valid(in_valid), .amax(amax), .up(up),
+  logic signed [8:0] pe_r;   // DECLARED BEFORE THE INSTANCE, or it is implicitly declared there and this is a duplicate
+  scale_snap #(.FMT(FMT)) dut (.clk(clk), .in_valid(in_valid), .p_exp(pe_r), .amax(amax), .up(up),
                                                .code(code), .out_valid(out_valid));
 
   always #5 clk = ~clk;
 
-  int          fd, n, vup, vcode, checks = 0, fails = 0;
+  int          fd, n, vup, vcode, vpe, checks = 0, fails = 0;
   logic [47:0] vamax;
 
   initial begin
@@ -38,10 +39,11 @@ module tb_scale_snap
     @(negedge clk);
     in_valid = 1'b1;
     while (!$feof(fd)) begin
-      n = $fscanf(fd, "%h %d %h\n", vamax, vup, vcode);
-      if (n == 3) begin
+      n = $fscanf(fd, "%h %d %h %d\n", vamax, vup, vcode, vpe);
+      if (n == 4) begin
         amax = vamax;
         up   = (vup != 0);
+        pe_r = 9'(vpe);
         repeat (3) @(negedge clk);          // three stages
         checks += 3;
         if (out_valid !== 1'b1) begin

@@ -22,6 +22,11 @@ import fixp
 import intmodel as im
 
 OUT = pathlib.Path(__file__).resolve().parent.parent / "rtl" / "tb"
+# MORE THAN ONE POINT, since 2026-12-04. The file used to be made at one point and the bench ran that one point only,
+# which hid a real fault: a block of zeros took a code that moved with the point instead of code zero, and at the single
+# point the vectors used the two answers happened to be equal. Four points per format, above and below the vectors'
+# original point, so the class of fault cannot come back unseen.
+POINTS = {"UE6M2": (24, 40, 44, 62), "UE5M3": (8, 24, 28, 46)}
 POINT = {"UE6M2": 40, "UE5M3": 24}
 SEED = 20261129
 WIN_MASK = 0x7FF
@@ -84,14 +89,15 @@ def make(fmt):
     lines = []
     vals = values()
     total = 0
-    for up in (0, 1):
-        ref = fixp.scale_code(np.array(vals, dtype=np.int64), fmt, POINT[fmt], rule="up" if up else "nearest")
-        for a, r in zip(vals, ref):
-            got = snap(int(a), fmt, POINT[fmt], up)
-            if got != int(r):
-                raise AssertionError(f"{fmt} up={up} amax={int(a)}: model {got} against reference {int(r)}")
-            lines.append(f"{int(a):012x} {up} {got:02x}")
-            total += 1
+    for pe in POINTS[fmt]:
+        for up in (0, 1):
+            ref = fixp.scale_code(np.array(vals, dtype=np.int64), fmt, pe, rule="up" if up else "nearest")
+            for a, r in zip(vals, ref):
+                got = snap(int(a), fmt, pe, up)
+                if got != int(r):
+                    raise AssertionError(f"{fmt} pe={pe} up={up} amax={int(a)}: model {got} against reference {int(r)}")
+                lines.append(f"{int(a):012x} {up} {got:02x} {pe}")
+                total += 1
     path = OUT / f"vec_snap_{fmt}.txt"
     path.write_text("\n".join(lines) + "\n")
     print(f"vec_snap_{fmt}.txt  {total} values, model agrees with fixp.scale_code on every one")

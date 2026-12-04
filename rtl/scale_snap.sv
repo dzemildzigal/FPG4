@@ -8,7 +8,7 @@
 // saturate at six. The reference is `python/fixp.py` `scale_code`, and `python/scale_snap_vectors.py` proves this
 // block agrees with it on 20,286 values per format before it writes a single vector line.
 //
-// THE RULE. A scale code c means the scale `S(c) = N << sh` with `N = 2^M + m` and `sh = e + SH0 - P_EXP`. The
+// THE RULE. A scale code c means the scale `S(c) = N << sh` with `N = 2^M + m` and `sh = e + SH0 - p_exp`. The
 // encoder asks for the code whose `6 S` is closest to `amax`:
 //
 //     nearest:  the code whose midpoint to its neighbour is above amax, and a tie takes the EVEN code
@@ -40,11 +40,14 @@
 module scale_snap
   import fpg4_pkg::*;
 #(
-    parameter scale_fmt_e        FMT   = SCALE_UE6M2,   // the scale format of the layer
-    parameter logic signed [8:0] P_EXP = 9'sd62         // the raw exponent sum of the layer point
+    parameter scale_fmt_e        FMT   = SCALE_UE6M2    // the scale format of the layer
 )(
     input  logic                    clk,
     input  logic                    in_valid,   // 1 when amax and up carry a block
+    // THE LAYER POINT IS A PORT AND NOT A PARAMETER, since 2026-12-04. The engine holds it in a register at 0x20 and
+    // hands the same value to the lanes, so a constant here would let the encoder and the multiplier disagree about
+    // which point the numbers are at. The parameter was a constant and the encoder could not be wired into a run.
+    input  logic signed [8:0]       p_exp,      // the raw exponent sum of the layer point
     input  logic [ACC_W-1:0]        amax,       // the largest magnitude of the block, unsigned
     input  logic                    up,         // 0 = nearest to amax/6, 1 = at or above amax/6
     output scale_t                  code,       // the 8 bit scale code, 255 is never produced
@@ -97,12 +100,14 @@ module scale_snap
     logic        [ACC_W-1:0] r_amax;
     logic        [5:0]       r_b;
     logic                    r_up, r_v1;
+    logic                    r_z1, r_z2;    // an all zero block, carried down the pipeline beside its own value
 
     always_ff @(posedge clk) begin
         r_amax <= amax;
         r_b    <= b;
         r_up   <= up;
         r_v1   <= in_valid;
+        r_z1   <= (amax == '0);
     end
 
     // ================================================================== stage two: the window with two room bits
@@ -153,6 +158,7 @@ module scale_snap
         r_sh   <= sh;
         r_up2  <= r_up;
         r_v2   <= r_v1;
+        r_z2   <= r_z1;
     end
 
     assign out_valid = r_v2;
@@ -201,13 +207,20 @@ module scale_snap
     assign man   = carry ? 3'd0 : 3'(cnt);
 
     logic signed [10:0] e;                                  // the exponent field before saturation
-    assign e = 11'(r_sh) - 11'(SH0) + 11'(P_EXP) + 11'(carry);
+    assign e = 11'(r_sh) - 11'(SH0) + 11'(p_exp) + 11'(carry);
 
     // The code is the exponent field above the mantissa, `code = e * 2^M + man`. An exponent field of zero is a
     // legal field, so only a field BELOW zero saturates at zero; anything past 254 saturates at 254. Code 255 is
     // the NaN code and this block never produces it, because the scale of a real block is never a NaN.
+    // A BLOCK OF ZEROS TAKES CODE ZERO, WHATEVER THE POINT IS. The eleven bits of `fw` are zero and every rung test
+    // fails, so the ladder says "rung zero", but the exponent field still carried p_exp and the code came out at
+    // `p_exp - 40` steps instead of zero. At the point the vectors were made at, that difference is invisible: the
+    // field was zero there and the saturation hid the fault. At any point above it the same block returned a code
+    // sixteen steps up. Measured on the encoder bench, block 41: code 0x10 where the model says 0x00.
+    // It matters because `layer_point` SKIPS blocks whose code is zero, so a dead block with a live code drags the
+    // point of the whole layer with it.
     logic [14:0] raw;
-    assign raw = (e < 11'sd0) ? 15'd0 : (15'(e) << M) + 15'(man);
+    assign raw = r_z2 ? 15'd0 : ((e < 11'sd0) ? 15'd0 : (15'(e) << M) + 15'(man));
 
     always_comb begin
         if (raw > 15'd254) code = 8'd254;

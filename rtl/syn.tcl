@@ -14,7 +14,13 @@ set OUT [file normalize "./out_syn"]
 file mkdir $OUT
 # Every block in this directory, so a new file needs no edit here. The testbenches live in tb/ and are not
 # read, and the top is chosen on the command line.
-set _src [glob -nocomplain *.sv]
+# BENCHES LIVE IN tb/ AND ARE NOT READ. Copies of four old benches sat in this directory and the glob picked them up, so
+# `synth_design` failed on `foreach` loops written for a simulator. A build that fails on a file nobody wants is a build
+# that wastes an hour, so the filter is here and not in the operator's head.
+set _src {}
+foreach _f [glob -nocomplain *.sv] {
+  if {![string match "tb_*" [file tail $_f]]} { lappend _src $_f }
+}
 read_verilog -sv $_src
 # -max_dsp 0 is a project rule, not a preference: the datapath must hold zero DSP48E1 slices. This
 # makes the tool prove it instead of letting a multiply fall into one.

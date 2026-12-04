@@ -62,6 +62,7 @@ the option set and the reason for waiting are not lost. It is not a decision.
 | 042 | [The PS sets up and leaves](ADR-042-the-ps-sets-up-and-leaves.md) | E, engine | scope, control | **Decided** | 2026-11-26 | the PS writes the descriptor list and stops. softmax moves to the fabric after the first board run |
 | 043 | [What is ours and what is not](ADR-043-what-is-ours-and-what-is-not.md) | E, record | claims, literature | **Accepted** | 2026-11-27 | three classes: ours, not ours, and unverified. No novelty claim is made for an unverified item |
 | 044 | [The activation is a block with a run time enable](ADR-044-the-activation-is-a-block-with-a-run-time-enable.md) | E, engine | datapath, scope | **Accepted** | 2026-12-04 | ReLU is its own file, one per lane, after the saturating bias add. CTRL bit 2 chooses it. Saturation first, then activation. One build proves both personalities on the board |
+| 045 | [The layer point is a port, not a parameter](ADR-045-the-layer-point-is-a-port.md) | E, engine | datapath, scope | **Accepted** | 2026-12-04 | `p_exp` is an input on `scale_snap` and `payload_quant`. The parameter is deleted so one point has one source. The vector files carry the point per line, and the sweep that became possible found that a block of zeros returned a code that moved with the point |
 
 ## What is not recorded here
 

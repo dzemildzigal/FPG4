@@ -26,7 +26,7 @@ module tb_payload_quant
   payload_t                p;
   logic                    clip, nan, out_valid;
 
-  payload_quant #(.FMT(FMT), .P_EXP(P_EXP)) dut (.clk(clk), .in_valid(in_valid), .v(v), .code(code),
+  payload_quant #(.FMT(FMT)) dut (.clk(clk), .in_valid(in_valid), .p_exp(P_EXP), .v(v), .code(code),
                                                   .p(p), .clip(clip), .nan(nan), .out_valid(out_valid));
 
   always #5 clk = ~clk;

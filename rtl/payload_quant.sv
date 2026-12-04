@@ -13,7 +13,7 @@
 // whole block in one clock.
 //
 // THE RULE, exactly. Let `S` be the scale in accumulator units, `S = N << sh` with `N = 2^M + m` and
-// `sh = e + off - bias - M - P_EXP`. The payload grid is the eight magnitudes h/2 for h in {0,1,2,3,4,6,8,12},
+// `sh = e + off - bias - M - p_exp`. The payload grid is the eight magnitudes h/2 for h in {0,1,2,3,4,6,8,12},
 // and each of them means the value (h/2) * S. The nearest one to |v| wins, and a tie goes to the LOWER code.
 // `python/fixp.py` computes the same rule in integers and `python/payload_quant_vectors.py` computes it in exact
 // fractions. The fractions are the reference of this block.
@@ -43,11 +43,13 @@
 module payload_quant
   import fpg4_pkg::*;
 #(
-    parameter scale_fmt_e        FMT   = SCALE_UE6M2,   // the scale format of the layer
-    parameter logic signed [8:0] P_EXP = 9'sd62         // the raw exponent sum of the layer point
+    parameter scale_fmt_e        FMT   = SCALE_UE6M2    // the scale format of the layer
 )(
     input  logic                    clk,
     input  logic                    in_valid,   // 1 when v and code carry a value
+    // THE LAYER POINT IS A PORT AND NOT A PARAMETER, the same change as `scale_snap`, 2026-12-04. The encoder and the
+    // lanes must read the same point or the payload codes describe a different scale from the one the multiplier uses.
+    input  logic signed [8:0]       p_exp,      // the raw exponent sum of the layer point
     input  logic signed [ACC_W-1:0] v,          // the value at the point of its layer
     input  scale_t                  code,       // the 8 bit scale code of its block
     output payload_t                p,          // the 4 bit payload code, sign in bit 3
@@ -63,8 +65,8 @@ module payload_quant
     logic [ACC_W-1:0] mag;
     mag48 u_mag (.v(v), .mag(mag));
 
-    logic signed [11:0] sh;                 // the shift, e + SH0 - P_EXP, and it can be negative
-    assign sh = signed'({6'd0, (12'(code) >> M)}) + signed'(SH0 - P_EXP);
+    logic signed [11:0] sh;                 // the shift, e + SH0 - p_exp, and it can be negative
+    assign sh = signed'({6'd0, (12'(code) >> M)}) + signed'(SH0 - p_exp);
 
     // The normaliser takes a seven bit shift, so the worst case is clamped. Every real point lands inside.
     logic signed [6:0] sft;

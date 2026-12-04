@@ -2283,3 +2283,68 @@ not name one the module does not declare. Proven against the fault itself, twice
 It runs in `board/regress.sh` stage 1, next to the two existing static checks. Its own first two versions were wrong
 and would have passed a broken design: one mixed two strings and saw ten instances where the design has twenty nine,
 and one missed every port with an unpacked dimension. Both faults are written in its comments.
+
+## 5.46 THE ENCODER BLOCK: SIXTEEN ANSWERS BECOME ONE BLOCK, 2026-12-04
+
+### What exists now and what does not
+
+| Piece | State |
+| :--- | :--- |
+| `rtl/enc_block.sv` | **built and gated.** 16 answers in, 16 payload codes, 1 scale code and a clip flag out |
+| Its bench, both formats | **128 blocks, 2,433 checks each, 0 failures**, including a rejected wrong reference |
+| Its vectors | `python/enc_block_vectors.py`, coming from `fixp.scale_code` and `fixp.payload_codes` |
+| Wired into `fwd_engine` | **NOT DONE.** No instance in the engine, no collector, no write into the tile memory, no second layer |
+
+The block is the piece the wiring needs. The wiring itself is the next job and it is not started, so nothing about
+a second layer is claimed here.
+
+### The composition
+
+| Step | Block | Clocks |
+| :--- | :--- | -: |
+| the largest magnitude of the sixteen | `amax16` | 16 |
+| the scale code | `scale_snap` | 4 |
+| the sixteen payload codes | `payload_quant` | 16, pipelined |
+| hand over | the walk | 3 |
+| **one block** | | **about 40** |
+
+One block per image at four lanes is one block every 206 clocks, so the encoder is under a fifth of the run.
+
+### Measured out of context, `xc7z020clg400-1`, `-max_dsp 0`
+
+| | |
+| :--- | -: |
+| LUT6 | **907** |
+| flip flops | **1,105** |
+| DSP, block RAM | **0, 0** |
+| worst path at the 8 ns target | 10.606 ns, **21 failing endpoints**, logic 3.233 ns of it and route 7.373 ns |
+| logic levels | 10 |
+
+**The timing number is not a promise.** An out of context synthesis of one small block estimates routing with
+nothing placed around it, and 70 per cent of that path is that estimate. The only trustworthy number will be the
+worst slack of the top level build once the block is instantiated. What is real is the 3.2 ns of logic, and the
+first version had 9.45 ns of it over sixteen levels because the sixteen to one value mux fed a block in the same
+clock. One register in front of the blocks took the mux out and the levels halved.
+
+### Two faults of mine, and one real fault in an old block
+
+**1  `scale_snap` returned a wrong code for a block of zeros, and its gate could not see it.** At the single point
+its vectors were made at, a zero block's code was zero by accident of saturation. At any point above it the same
+block returned a code sixteen steps up. Measured: block 41 wanted `0x00` and got `0x10`. The model always said
+zero, because a dead block must take the code that `layer_point` skips. The fix carries a zero flag down the
+pipeline beside its own value. Its vectors now sweep four points per format and the file carries the point on every
+line, which is what made the fault visible at all. ADR-045.
+
+**2  My vector generator wrote values that do not fit the accumulator.** At a point of 62 the clipping row used
+`1 << 59`, fifty nine bits, and the writer masked it to forty eight bits and wrote zero. The vector then said "a
+huge value, clip, scale `0xfe`" and carried a zero, and four rows failed that were the file's fault. Every value is
+now asserted against the accumulator range before it is written.
+
+**3  `syn.tcl` globbed `*.sv` and picked up four stale benches** that had been sitting in `rtl/` since before the
+benches moved to `tb/`. Synthesis failed on a `foreach` loop written for a simulator, and the operator had to know
+that the file was not wanted. The glob now excludes `tb_*` and the stale copies are deleted from the build host.
+
+### The gate
+
+Thirteen benches, **763,559 checks, 0 failures.** `ENC_BLOCK UE6M2` and `ENC_BLOCK UE5M3` joined the list, and
+`check_instances.py` passes on 30 instances.
