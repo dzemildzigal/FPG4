@@ -2587,3 +2587,94 @@ is a guess.**
 | silicon, encoder | 64 of 128 blocks | **128 of 128 blocks** |
 
 The bitstream is `4d1d8f6b1f68…`.
+
+## 5.50 THE ENCODER AT THE RATE OF ITS FEED, BUILD 61, 2026-12-05
+
+### The problem this section answers
+
+Build 60 measured one block every **53 clocks** while the read out offers one block every **28 clocks**. The collector
+refused half its groups. The fix in build 60 was back pressure, which is correct and costs read out time. This section
+asks whether the encoder can be made fast enough that no back pressure is needed at all.
+
+### Where the 53 clocks went
+
+| Phase | Clocks | Why | Did the arithmetic force it? |
+| :--- | -: | :--- | :--- |
+| IDLE, CLEAR, AGO | 3 | register loads | no |
+| AMAX | **16** | one magnitude unit, one value per clock | **no, a maximum of sixteen has no chain** |
+| WAITA, SNAP, WAITS | 5 | handshakes and a four clock pipeline | no |
+| QUANT | **16** | one quantiser, one value per clock | **yes, one unit is one value per clock** |
+| DONE | ~13 | counts its own returning payloads | no |
+
+Two phases carried the serial shape. Only one of them needed it.
+
+### The six shapes, measured out of context on xc7z020clg400-1 with `-max_dsp 0`
+
+`UNITS` is how many magnitudes are taken at once. `QUNITS` is how many quantisers exist.
+
+| UNITS | QUNITS | clocks per block | LUT6 | FF | worst path | levels |
+| -: | -: | -: | -: | -: | -: | -: |
+| 1 | 1 | 53 | 907 | 1,105 | 10.606 ns | 10 |
+| 4 | 1 | — | 1,567 | 1,280 | — | — |
+| **4** | **2** | **22** | **2,196** | **1,360** | **9.468 ns** | **18** |
+| 8 | 2 | 17 | 2,575 | 1,550 | 13.184 ns | 32 |
+| 16 | 2 | 15 | 4,074 | 1,950 | 25.175 ns | 65 |
+| 4 | 4 | 14 | 2,878 | 1,484 | 9.468 ns | 18 |
+
+**The chosen shape is `UNITS=4, QUNITS=2`.** It is the smallest area that beats the 28 clock feed, and it shares the
+smallest path with the four quantiser shape, which costs 682 more LUT for two clocks nobody needs. Sixteen units was the
+obvious "make it parallel" answer and it is the worst of the six: **4,074 LUT6 and a 25 nanosecond path**, because the
+final tree of sixteen forty eight bit comparators has no register in it.
+
+### The two mistakes that cost 1,289 LUT6 and two builds
+
+**1. A dynamic index built a sixteen to one mux where a four to one was meant.** `v[step * UNITS + u]` cannot be proven
+in range by synthesis, so it built sixteen to one for every unit. Measured: 2,027 LUT6 and a worst path of 16.719 ns over
+40 levels. Writing the same select as a loop over the legal steps, `for (st_i = 0; st_i < STEPS; st_i++) if (step ==
+st_i) pick = v[st_i * UNITS + u];`, gives the mux its true size. The same mistake in `enc_block`'s quantiser select,
+`val[ci + k]`, was fixed the same way.
+
+**2. The final tree shared a clock with the last comparison.** Moving the tree to its own clock costs one clock per block
+and takes four levels out of the path.
+
+### The result on silicon, build 61
+
+| | Build 60, back pressure only | Build 61, fast encoder |
+| :--- | -: | -: |
+| blocks encoded | 128 | **128** |
+| groups accepted | 512 | **512** |
+| values dropped | 0 | **0** |
+| blocks lost | 0 | **0** |
+| the stream against Python | 128 of 128 | **128 of 128** |
+| blocks against Python | 3 of 3 read back | **3 of 3 read back** |
+| read out, 2,048 results | 163 us | **102 us** |
+| read out with the encoder off | 77 us | **77 us** |
+| the run | 26,368 clocks, waited 0 | **26,368 clocks, waited 0** |
+
+| Build | WNS | LUT6 | BRAM | DSP | silicon |
+| :--- | -: | -: | -: | -: | :--- |
+| 59 | +0.327 | 8,369 | 35 | 0 | 128 of 128, encoder 64 of 128 blocks |
+| 60 | +0.513 | 8,398 | 35 | 0 | 128 of 128, encoder 128 of 128 blocks |
+| **61** | **+0.203** | **9,550** | **35** | **0** | **128 of 128, encoder 128 of 128 blocks** |
+
+**The cost is +1,152 LUT6 in the built design, not the +765 I quoted.** The out of context block grew by 1,289 and the
+built design absorbed 137 of it. WNS fell by 0.310 ns. The bitstream is `c6e7083a44ee…`.
+
+### What is not explained, and must be measured before it is claimed
+
+The read out with the encoder on costs 102 us against 77 us with it off. That is **25 us over 512 addresses**, or about
+4.9 clocks an address, and the encoder's 22 clocks per block should fit inside the 28 clock feed with no stall at all.
+Drops are zero, so nothing is refused. **The residual is unexplained and I do not claim a mechanism for it.** The next
+step is a counter of the clocks the read out spends with `stall` high, read at a new register. A number without a cause
+is not a finding.
+
+### Back pressure stays
+
+`out_stream.stall` is kept. 22 clocks against a 28 clock feed is six clocks of margin, and a margin that is not
+monitored is not a margin. With `stall` in place a slower encoder can only slow the read out, never lose a block.
+
+### One rule that came out of it
+
+**A MULTIPLEXER'S SIZE IS DECIDED BY WHAT SYNTHESIS CAN PROVE, NOT BY WHAT THE ARITHMETIC MEANS.** An index expression
+with a multiplication inside it, or an offset added to a register, is a full range mux until it is written as a loop over
+the legal values.

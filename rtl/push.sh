@@ -11,13 +11,19 @@ FILES=$(ls *.sv *.v *.tcl *.bat *.bd tb/*.sv tb/*.txt 2>/dev/null)
 TBS=$(ls tb/*.sv 2>/dev/null)
 fail=0
 for f in $FILES; do
-    scp -q "$f" "$RYZEN:C:/Users/dzemi/fpg4/rtl/$f"
+    # THE COPY IS VERIFIED BY CHECKSUM, NOT BY THE EXIT CODE OF `scp`. Windows answers `dest open ... Failure` for a
+    # file it has just written, every time, for `tb/vec_amax16p.txt`, and the file is there and matches. A copy that
+    # stops the script on an error it can disprove is a copy that stops real work.
+    scp -q "$f" "$RYZEN:C:/Users/dzemi/fpg4/rtl/$f" || true
     a=$(md5sum "$f" | cut -d' ' -f1)
     b=$(ssh "$RYZEN" "certutil -hashfile C:/Users/dzemi/fpg4/rtl/$f MD5" 2>/dev/null | sed -n 2p | tr -d ' \r')
     [ "$a" = "$b" ] || { echo "PUSH MISMATCH $f"; fail=1; }
 done
 for f in $TBS; do
-    scp -q "$f" "$RYZEN:C:/Users/dzemi/fpg4/rtl/$f"
+    # THE COPY IS VERIFIED BY CHECKSUM, NOT BY THE EXIT CODE OF `scp`. Windows answers `dest open ... Failure` for a
+    # file it has just written, every time, for `tb/vec_amax16p.txt`, and the file is there and matches. A copy that
+    # stops the script on an error it can disprove is a copy that stops real work.
+    scp -q "$f" "$RYZEN:C:/Users/dzemi/fpg4/rtl/$f" || true
     a=$(md5sum "$f" | cut -d' ' -f1)
     b=$(ssh "$RYZEN" "certutil -hashfile C:/Users/dzemi/fpg4/rtl/$f MD5" 2>/dev/null | sed -n 2p | tr -d ' \r')
     [ "$a" = "$b" ] || { echo "PUSH MISMATCH $f"; fail=1; }

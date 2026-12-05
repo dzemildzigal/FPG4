@@ -40,6 +40,8 @@ module tb_enc_block
 
     int checks = 0;
     int errors = 0;
+    int clk_sum = 0;
+    int clk_max = 0;
     int blocks = 0;
     int clips = 0;
     int noclips = 0;
@@ -77,6 +79,10 @@ module tb_enc_block
                 $display("FAIL: block %0d never finished", blocks);
                 errors++;
             end
+            // CLOCKS PER BLOCK IS MEASURED, NOT ADDED UP FROM THE STATE LIST. The whole point of the parallel shapes is
+            // the rate, and the rate is the one number a state machine description cannot be trusted to give.
+            clk_sum += t + 1;
+            if ((t + 1) > clk_max) clk_max = t + 1;
         end
         check("scale", {56'd0, scale}, {56'd0, sabotage ? (want_scale + 8'd1) : want_scale}, sabotage);
         if (!sabotage && (scale !== want_scale)) begin
@@ -173,6 +179,10 @@ module tb_enc_block
             end
         end
 
+        // THE RATE, PRINTED WITH THE RESULT. One block every `clk_max` clocks worst case, and the read out offers one
+        // block every twenty eight clocks. A `clk_max` above twenty eight means the collector must refuse groups.
+        $display("%s RATE %0d clocks per block worst, %0d mean, feed offers 28",
+                 NAME, clk_max, clk_sum / blocks);
         if (errors == 0) begin
             $display("%s PASS: %0d blocks, %0d checks, 0 failures (including the injected one)",
                      NAME, blocks, checks);

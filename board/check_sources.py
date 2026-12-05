@@ -15,6 +15,7 @@ bench, and benches live in `tb/` where neither list looks.
 
 Exit 0 and one line when every file is in both. Exit 1 with the exact names when it is not.
 """
+import glob
 import os
 import re
 import sys
@@ -71,6 +72,29 @@ def main():
     findings = []
 
     # AN EXCLUSION THAT NO LONGER EXISTS IS ALSO A FAULT, because the reason in the dict then describes nothing.
+    # A BENCH THE GATE RUNS MUST BE A BENCH THE GATE COMPILES. `gate.bat` holds two lists: the files handed to `xvlog`
+    # and the tops handed to `xelab` and `xsim`. `tb_amax16p.sv` went into the second and not the first, so the gate ran
+    # and printed `Cannot find design unit work.tb_amax16p`. That is the same fault as a source file missing from a build
+    # script, one level down, and it cost a thirteen minute gate run.
+    #
+    # THE RULE IS ABOUT THE TOPS THE GATE RUNS AND NOT ABOUT EVERY FILE IN tb/. Several benches are compiled on their own
+    # by a one block synthesis run and are not part of this gate, and demanding them here would be a rule that is wrong
+    # on the day it is written.
+    gate_text = open(GATE).read()
+    xvlog_line = next((l for l in gate_text.splitlines() if "call xvlog.bat" in l), "")
+    loop_line = next((l for l in gate_text.splitlines() if "for %%T in (" in l), "")
+    # THE NAMES ARE READ FROM THE `for %%T in (...)` LIST AND THE FILES FROM THE `xvlog` LINE. Reading both from the whole
+    # file made the rule unable to fail: the top `tb_amax16p` is named on the loop line, so a bench missing from the
+    # compile line still looked present, and removing it from the compile line changed nothing. A test that cannot fail
+    # is not a test.
+    wanted = set(re.findall(r"\b(tb_\w+)\b", loop_line.split("in (", 1)[1])) if "in (" in loop_line else set()
+    for f in sorted(glob.glob(os.path.join(ROOT, "tb", "tb_*.sv"))):
+        body = open(f, errors="replace").read()
+        tops = set(re.findall(r"^\s*module\s+(tb_\w+)", body, re.M))
+        if tops & wanted and ("tb\\" + os.path.basename(f)) not in xvlog_line:
+            findings.append("%s defines %s, which the gate runs, and the file is not on the xvlog line of gate.bat"
+                            % (os.path.basename(f), ", ".join(sorted(tops & wanted))))
+
     for name in sorted(EXCLUDE):
         if not os.path.exists(os.path.join(ROOT, name)):
             findings.append("EXCLUDE names a file that does not exist: %s" % name)
