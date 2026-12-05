@@ -39,6 +39,7 @@ D_IMG_N, D_ACC_WORDS = 0xBC, 0xC0
 RO_GO, RO_STATE, RO_SENT = 0xDC, 0xE0, 0xE4
 ENC_BASE_REG, ENC_BLOCKS, ENC_FLAGS = 0xE8, 0xEC, 0xF0
 ENC_DROPS, ENC_GROUPS, ENC_LOST = 0xF4, 0xF8, 0xFC
+RO_STALLS = 0x90
 DBG_ADDR, DBG_WORD0, DBG_WORD1, DBG_WORD2 = 0x5C, 0x60, 0x64, 0x68
 NWORDS = IMAGES * ACC_WORDS * 4
 
@@ -262,4 +263,10 @@ print("2 TIMING encoder on: %d clocks, waited %d, %.0f images per second over th
       % (cycles_e, waited_e, IMAGES / run_time_e))
 print("3 TIMING plain pass: %d clocks, waited %d, %.0f images per second over the run"
       % (cycles, waited, IMAGES / run_time))
-print("4 READ OUT %.6f s for %d results" % (read_time_e, NWORDS))
+# THE STALL COUNTER, THE ONE NUMBER BUILD 61 COULD NOT EXPLAIN. It counts clocks the read out held its address because
+# the encoder's sixteen slot buffer was full. Every one of those clocks is time the encoder took from the read out and
+# nothing else. It is read here, before any other pass can clear it.
+stalls_e = rd(RO_STALLS)
+print("4 STALLS encoder on %d clocks (%.1f us at 100 MHz), %.1f clocks per block of the 28 the feed offers"
+      % (stalls_e, stalls_e * 0.01, stalls_e / float(IMAGES)))
+print("5 READ OUT %.6f s for %d results with the encoder on" % (read_time_e, NWORDS))

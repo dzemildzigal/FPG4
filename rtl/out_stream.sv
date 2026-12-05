@@ -53,7 +53,12 @@ module out_stream
     input  logic                    m_ready,
 
     output logic                    busy,
-    output logic [31:0]             sent            // words sent since `clr`, for the register file
+    output logic [31:0]             sent,           // words sent since `clr`, for the register file
+    // CLOCKS SPENT WAITING FOR THE ENCODER. Build 61 measured the read out at 102 us with the encoder on and 77 us with
+    // it off, and 25 us of that had no cause: no group was refused, so no number in the design could say whether the
+    // wait was real or a measurement artefact. This counter is the cause. A stall costs exactly one of these clocks per
+    // clock it holds, so `stalls` times 10 ns is the time the encoder took away from the read out, and nothing else.
+    output logic [31:0]             stalls
 );
 
     // ------------------------------------------------------------------ the state
@@ -72,6 +77,7 @@ module out_stream
     logic [1:0]         lane;             // which of the four words is on the stream
     logic signed [ACC_W-1:0] hold[LANES]; // the answer, held while it is sent
     logic [31:0]        sent_q;
+    logic [31:0]        stalls_q;
 
     // NO MULTIPLY IN THIS BLOCK. `img_n * acc_words` is two variables, so the synthesiser built a DSP48 for it and the
     // area report read one digital signal processor where the rule is zero. A counter per image removes it, and the
@@ -105,6 +111,7 @@ module out_stream
             o_addr <= '0;
             m_valid <= 1'b0;
             sent_q  <= 32'd0;
+            stalls_q <= 32'd0;
             for (int k = 0; k < LANES; k++) hold[k] <= '0;
         end else begin
             o_req <= 1'b0;                       // it is a one clock pulse, so it is cleared every clock and set below
@@ -129,6 +136,8 @@ module out_stream
                         o_req  <= 1'b1;
                         o_addr <= addr;
                         st     <= WAIT;
+                    end else begin
+                        stalls_q <= stalls_q + 32'd1;   // one clock held, one count
                     end
                 end
 
@@ -175,6 +184,7 @@ module out_stream
     end
 
     assign busy  = (st != IDLE);
-    assign sent  = sent_q;
+    assign sent   = sent_q;
+    assign stalls = stalls_q;
 
 endmodule

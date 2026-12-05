@@ -33,6 +33,7 @@
 //   0xE8  ENC_BASE  write  where the first encoded block is written in the tile memory
 //   0xEC  ENC_BLOCKS read  how many blocks the encoder has finished
 //   0xF0  ENC_FLAGS read   bit 0 a block is waiting to be written, bits 15:8 blocks that clipped, bits 23:16 values dropped
+//   0x90  RO_STALLS read  clocks the read out held its address because the encoder was busy
 //   0xF4  ENC_DROPS read   the drop counter at full width. The eight bits in ENC_FLAGS truncate, and the first board run
 //                          read thirty three where the truth was unknown
 //   0xF8  ENC_GROUPS read  how many groups the collector accepted, so a block shortfall names its cause
@@ -93,6 +94,7 @@ module axil_regs
     input  logic [31:0] enc_drops,
     input  logic [31:0] enc_groups,
     input  logic [31:0] enc_lost,
+    input  logic [31:0] ro_stalls,
     input  logic        enc_pend_w,  // is a finished block waiting for the write port
     output logic        eng_clr,
     input  logic        busy,
@@ -412,6 +414,7 @@ module axil_regs
         else if (ar_addr_q == 8'h7C)      s_axil_rdata = first_fire;
         else if (ar_addr_q == 8'hEC)      s_axil_rdata = enc_blocks;
         else if (ar_addr_q == 8'hF0)      s_axil_rdata = {8'd0, enc_drops[7:0], enc_clips[7:0], 7'd0, enc_pend_w};
+        else if (ar_addr_q == 8'h90)      s_axil_rdata = ro_stalls;
         else if (ar_addr_q == 8'hF4)      s_axil_rdata = enc_drops;
         else if (ar_addr_q == 8'hF8)      s_axil_rdata = enc_groups;
         else if (ar_addr_q == 8'hFC)      s_axil_rdata = enc_lost;

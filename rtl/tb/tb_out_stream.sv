@@ -46,11 +46,13 @@ module tb_out_stream
 
   logic        busy;
   logic [31:0] sent;
+  logic        stall_in = 1'b0;      // the encoder is busy, so the walk holds its address
+  logic [31:0] stalls_w;
 
   int checks = 0, fails = 0;
 
   out_stream #(.AW(AW), .LANES(LANES)) dut (
-      .clk(clk), .clr(clr), .start(start), .stall(1'b0), .img_n(img_n), .acc_words(acc_words),
+      .clk(clk), .clr(clr), .start(start), .stall(stall_in), .stalls(stalls_w), .img_n(img_n), .acc_words(acc_words),
       .o_req(o_req), .o_addr(o_addr), .o_valid(o_valid), .o_data(o_data),
       .m_valid(m_valid), .m_data(m_data), .m_last(m_last), .m_ready(m_ready),
       .busy(busy), .sent(sent));
@@ -165,6 +167,27 @@ module tb_out_stream
     end
     $display("NOTE %s %0d words in %0d ns, %0.2f clocks per address, %0d crosses of tlast",
              NAME, nwords, t_last - t0, real'(t_last - t0) / 10.0 / real'(NIMG * WORDS), nlast);
+
+    // THE STALL COUNTER IS CHECKED, NOT JUST CONNECTED. With no stall it must read zero, and with the stall held for
+    // exactly twenty clocks it must read exactly twenty. A counter that is wired but never compared is a counter that
+    // reports whatever it likes, and the number it reports is the one thing this build is trying to explain.
+    checks++;
+    if (stalls_w !== 32'd0) begin
+      fails++;
+      $display("FAIL %s: the stall counter reads %0d with no stall", NAME, stalls_w);
+    end
+    clr = 1'b1; @(negedge clk); clr = 1'b0; @(negedge clk);
+    start    = 1'b1; @(negedge clk); start = 1'b0;
+    stall_in = 1'b1;
+    repeat (20) @(negedge clk);
+    stall_in = 1'b0;
+    repeat (4) @(negedge clk);
+    checks++;
+    if (stalls_w !== 32'd20) begin
+      fails++;
+      $display("FAIL %s: the stall counter reads %0d after twenty clocks of stall, want 20", NAME, stalls_w);
+    end
+    $display("NOTE %s stall counter reads %0d after twenty clocks of stall", NAME, stalls_w);
 
     if (fails == 0) $display("OUT_STREAM PASS: %0d words, %0d checks, 0 failures", nwords, checks);
     else            $display("OUT_STREAM FAIL: %0d checks, %0d failures", checks, fails);

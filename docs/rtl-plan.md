@@ -2678,3 +2678,56 @@ monitored is not a margin. With `stall` in place a slower encoder can only slow 
 **A MULTIPLEXER'S SIZE IS DECIDED BY WHAT SYNTHESIS CAN PROVE, NOT BY WHAT THE ARITHMETIC MEANS.** An index expression
 with a multiplication inside it, or an offset added to a register, is a full range mux until it is written as a loop over
 the legal values.
+
+## 5.51 THE STALL COUNTER NAMES THE 25 US, BUILD 62, 2026-12-05
+
+### What was asked
+
+Build 61 left 25 us of read out time with no cause. `RO_STALLS` at `0x90` counts clocks the read out holds its address
+because the collector is full. One clock of stall is one clock the encoder took and nothing else.
+
+### What the counter says on silicon
+
+| | Value |
+| :--- | -: |
+| stalls, encoder on | **2,413 clocks** |
+| stalls in time at 100 MHz | **24.1 us** |
+| the unexplained read out difference | **25 us** |
+| stalls per block | **18.9 clocks** of the 128 blocks |
+| stalls, encoder off | 0 |
+
+**The 25 us is 24.1 us of stall and nothing else.** The counter cost about 40 LUT6 and one register address.
+
+| Build | WNS | LUT6 | BRAM | DSP |
+| :--- | -: | -: | -: | -: |
+| 61 | +0.203 | 9,550 | 35 | 0 |
+| **62** | **+0.161** | **9,638** | **35** | **0** |
+
+Bitstream `ca6c2f17c0b0…`. 15 benches green, `tb_out_stream` now checks the counter twice: zero with no stall, and
+exactly twenty after twenty clocks of stall.
+
+### The claim I got wrong, corrected here
+
+Section 5.50 says the read out offers one block every **28 clocks** and the encoder needs 22, so no stall was expected.
+The measured stall is 18.9 clocks per block, so that reasoning was wrong even though every number in it was right.
+
+**The four groups of a block arrive back to back, not spread over the block's period.** The fourth group fills the
+collector, and it stays full until the encoder answers. So the read out waits for the encoder on **every** block, and
+the stall equals the encoder's own time, not the difference between two rates. A rate comparison was the wrong model.
+
+The same arithmetic from the other side agrees: the read out with the encoder on is 101 us, of which 24.1 us is stall, so
+the walk alone is 77 us for 512 addresses, which is 15 clocks an address. Fifteen clocks an address is a **60 clock**
+block, so the encoder at 22 clocks has plenty of average headroom and still stalls, because the queue it feeds holds
+exactly one block.
+
+### The fix this points to, and its cost
+
+| Option | Stall | LUT6 | FF | Note |
+| :--- | -: | -: | -: | :--- |
+| leave it | 24.1 us | 0 | 0 | correct, no block ever lost, read out only |
+| **collector holds two blocks** | **0** | ~20 | **+768** | the read out never waits, 60 clocks of average headroom absorbs 22 |
+| encoder at `QUNITS=4` | ~11 us | **+682** | +124 | measured 2,878 LUT6 against 2,196, same 9.468 ns path |
+| encoder at `QUNITS=4` and two blocks | 0 | +682 | +892 | both |
+
+**A second block of buffer is the cheap answer and it is not built.** It changes a block that is proven on silicon, so it
+waits for a decision rather than being slipped in.
