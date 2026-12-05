@@ -2497,3 +2497,93 @@ has **exactly sixteen outputs**, that is `d_n` of sixteen and `d_acc_words` of f
 the last eight answers of one image and the first eight of the next, and one scale covers both. A ten output class
 layer is padded to sixteen and is fine. A thirteen output layer is not. **No firmware raises `enc_en` yet, so this is a
 constraint to write into the driver before it can bite.**
+
+## 5.49 THE ENCODER ON SILICON, AND THE TWO FAULTS THE BOARD FOUND, 2026-12-04, BUILD 60
+
+### Result
+
+`board/enc_run.py` runs one pass with the encoder off, the same pass with it on, reads three blocks back out of the
+tile memory over AXI, and encodes the same sixteen answers with `fixp.encode` in Python.
+
+| Check | Value |
+| :--- | :--- |
+| the stream, encoder off | **128 of 128** images match Python |
+| the stream, encoder on | **128 of 128** images match Python |
+| `ENC_BLOCKS` | **128** of 128 |
+| `ENC_GROUPS` | **512**, which is every group the read out offers |
+| `ENC_DROPS` | **0** |
+| `ENC_LOST` | **0** |
+| block image 0 in memory | `000000007777777716` |
+| Python for image 0 | `000000007777777716` |
+| image 64 | `000000006776767716`, match |
+| image 127 | `000000007766667717`, match |
+| blocks that clipped | **66 of 128**, and Python says the same |
+
+The block in the tile memory is the block Python makes from the same sixteen answers, on silicon, at three images
+spread across the batch. **This is the first end to end proof that the encoder works in the machine.**
+
+### Fault 1: the encoder was slower than the read out, and half the blocks were lost
+
+| Counter | First run |
+| :--- | -: |
+| blocks | 64 of 128 |
+| groups accepted | 256 of 512 |
+| values dropped | 1,024 |
+| blocks written but zero in memory | 64 |
+
+The read out offers one group every **10.4 clocks**. The encoder needs **about 50 clocks** per block. So while it was
+working, four groups arrived and were refused. One block in two came out, and the blocks that did come out were correct,
+which is why the first comparison passed on image 0 and failed on 64 and 127.
+
+**The fix is back pressure.** `out_stream` gained a `stall` input. While the collector is full it keeps its address and
+asks again later. It costs nothing when the encoder is off, because the collector is held cleared then.
+
+| Effect of back pressure | Before | After |
+| :--- | -: | -: |
+| blocks | 64 | **128** |
+| values dropped | 1,024 | **0** |
+| read out time, 2,048 results | 77 us | **163 us** |
+| the run itself | 26,368 clocks | **26,368 clocks, unchanged** |
+
+That is the honest price: the read out takes twice as long when the encoder is on, because a block takes four groups
+and a block cannot be made faster than fifty clocks. The run does not change, because the read out is not on the
+critical path of the run.
+
+### Fault 2: I named a new port `hold` in a file that already had a `hold` array
+
+Synthesis failed on eight lines at once, `cannot index into non-array type logic for 'hold'`. The port became `stall`.
+
+### Fault 3: an eight bit counter in a register map that needed thirty two
+
+`ENC_FLAGS` carried the drop counter in eight bits. The first board run read `0x21`, that is thirty three values, and
+there was no way to tell thirty three from nine hundred and eighty one, which is what the truth was. Three registers
+now carry the full width: `0xF4 ENC_DROPS`, `0xF8 ENC_GROUPS`, `0xFC ENC_LOST`.
+
+**A rule that came out of it: a counter in a register map is as wide as the thing it counts, or the report it produces
+is a guess.**
+
+### The register map, complete for the encoder
+
+| Address | Name | Direction | Meaning |
+| :--- | :--- | :--- | :--- |
+| `0x04` bit 3 | `enc_en` | write | gather and encode |
+| `0x04` bit 4 | `enc_up` | write | the scale rule, 0 nearest, 1 at or above. **The board run used 0 and 66 of 128 blocks clipped** |
+| `0xE8` | `ENC_BASE` | write | where the first block goes in the tile memory |
+| `0xEC` | `ENC_BLOCKS` | read | blocks finished |
+| `0xF0` | `ENC_FLAGS` | read | bit 0 pending, 15:8 clips, 23:16 drops, **truncated** |
+| `0xF4` | `ENC_DROPS` | read | values refused, full width |
+| `0xF8` | `ENC_GROUPS` | read | groups accepted, full width |
+| `0xFC` | `ENC_LOST` | read | blocks overwritten before they were written |
+
+### Build 60, measured
+
+| | Build 59 | Build 60 |
+| :--- | -: | -: |
+| WNS | +0.327 | **+0.513** |
+| LUT6 | 8,369 | **8,398** |
+| Block RAM | 35 | **35** |
+| DSP | 0 | **0** |
+| silicon, plain pass | 128 of 128 | **128 of 128** |
+| silicon, encoder | 64 of 128 blocks | **128 of 128 blocks** |
+
+The bitstream is `4d1d8f6b1f68…`.

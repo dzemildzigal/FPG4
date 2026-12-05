@@ -37,5 +37,8 @@ ssh xilinx@192.168.0.123 'echo xilinx | sudo -S -i bash -c "cd /home/xilinx/fpg4
 echo "=== REGRESSION DONE"
 
 # 7  the results come out by DMA, and every image is compared
-echo "=== 7/7 s2mm_raw.py ==="
+echo "=== 7/8 enc_run.py ==="
+BOARD "cd /home/xilinx/fpg4 && timeout 320 python3 -u enc_run.py 2>&1 | grep -E 'ENCODER|COUNTERS|PLAIN|ENCODED|yes|NO'"
+
+echo "=== 8/8 s2mm_raw.py ==="
 BOARD "cd /home/xilinx/fpg4 && timeout 320 python3 -u s2mm_raw.py 2>&1 | grep -E 'RESULTS|per second|per result|the two together|READOUT|fabric walk'"

@@ -116,6 +116,9 @@ module fwd_engine
     output logic [31:0]             enc_blocks, // how many blocks the encoder finished
     output logic [31:0]             enc_clips,  // how many of those blocks had a value above six scale units
     output logic [31:0]             enc_drops,  // values refused because the sixteen slot buffer was full
+    output logic [31:0]             enc_groups, // how many groups the collector accepted, so a shortfall names itself
+    output logic [31:0]             enc_lost,   // blocks the encoder finished while the previous one was still unwritten
+    output logic                    enc_hold,   // the collector is full, so the read out must wait
     output logic                    enc_pend    // a finished block is waiting to be written
 );
 
@@ -456,7 +459,17 @@ module fwd_engine
     // THE BLOCK IS HELD UNTIL IT LANDS. `enc_done` latches the encoder's answer and raises `enc_pend`. `enc_we` clears
     // the pend and advances the address, so a block is written exactly once and the next one goes to the next address.
     // `enc_done` is applied LAST so that a block finishing on the same clock as the previous write is never lost.
-    logic [31:0] enc_blocks_q, enc_clips_q;
+    logic [31:0] enc_blocks_q, enc_clips_q, enc_groups_q, enc_lost_q;
+
+    // A GROUP IS COUNTED WHEN IT IS ACCEPTED, so `groups` times one quarter of the block is the number of blocks the
+    // collector should have produced. Without it a shortfall is a number with no cause: the first board run reported
+    // sixty four blocks where the read out offered five hundred and twelve groups, and there was no counter that could
+    // say whether the groups never arrived or were refused.
+    always_ff @(posedge clk) begin
+        if (clr)                              enc_groups_q <= 32'd0;
+        else if (o_valid && enc_en && !col_full) enc_groups_q <= enc_groups_q + 32'd1;
+    end
+    assign enc_groups = enc_groups_q;
 
     always_ff @(posedge clk) begin
         if (clr) begin
@@ -464,6 +477,7 @@ module fwd_engine
             enc_idx      <= '0;
             enc_blocks_q <= 32'd0;
             enc_clips_q  <= 32'd0;
+            enc_lost_q   <= 32'd0;
             enc_scale    <= '0;
         end else begin
             if (enc_we) begin
@@ -471,6 +485,10 @@ module fwd_engine
                 enc_idx    <= enc_idx + 1'b1;
             end
             if (enc_done) begin
+                // A BLOCK THAT LANDS ON AN UNWRITTEN ONE IS LOST, AND IT IS COUNTED. If the host is streaming into the
+                // same memory the write port can be busy for the whole of the next block, and the new block would
+                // overwrite the old one in `enc_block` with nothing to show for it.
+                if (enc_pend_q) enc_lost_q <= enc_lost_q + 32'd1;
                 for (int i = 0; i < BLOCK; i++) enc_block[i] <= enc_p[i];
                 enc_scale    <= enc_scale_now;
                 enc_pend_q   <= 1'b1;
@@ -482,6 +500,8 @@ module fwd_engine
 
     assign enc_blocks = enc_blocks_q;
     assign enc_clips  = enc_clips_q;
+    assign enc_lost   = enc_lost_q;
+    assign enc_hold   = col_full;
     assign enc_pend   = enc_pend_q;
 
     // THE LANE'S OWN FIRST SUM. The store read back is the accumulator store, which is one stage later. This takes the

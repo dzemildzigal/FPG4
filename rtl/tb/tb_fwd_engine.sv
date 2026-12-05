@@ -90,7 +90,7 @@ module tb_fwd_engine
   // ---------------------------------------------------------------- the encoder, added 2026-12-04
   logic                      enc_en = 1'b0, enc_up = 1'b0;
   logic [AW-1:0]             enc_base = '0;
-  logic [31:0]               enc_blocks, enc_clips, enc_drops;
+  logic [31:0]               enc_blocks, enc_clips, enc_drops, enc_groups, enc_lost;
   logic                      enc_pend_w;
   logic [AW-1:0]             dbg_addr = '0;
   logic                      dbg_req = 1'b0;
@@ -121,7 +121,7 @@ module tb_fwd_engine
       .bw_data(bw_data), .o_req(o_req), .o_addr(o_addr), .o_valid(o_valid), .o_addr_out(o_addr_out),
       .o_data(o_data), .fires(fires), .acc_we_seen(acc_we_seen),
       .enc_en(enc_en), .enc_up(enc_up), .enc_base(enc_base), .enc_blocks(enc_blocks), .enc_clips(enc_clips),
-      .enc_drops(enc_drops), .enc_pend(enc_pend_w),
+      .enc_drops(enc_drops), .enc_groups(enc_groups), .enc_lost(enc_lost), .enc_pend(enc_pend_w),
       // the read back ports: the bench drives the debug request and reads the store word back
       .dbg_addr(dbg_addr), .dbg_req(dbg_req), .dbg_word(dbg_word), .raw_acc(), .fires32(fires32), .acc_stats(acc_stats_dbg), .busy_cycles(busy_cycles),
       .wr_pulses(wr_pulses), .first_fire(), .bridge_bytes(bridge_bytes), .tick_eng(), .phase(phase_dbg),
@@ -501,6 +501,10 @@ module tb_fwd_engine
       checks += 2;
       if (enc_blocks !== 32'd1) begin fails++; $display("FAIL %s: the encoder finished %0d blocks, want 1", NAME, enc_blocks); end
       if (enc_drops !== 32'd0) begin fails++; $display("FAIL %s: the collector dropped %0d values it should have kept", NAME, enc_drops); end
+      // FOUR GROUPS MAKE ONE BLOCK, and the accepted group count must agree with the block count. A short block with a
+      // full group count means the encoder lost one; a short group count means the collector never saw one.
+      if (enc_groups !== 32'd4) begin fails++; $display("FAIL %s: the collector accepted %0d groups for one block, want 4", NAME, enc_groups); end
+      if (enc_lost !== 32'd0)   begin fails++; $display("FAIL %s: %0d blocks were overwritten before they were written", NAME, enc_lost); end
 
       // and the memory word at the base
       repeat (4) @(negedge clk);

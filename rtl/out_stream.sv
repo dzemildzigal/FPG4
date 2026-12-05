@@ -28,9 +28,17 @@ module out_stream
 )(
     input  logic                    clk,
     input  logic                    clr,
+    // THE NAME IS `stall` AND NOT `hold`, BECAUSE THIS FILE ALREADY HAS A `hold` ARRAY: the four answers it keeps while
+    // they are sent. Adding a port called `hold` made every use of the array a port read and the synthesis failed on
+    // eight lines at once. My fault for naming a new port without reading the file.
+    input  logic                    stall,          // the encoder cannot take another group yet
     input  logic                    start,          // one clock pulse: stream `img_n * acc_words` addresses
     input  logic [7:0]              img_n,          // images the last run produced, zero means none
     input  logic [AW-1:0]           acc_words,      // addresses one image uses
+    // BACK PRESSURE FROM THE ENCODER. The collector holds one block and refuses a group while the encoder is busy, so a
+    // walk that never waits loses half its groups: measured on silicon, 256 of 512 groups accepted and 1,024 values
+    // dropped. While `stall` is high this block keeps its address and asks again later. It costs one clock per block and
+    // nothing at all when the encoder is off, because `stall` is zero then.
 
     // the read channel, shared with the register poke path. `fwd_top` decides who owns it.
     output logic                    o_req,
@@ -115,9 +123,13 @@ module out_stream
                 end
 
                 ASK: begin
-                    o_req  <= 1'b1;
-                    o_addr <= addr;
-                    st     <= WAIT;
+                    // IT WAITS HERE RATHER THAN DROPPING THE ADDRESS. `addr` does not move until the request is issued, so
+                    // holding costs the encoder's busy time and nothing else.
+                    if (!stall) begin
+                        o_req  <= 1'b1;
+                        o_addr <= addr;
+                        st     <= WAIT;
+                    end
                 end
 
                 WAIT: begin

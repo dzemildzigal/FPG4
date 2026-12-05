@@ -33,6 +33,10 @@
 //   0xE8  ENC_BASE  write  where the first encoded block is written in the tile memory
 //   0xEC  ENC_BLOCKS read  how many blocks the encoder has finished
 //   0xF0  ENC_FLAGS read   bit 0 a block is waiting to be written, bits 15:8 blocks that clipped, bits 23:16 values dropped
+//   0xF4  ENC_DROPS read   the drop counter at full width. The eight bits in ENC_FLAGS truncate, and the first board run
+//                          read thirty three where the truth was unknown
+//   0xF8  ENC_GROUPS read  how many groups the collector accepted, so a block shortfall names its cause
+//   0xFC  ENC_LOST  read   blocks the encoder finished while the previous one was still unwritten
 //
 // THE ADDRESS PORT IS SEVEN BITS because 0x40 and 0x44 are above the sixteen word window. It was six bits, and the
 // consequence on silicon was that a read of 0x40 arrived as 0x00 and returned the identifier register.
@@ -87,6 +91,8 @@ module axil_regs
     input  logic [31:0] enc_blocks,  // 0xEC
     input  logic [31:0] enc_clips,
     input  logic [31:0] enc_drops,
+    input  logic [31:0] enc_groups,
+    input  logic [31:0] enc_lost,
     input  logic        enc_pend_w,  // is a finished block waiting for the write port
     output logic        eng_clr,
     input  logic        busy,
@@ -406,6 +412,9 @@ module axil_regs
         else if (ar_addr_q == 8'h7C)      s_axil_rdata = first_fire;
         else if (ar_addr_q == 8'hEC)      s_axil_rdata = enc_blocks;
         else if (ar_addr_q == 8'hF0)      s_axil_rdata = {8'd0, enc_drops[7:0], enc_clips[7:0], 7'd0, enc_pend_w};
+        else if (ar_addr_q == 8'hF4)      s_axil_rdata = enc_drops;
+        else if (ar_addr_q == 8'hF8)      s_axil_rdata = enc_groups;
+        else if (ar_addr_q == 8'hFC)      s_axil_rdata = enc_lost;
         else if (ar_addr_q[5:2] == 6'd0)  s_axil_rdata = ID_VALUE;
         else if (ar_addr_q[5:2] == 6'd2)  s_axil_rdata = {29'd0, acc_we_seen, done, busy};
         else if (ar_addr_q[5:2] == 6'd11) s_axil_rdata = {24'd0, fires};

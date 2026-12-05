@@ -160,7 +160,8 @@ module fwd_top
     logic          relu_en;                      // CTRL bit 2, the activation choice the user sets at run time
     logic          enc_en, enc_up;               // CTRL bits 3 and 4, the encoder and its scale rule
     logic [AW-1:0] enc_base;                     // 0xE8, where the encoded blocks land
-    logic [31:0]   enc_blocks, enc_clips, enc_drops;
+    logic [31:0]   enc_blocks, enc_clips, enc_drops, enc_groups, enc_lost;
+    logic          enc_hold;
     logic          enc_pend_w;
 
     axil_regs #(.AW(AW), .LANES(LANES)) u_regs (
@@ -174,7 +175,8 @@ module fwd_top
         .s_axil_rready(s_axil_rready),
         .d_kb(d_kb), .d_n(d_n), .d_m(d_m), .d_ac_base(d_ac_base), .d_wc_base(d_wc_base), .d_p_exp(d_p_exp),
         .start(start), .relu_en(relu_en), .enc_en(enc_en), .enc_up(enc_up), .enc_base(enc_base),
-        .enc_blocks(enc_blocks), .enc_clips(enc_clips), .enc_drops(enc_drops), .enc_pend_w(enc_pend_w),
+        .enc_blocks(enc_blocks), .enc_clips(enc_clips), .enc_drops(enc_drops),
+        .enc_groups(enc_groups), .enc_lost(enc_lost), .enc_pend_w(enc_pend_w),
         .eng_clr(eng_clr), .busy(busy), .done(done), .acc_we_seen(acc_we_seen), .fires(fires), .phase(phase),
         .st_we(st_we), .st_addr(st_addr), .st_data(st_data),
         .o_req(o_req), .o_addr(o_addr), .o_data(o_data), .o_valid(o_valid), .words_loaded(words_loaded),
@@ -239,7 +241,7 @@ module fwd_top
 
     out_stream #(.AW(AW), .LANES(LANES)) u_out (
         .clk(clk), .clr(clr),
-        .start(ro_go), .img_n(img_n), .acc_words(acc_words),
+        .start(ro_go), .img_n(img_n), .acc_words(acc_words), .stall(enc_hold),
         .o_req(ro_req), .o_addr(ro_addr), .o_valid(o_valid), .o_data(o_data),
         .m_valid(m_axis_result_tvalid), .m_data(m_axis_result_tdata), .m_last(m_axis_result_tlast),
         .m_ready(m_axis_result_tready),
@@ -256,7 +258,8 @@ module fwd_top
         .tick32(tick32), .last_run_at(last_run_at), .done_at(done_at), .ac_base_dbg(ac_base_dbg),
         .d_kb(d_kb), .d_n(d_n), .d_m(d_m), .d_ac_base(d_ac_base), .d_wc_base(d_wc_base), .d_p_exp(d_p_exp),
         .relu_en(relu_en), .enc_en(enc_en), .enc_up(enc_up), .enc_base(enc_base),
-        .enc_blocks(enc_blocks), .enc_clips(enc_clips), .enc_drops(enc_drops), .enc_pend(enc_pend_w),
+        .enc_blocks(enc_blocks), .enc_clips(enc_clips), .enc_drops(enc_drops),
+        .enc_groups(enc_groups), .enc_lost(enc_lost), .enc_hold(enc_hold), .enc_pend(enc_pend_w),
         .start(start), .busy(busy), .done(done),
         .bw_en(bw_en), .bw_addr(bw_addr), .bw_data(bw_data),
         .o_req(eng_req), .o_addr(eng_addr), .o_valid(o_valid), .o_addr_out(o_addr_out), .o_data(o_data),

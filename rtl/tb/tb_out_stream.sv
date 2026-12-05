@@ -50,7 +50,7 @@ module tb_out_stream
   int checks = 0, fails = 0;
 
   out_stream #(.AW(AW), .LANES(LANES)) dut (
-      .clk(clk), .clr(clr), .start(start), .img_n(img_n), .acc_words(acc_words),
+      .clk(clk), .clr(clr), .start(start), .stall(1'b0), .img_n(img_n), .acc_words(acc_words),
       .o_req(o_req), .o_addr(o_addr), .o_valid(o_valid), .o_data(o_data),
       .m_valid(m_valid), .m_data(m_data), .m_last(m_last), .m_ready(m_ready),
       .busy(busy), .sent(sent));
