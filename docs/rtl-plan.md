@@ -2731,3 +2731,69 @@ exactly one block.
 
 **A second block of buffer is the cheap answer and it is not built.** It changes a block that is proven on silicon, so it
 waits for a decision rather than being slipped in.
+
+## 5.52 THE SHELF IS RELEASED ON THE HANDOVER, NOT ON `done`. BUILD 63. 2026-12-05
+
+### The question that found the answer
+
+Dzemo asked why a second shelf exists at all, when the collector only copies into it on `done`. There is no reason. The
+second shelf was built, gated, and thrown away inside one hour, and the answer to the 24.1 microseconds was three lines.
+
+### Why the second shelf was unnecessary
+
+`enc_block` already copies the whole block into its own `val` register on `start`:
+
+```systemverilog
+if (start) begin
+    for (int i = 0; i < LANES; i++) val[i] <= v[i];
+```
+
+**The encoder reads the collector's shelf exactly once, on one clock, and never again.** The shelf is therefore free the
+clock after the copy. The first version of `collector.sv` held it until `done`, because a comment in that file said "a
+value that arrives in the middle of encoding cannot overwrite a slot the encoder is still reading". **That comment was
+mine and it was wrong.** It cost 24.1 microseconds on every pass and it produced a second shelf that did nothing.
+
+### The clocks, before and after
+
+| Clock | Build 62, held until `done` | Build 63, released on the copy |
+| :--- | :--- | :--- |
+| T | sixteenth value lands, shelf seals | sixteenth value lands, shelf seals |
+| T+1 | `start` rises, encoder copies | `start` rises, encoder copies |
+| T+2 | **shelf still sealed** | **shelf free, arrivals accepted** |
+| T+3 to T+22 | **shelf still sealed, read out waits 19 clocks** | next block fills |
+| T+23 | encoder `done`, shelf free | next block is already half full |
+
+### Measured on silicon, build 63
+
+| | Build 62 | Build 63 |
+| :--- | -: | -: |
+| stalls in one pass | **2,413 clocks** | **0 clocks** |
+| read out, 2,048 results | 101 us | **75 us** |
+| read out, encoder off | 77 us | 77 us |
+| blocks encoded | 128 | **128** |
+| values dropped | 0 | **0** |
+| blocks against Python | 3 of 3 | **3 of 3** |
+| the stream against Python | 128 of 128 | **128 of 128** |
+
+| Build | WNS | LUT6 | BRAM | DSP |
+| :--- | -: | -: | -: | -: |
+| 62, one shelf held to `done` | +0.161 | 9,638 | 35 | 0 |
+| **63, one shelf released on the copy** | **+0.058** | **9,634** | **35** | **0** |
+
+Bitstream `48be1d3b485d…`. Fifteen benches green, `tb_collector` at 1,517 checks.
+
+### What the two shelf version would have cost, for the record
+
+| | LUT6 | FF |
+| :--- | -: | -: |
+| two shelves, write mux, copy on `done` | ~+96 | **+1,536** |
+| release on the handover | **0** | **0** |
+
+### Two rules that came out of it
+
+**A BUFFER IS HELD FOR AS LONG AS ITS CONSUMER READS IT, AND THE CONSUMER DECIDES THAT, NOT A COMMENT.** The consumer
+here copies once and leaves. Writing down "the encoder is still reading" without reading the encoder is how a 24
+microsecond stall survived three builds.
+
+**IF A FIX ADDS A REGISTER FILE, FIRST CHECK WHETHER THE COPY ALREADY EXISTS SOMEWHERE.** The copy existed inside
+`enc_block` from the day it was written.

@@ -106,45 +106,28 @@ module tb_collector;
                     @(negedge clk);                       // one idle clock, no arrival
                 end
 
-                chk_bit("full after sixteen", full, 1'b1);
+                // THE SHELF SEALS ON THE SIXTEENTH VALUE and is released two clocks later, when the encoder has copied
+                // it. Holding until `done` was the 24.1 microsecond fault.
+                chk_bit("sealed after sixteen", full, 1'b1);
                 // The group counter is two bits and wraps, so after four arrivals it reads zero. It is not checked for a
                 // value: `full` is the thing that says a block is complete. My first version checked `groups != 3` and
                 // failed, because wrapping to zero is correct.
                 chk_bit("counter wrapped", groups, 2'd0);
 
-                // THE LOCK. Two more groups are offered while the buffer is full. Nothing in `q` may change and the
-                // drop counter must count every value, not every group.
-                v_data[0] = 48'hdead_beef_0001;
-                v_data[1] = 48'hdead_beef_0002;
-                v_data[2] = 48'hdead_beef_0003;
-                v_data[3] = 48'hdead_beef_0004;
-                drops_base = int'(drops);
-                for (int t = 0; t < 2; t++) begin
-                    v_valid = 1'b1;
-                    @(negedge clk);
-                    v_valid = 1'b0;
-                    @(negedge clk);
-                end
-                begin
-                    logic same;
-                    same = 1'b1;
-                    for (int k = 0; k < BLOCK; k++) if (q[k] !== want[k]) same = 1'b0;
-                    if (same) locked_ok++;
-                end
-                chk("drops, in values", {16'd0, drops} - 32'(drops_base), 32'd8);
-
-                // THE HANDOVER. `done` releases the lock, `send` pulses once, and `start` must have fired once.
-                // `send` is combinational, so it is high the moment `done` is high and until the next clock edge clears
-                // `full`. My first version sampled it a whole clock late, after the edge that cleared `full`, and read
-                // zero. The level is checked before the edge; the edge is checked after.
+                // THE HANDOVER. `send` is registered one clock after `done`, because that same clock copies shelf B
+                // into shelf A when shelf B holds a block. It used to be the combinational `done && full`.
+                // `done` IS ONE CLOCK. Held high, `send` pulsed once per clock and the counter saw five handovers for
+                // one block.
                 chk_bit("send low before done", send, 1'b0);
                 done = 1'b1;
-                #1 chk_bit("send with done", send, 1'b1);
                 @(negedge clk);
-                chk_bit("full cleared", full, 1'b0);
                 done = 1'b0;
-                #1 chk_bit("send was one clock", send, 1'b0);
+                chk_bit("send with done", send, 1'b1);
                 @(negedge clk);
+                chk_bit("send was one clock", send, 1'b0);
+                // THE SHELF FREES ITSELF ONE CLOCK AFTER THE COPY, which is not necessarily the clock `done` arrives on.
+                repeat (4) @(negedge clk);
+                chk_bit("the shelf is free again", full, 1'b0);
 
                 chk("start pulses", 32'(starts), 32'(blocks + 1));
                 chk("send pulses", 32'(sends), 32'(blocks + 1));
@@ -152,13 +135,52 @@ module tb_collector;
             end
         end
 
+        // ------------------------------------------------------------------ the lock, and the release
+        // THE SEAL LASTS TWO CLOCKS AND THEN LETS GO BY ITSELF. This test proves four things: the shelf seals on the
+        // sixteenth value, a group offered inside those two clocks is refused and COUNTED in values, the shelf frees
+        // without any `done`, and it accepts again afterwards.
+        begin
+            logic [W-1:0] keep [BLOCK];
+            logic         same;
+
+            // A fresh sixteen, then two groups with no idle clock between them.
+            for (int g2 = 0; g2 < 4; g2++) begin
+                for (int k = 0; k < LANES; k++) v_data[k] = 48'h00ff_0000_0000 + 48'((g2 * LANES) + k);
+                v_valid = 1'b1;
+                @(negedge clk);
+                v_valid = 1'b0;
+                @(negedge clk);
+            end
+            chk_bit("sealed at the sixteenth value", full, 1'b1);
+            for (int k = 0; k < BLOCK; k++) keep[k] = q[k];
+
+            drops_base = int'(drops);
+            for (int t = 0; t < 2; t++) begin
+                v_data[0] = 48'hdead_0000_0000 + 48'(t);
+                v_valid = 1'b1;
+                @(negedge clk);
+            end
+            v_valid = 1'b0;
+            same = 1'b1;
+            for (int k = 0; k < BLOCK; k++) if (q[k] !== keep[k]) same = 1'b0;
+            chk_bit("the shelf did not move while sealed", same, 1'b1);
+            chk("drops, in values", {16'd0, drops} - 32'(drops_base), 32'd8);
+
+            // NO `done` IS ASSERTED HERE. The shelf must free itself, because the encoder copied the block.
+            repeat (4) @(negedge clk);
+            chk_bit("the shelf freed itself without done", full, 1'b0);
+            v_data[0] = 48'h0000_0000_0042;
+            v_valid = 1'b1; @(negedge clk); v_valid = 1'b0; @(negedge clk);
+            chk_bit("a new block starts after the release", q[0], 48'h0000_0000_0042);
+            if (same) locked_ok++;
+        end
+
         // ------------------------------------------------------------------ the guards
         // These are not decoration. Each one is a fault the bench would miss if it were absent.
         if (blocks < 60)     $fatal(1, "COLLECTOR FAIL: only %0d blocks ran", blocks);
         if (wrong != blocks) $fatal(1, "COLLECTOR FAIL: %0d of %0d blocks cannot tell a wrong gather from the right one",
                                     blocks - wrong, blocks);
-        if (locked_ok != blocks) $fatal(1, "COLLECTOR FAIL: %0d of %0d blocks were changed while locked",
-                                       blocks - locked_ok, blocks);
+        if (locked_ok != 1) $fatal(1, "COLLECTOR FAIL: the lock test did not run or did not hold");
         if (starts != blocks) $display("note: starts %0d", starts);
         if (fails != 0) $fatal(1, "COLLECTOR FAIL: %0d failures of %0d checks", fails, checks);
         $display("COLLECTOR PASS: %0d blocks, %0d checks, 0 failures, %0d starts, %0d sends, %0d of %0d blocks reject a wrong gather",

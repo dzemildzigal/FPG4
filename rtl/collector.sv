@@ -1,26 +1,32 @@
 `timescale 1ns/1ps
 
-// collector: four groups of four answers become one block of sixteen.
+// collector: four groups of four answers become one block of sixteen, and the shelf is released as soon as the encoder
+// has copied it.
 //
 // WHY THIS BLOCK EXISTS. One store address answers four values, because the store holds one bank per lane. The encoder
-// needs sixteen values at once, because one scale code covers a block of sixteen and `amax16` cannot start until every
-// value is present. So the four values of one address are only a quarter of a block. Something must hold them until the
-// other three arrive.
+// needs sixteen values at once, because one scale code covers a block of sixteen. So the four values of one address are
+// only a quarter of a block. Something must hold them until the other three arrive.
 //
-// WHAT IT IS. A sixteen slot buffer of forty eight bit values, a two bit count of the groups that have arrived, and one
-// flag that says the block is complete. That is the whole block. There is no arithmetic in it.
+// THE SHELF IS RELEASED ON THE HANDOVER AND NOT ON `done`, AND THAT IS THE WHOLE POINT. The first version held the shelf
+// until the encoder finished, because a comment said a value arriving during an encode must not overwrite a slot the
+// encoder is still reading. THAT COMMENT WAS WRONG: `enc_block` copies all sixteen values into its own `val` register at
+// `start`, so it reads the shelf exactly once, on one clock, and never again. Measured on silicon at build 62, holding
+// the shelf until `done` made the read out wait 2,413 clocks in one pass, 24.1 microseconds, which is 18.9 clocks per
+// block. Releasing it after the copy costs two clocks per block and nothing else.
 //
-// WHAT IT IS NOT. It does not read the store. The caller owns the read, exactly as `out_stream` owns it today, and this
-// block only says "send me four groups and I will tell you when I have a block". It does not encode anything and it does
-// not write anything. The encoder is a separate block and the caller writes the encoded block.
+// WHY THERE IS NO SECOND SHELF. Two shelves were built and gated to fix the same 24.1 microseconds, at a cost of 768
+// flip flops, a write multiplexer and a register to register copy on every `done`. All three are unnecessary, because the
+// copy that matters is the one the encoder already makes. Measured, the second shelf bought the same answer as releasing
+// the shelf on the handover, for 768 flip flops more.
 //
-// THE FLAG IS THE POINT. `start` is one clock, on the very clock the sixteenth value lands, so the encoder sees a block
-// that is already complete and stable. `full` stays high until `done`, so a value that arrives in the middle of encoding
-// cannot overwrite a slot the encoder is still reading. A value that arrives while `full` is high is dropped and COUNTED,
-// because a silent drop is a lie.
+// THE CLOCKS, IN FULL:
+//   T      the sixteenth value is written, the shelf seals
+//   T+1    `start` rises, the encoder latches all sixteen into `val`
+//   T+2    `busy` clears, the shelf accepts arrivals again
+// So the read out waits two clocks per block. It waited eighteen point nine before.
 //
-// THE COUNTER COUNTS ARRIVALS, NOT CLOCKS. The store read has latency and the caller decides when to ask, so counting
-// clocks would count time the caller never filled. `v_valid` is the only thing that advances the count.
+// A REFUSED GROUP IS COUNTED IN VALUES, because a dropped group loses four values and a counter of groups would
+// understate the loss by that factor. A silent drop is a lie.
 
 module collector
   import fpg4_pkg::*;
@@ -32,63 +38,78 @@ module collector
     input  logic                    clr,
     input  logic                    v_valid,      // one group arrived, v_data is good on this clock
     input  logic signed [ACC_W-1:0] v_data[LANES],
-    output logic signed [ACC_W-1:0] q[BLOCK],     // the sixteen gathered values, held until done
-    output logic                    full,         // the block is complete and locked
-    output logic                    start,        // one clock, the sixteenth value just landed
-    input  logic                    done,         // the encoder has finished with the buffer
+    output logic signed [ACC_W-1:0] q[BLOCK],     // the sixteen gathered values
+    output logic                    full,         // a complete block is waiting for the encoder to copy it
+    output logic                    start,        // one clock, the encoder may copy the block now
+    input  logic                    done,         // the encoder has finished with the block
     output logic                    send,         // one clock, hand the encoded block on
     output logic [1:0]              groups,       // how many groups are held, for a debug read
-    output logic [31:0]             drops         // values refused because the buffer was full
+    output logic [31:0]             drops         // values refused because the shelf still held a block
 );
 
-    // The group that is being filled. It is two bits because four groups make a block, and it wraps on its own, so the
-    // next block needs no separate reset.
-    logic [1:0] g;
+    logic [BLOCK-1:0][ACC_W-1:0] shelf;
+    logic                        sealed;          // the shelf holds a complete block
+    logic                        busy;            // the encoder has been told, and has not yet copied it
+    logic                        start_q;
+    logic                        free_q;           // one clock after `start`, when the copy has certainly happened
+    logic [1:0]                  g;                // groups gathered
+    logic                        accept;
+
+    assign accept = v_valid && !sealed;
+    assign full   = sealed;
+    assign groups = g;
+
+    always_comb for (int i = 0; i < BLOCK; i++) q[i] = shelf[i];
 
     always_ff @(posedge clk) begin
-        if (clr)                    g <= 2'd0;
-        else if (v_valid && !full)  g <= g + 2'd1;
-    end
+        if (clr) begin
+            sealed  <= 1'b0;
+            busy    <= 1'b0;
+            start_q <= 1'b0;
+            free_q  <= 1'b0;
+            g       <= 2'd0;
+            send    <= 1'b0;
+            drops   <= 32'd0;
+        end else begin
+            send   <= 1'b0;
+            free_q <= start_q;
 
-    // THE BUFFER. The slot is `group * LANES + lane`, so group zero fills slots 0 to 3, group one fills 4 to 7, and the
-    // sixteenth value lands in slot 15. It is not cleared, because it must hold the block for as long as the encoder
-    // reads it. Every slot is written before `full` rises, so a stale slot cannot reach the encoder.
-    always_ff @(posedge clk) begin
-        if (v_valid && !full) begin
-            for (int k = 0; k < LANES; k++) q[(g * LANES) + k] <= v_data[k];
+            // THE ARRIVAL. Slot `group * LANES + lane`.
+            if (accept) begin
+                for (int k = 0; k < LANES; k++) shelf[(g * LANES) + k] <= v_data[k];
+                if (g == 2'(LANES - 1)) begin
+                    g      <= 2'd0;
+                    sealed <= 1'b1;
+                end else begin
+                    g <= g + 2'd1;
+                end
+            end
+
+            // `start` IS REGISTERED, AND THAT IS A FAULT FOUND IN THE ENGINE. As a combinational pulse it rose on the
+            // clock the sixteenth value was still being written, so the encoder sampled slots 12 to 15 on that edge and
+            // got X.
+            // `!start_q` KEEPS IT TO ONE CLOCK. Without it `busy` is still zero on the clock the pulse is already high,
+            // so the condition holds a second time and the encoder is told twice. Measured in `tb_collector`: two
+            // starts for every block.
+            start_q <= sealed && !busy && !start_q;
+
+            // THE SEAL AND THE INTERLOCK MOVE TOGETHER, ONE CLOCK AFTER THE COPY. Clearing the seal before `busy` rose
+            // left a window where the shelf was neither sealed nor owned, and an arrival in that window overwrote the
+            // block the encoder was reading.
+            if (start_q) busy <= 1'b1;
+            if (free_q) begin
+                busy   <= 1'b0;
+                sealed <= 1'b0;
+            end
+
+            // `send` MARKS THE HANDOVER TO THE WRITER, and it is the encoder's `done` rather than the copy, because the
+            // block is not written anywhere until the encoder says so.
+            if (done) send <= 1'b1;
+
+            if (v_valid && sealed) drops <= drops + 32'(LANES);
         end
     end
 
-    // THE LOCK. It rises on the clock the last group arrives and falls only when the encoder says it is done. `start`
-    // is the arrival itself, so the encoder is told on the same clock the buffer fills, not one clock later.
-    always_ff @(posedge clk) begin
-        if (clr)                                                       full <= 1'b0;
-        else if (v_valid && !full && (g == 2'(LANES - 1)))             full <= 1'b1;
-        else if (done)                                                 full <= 1'b0;
-    end
-
-    // `START` IS REGISTERED, AND THAT IS A FAULT FOUND IN THE ENGINE, NOT A STYLE CHOICE. As a combinational pulse it
-    // rose on the very clock the sixteenth value was written into the buffer, so the encoder sampled slots 12 to 15 on
-    // the edge that was still writing them and got X. Measured in `tb_fwd_engine`: the block that reached memory had
-    // twelve good payloads and four unknowns, while the same encoder fed by hand produced all sixteen. One clock of
-    // delay costs nothing here, because the encoder takes fifty clocks and one block is one image.
-    logic start_q;
-
-    always_ff @(posedge clk) begin
-        if (clr) start_q <= 1'b0;
-        else     start_q <= v_valid && !full && (g == 2'(LANES - 1));
-    end
-
-    assign start  = start_q;
-    assign send   = done && full;
-    assign groups = g;
-
-    // A DROP IS COUNTED, IN VALUES AND NOT IN GROUPS. The caller is expected to stop asking while `full` is high, so a drop
-    // means the caller and this block disagree about who is in charge. The counter adds LANES per refused group, because a
-    // refused group loses four values and a counter of four would understate the loss by that factor.
-    always_ff @(posedge clk) begin
-        if (clr)                     drops <= 32'd0;
-        else if (v_valid && full)    drops <= drops + 32'(LANES);
-    end
+    assign start = start_q;
 
 endmodule
