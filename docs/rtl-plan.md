@@ -3211,3 +3211,137 @@ quantiser and nothing was added to any clock.
 
 **COUNT THE CHECKS THE NEW PATH ADDS.** The collector's count moved by exactly the 1,008 sign comparisons the new
 storage needs, which is how the test is proven to be a test.
+
+## 5.60 A SUBTRACTION COSTS NO EXTRA ADDER. LEVER NINE. BUILD 72. 2026-12-06
+
+### What the term unit was doing
+
+One block sum is multiplied by two scale significands in series. Spec section 5.4 asks for one adder per stage in the
+UE6M2 format and two in UE5M3. The old `term_mul` used three per stage in both, because a constant multiple of the
+significand was written as an explicit sum of shifted copies and each plus was a separate carry chain.
+
+A plus of a two's complement value is a subtraction, and a subtraction is `a + (~b) + 1`, which is **one** carry
+chain, not two. Writing every stage in the canonical signed digit form `y = p1 + bx + cx + cy`, where `cy` holds the
+count of the subtracted copies, gives one carry chain for UE6M2 and two for UE5M3, which is what the spec asks for.
+
+| Stage | Old form | CSD form, UE6M2 | CSD form, UE5M3 |
+| :--- | -: | -: | -: |
+| one constant multiple | 3 adders | **1 adder** | **2 adders** |
+| two in series, per lane | 6 | **2** | **4** |
+
+`csd_mul` is a new module beside `term_mul`. `term_mul` is two of them in series, one per significand, and it carries
+`FMT` so that `lane` can pass its own format down. Both formats are built and both are gated.
+
+### The first version was wrong, and the bench was already there to catch it
+
+`cy` was declared `logic signed [1:0]`. Two bits hold +1 and −1 and cannot hold +2, so a case with two subtracted
+copies read as −2 and the answer was wrong by four times the value.
+
+    TERM_MUL FAIL: 737447 checks, 106007 failures
+    LANE UE5M3 FAIL: 10640 failures
+
+106,007 is exactly every case with significand 13. `cy` is now as wide as the sum and signed,
+`assign cy = {{(W-2){1'b0}}, sb} + {{(W-2){1'b0}}, sc};`.
+
+The exhaustive bench is the reason this cost one gate run and not a silicon run. It sweeps every block sum from −2304
+to +2304 against every reachable significand pair, both stages, both formats, 737,447 checks.
+
+### Build 72
+
+| | build 71 | build 72 |
+| :--- | -: | -: |
+| lever nine | absent | **present** |
+| WNS | +0.654 | **+0.725** |
+| LUT6 | 9,396 | **9,073** |
+| flip flops | 9,880 | 9,869 |
+| levels on the worst path | 11 | 7 |
+| BRAM | 35 | 35 |
+| DSP | 0 | 0 |
+| clocks per block | 21 | 21 |
+| bitstream | `ccd8e4f1b9f42bf659cdaede41701f82` | `d23f3561435f631db51611346bc74d95` |
+
+**Lever nine is the first lever that buys area and holds timing at the same time.** 323 LUT6 left the design and the
+worst slack improved by 0.071 ns. Every lever before it traded one for the other: lever four bought a path and cost
+80 LUT6, lever seven cost 115 LUT6 and bought nothing.
+
+### The lane path is no longer measurable from the summary
+
+In build 71 the worst path in the design was the lane's `r2_s` into `r3_t` at +0.654 over eleven levels. In build 72
+**nine of the ten worst paths are one net inside the gearbox** and the tenth is the AXI DMA at +0.914. The lane path is
+therefore better than +0.914, which means it gained at least 0.260 ns. That is a lower bound and not a measurement, so
+it is written as a bound.
+
+### The new worst path is a net, not arithmetic
+
+    Source:      fwd_i/fwdtop/inst/u_fwd_top/u_gearbox/have_reg/C
+    Destination: fwd_i/fwdtop/inst/u_fwd_top/u_gearbox/stage_reg[5][2]/CE
+    Slack:       +0.725 ns
+    Data path:   8.848 ns  (logic 1.804 ns, 20%  route 7.044 ns, 80%)
+    Levels:      7  (LUT2=2 LUT5=2 LUT6=3)
+
+`have` is `(count != 0)`, registered as `have_reg`, and it drives the clock enable of every one of the sixteen stage
+slots. Nine of the top ten paths are that same registered net reaching a different slot. This is the **same class of
+fault as lever eight**: one register, one net, many loads spread across the die, 80 per cent of the delay in wire and
+20 per cent in logic.
+
+The fix is the fix that already worked for the clear: let synthesis copy the register. It is not arithmetic and no
+stage needs to be added.
+
+### The folder layout is compiled, and this is the proof
+
+The nine folder reorganisation was committed at 21:14, after chain 72 pushed at 21:05, so the push is the question.
+
+`push.sh` builds its file list as `ls *.tcl *.bat *.bd` plus `ls $d/*.sv $d/*.v` for each of the nine folders plus
+`ls tb/*.sv tb/*.txt`, and it reports the word count of that list with the bench list appended a second time.
+
+| Layout at push time | folder globs | list | reported |
+| :--- | :--- | -: | -: |
+| flat | `ls package/*.sv` matches nothing | 94 | 94 |
+| **nine folders** | **`ls $d/*.sv` matches 38 files** | **132** | **132 reported** |
+
+The run reported `PUSH OK 132 files match`. The folder globs matched, so the files were already in the folders. Each
+file was copied to `rtl/<folder>/<name>` and verified by MD5 on the far side, so the paths on the build machine were
+the folder paths. `bd_top.tcl` in the same push carries `$root/<folder>/<name>.sv` on all 37 sources. The build then
+reported `STEP sources added` with 0 errors, ran a full synthesis and a full implementation, and produced a bitstream
+that loads on the PYNQ and matches Python on 128 of 128 images.
+
+**Vivado does not care about folders.** `add_files` takes explicit paths. What cared was seven of our own
+file-finding tools, and all seven were repaired before this push.
+
+### The board, build 72
+
+| Check | Result |
+| :--- | :--- |
+| plain pass | **128 of 128 images match Python** |
+| encoded pass | **128 of 128 still match, ENC_BLOCKS 128** |
+| encoder flags | `0x00004200` |
+| stall clocks | **0** |
+| drops | **0 values** |
+| lost | **0** |
+| blocks 0, 64, 127 | all match Python |
+| clocks for 128 images | 26,368, waited 0 |
+| plain throughput | 446,648 images per second |
+| encoded throughput | 373,605 images per second |
+| FCLK0 | 100.00 MHz |
+
+### My errors, on the record
+
+I put my band at +0.75 to +1.10 and measured **+0.725**, so the band was missed by 0.025 ns on the low edge. The
+falsifier I stated was "below +0.65" and it did not fire, so the claim that the lever works survives on its own terms
+and the band does not.
+
+I predicted the lane path would fall from 11 levels to about 7. The design's worst path is at 7 levels, but that path is
+in the gearbox and not in the lane, so the prediction is not measurable from this report and is not claimed.
+
+### The rules this section adds
+
+**A SUBTRACTION COSTS NO EXTRA ADDER.** `a + (~b) + 1` is one carry chain. Three adders per stage became one in
+UE6M2 because the constant multiple was written as a sum of shifted copies plus a count instead of a sum of copies.
+
+**A CARRY VECTOR MUST BE AS WIDE AS THE SUM, SIGNED.** For the second time in this project a two bit vector was asked
+to hold +2. It held +1 and −1 and read +2 as −2.
+
+**AN EXHAUSTIVE BENCH IS CHEAPER THAN A SILICON RUN.** 737,447 comparisons found the fault in one gate run.
+
+**A NET WITH ONE DRIVER AND MANY LOADS IS A WIRING PROBLEM, WHATEVER IT DRIVES.** The clear was the first case. The
+gearbox `have` net is the second. Neither yields to arithmetic.
