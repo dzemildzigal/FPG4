@@ -327,7 +327,27 @@ module axil_regs
     assign enc_base = enc_base_r;
 
     assign start    = regs[1][0];                                // held, so a driver clears it or rewrites CTRL
-    assign eng_clr  = regs[1][1] | clr;
+
+    // LEVER EIGHT. `eng_clr` used to be `regs[1][1] | clr` straight out of the register, and that one net drove the
+    // clear pin of every accumulator bank, every bias bank and every output register. Build 70 measured it as the
+    // worst path in the design: 9.293 ns, of which 8.837 ns was ROUTE, at ZERO logic levels. A path with no logic is
+    // a wiring problem, not an arithmetic problem, and one net cannot be made shorter when it has a thousand loads.
+    //
+    // So the clear gets its own register and the register is allowed to be copied. `max_fanout` tells synthesis to
+    // build as many copies as it needs so that no copy carries more than 32 loads. Each copy is a separate net with
+    // its own route, so no single net has to reach across the whole die. The clear is a level the driver holds, so
+    // one clock of delay changes nothing it can see.
+    //
+    // `clr` stays inside the OR, so the AXI reset still clears the engine. It reaches the engine one clock later than
+    // it used to, and every bench drives `clr` for many clocks, so nothing waits on it.
+    logic                     eng_clr_src;
+    (* max_fanout = 32 *) logic eng_clr_q;
+
+    assign eng_clr_src = regs[1][1] | clr;
+
+    always_ff @(posedge clk) eng_clr_q <= eng_clr_src;
+
+    assign eng_clr  = eng_clr_q;
     assign relu_en  = regs[1][2];                                // CTRL bit 2: activation on. Off is a plain GEMM
     assign enc_en   = regs[1][3];                                // CTRL bit 3: the encoder gathers and encodes
     assign enc_up   = regs[1][4];                                // CTRL bit 4: the scale rule of the encoder, ADR-032

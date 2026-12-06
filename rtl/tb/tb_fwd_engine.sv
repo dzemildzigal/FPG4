@@ -101,6 +101,9 @@ module tb_fwd_engine
   // separates two questions: the encoder's arithmetic is proven against Python by `tb_enc_block`, and what is proven here
   // is the wiring, the gather order and the write.
   logic signed [ACC_W-1:0]   ref_v[BLOCK];
+  // THE REFERENCE ENCODER TAKES MAGNITUDES AND SIGNS, the same pair the collector hands the real one.
+  logic        [ACC_W-1:0]   ref_vm[BLOCK];
+  logic                      ref_vs[BLOCK];
   logic signed [ACC_W-1:0]   ref_amax;
   logic                      ref_amax_ok = 1'b1, ref_amax_take;
   payload_t                  ref_p[BLOCK];
@@ -110,7 +113,7 @@ module tb_fwd_engine
   localparam logic signed [8:0] P_EXP_CASE = 9'sd40;   // the point python/fwd_vectors.py computed at
 
   enc_block #(.FMT(SCALE_UE6M2), .LANES(BLOCK)) u_ref (
-      .clk(clk), .clr(clr), .p_exp(P_EXP_CASE), .start(ref_start), .up(enc_up), .v(ref_v),
+      .clk(clk), .clr(clr), .p_exp(P_EXP_CASE), .start(ref_start), .up(enc_up), .v(ref_vm), .vs(ref_vs),
       .amax(ref_amax), .amax_ok(ref_amax_ok), .amax_take(ref_amax_take),
       .p(ref_p), .scale(ref_scale), .clip(ref_clip), .nan(), .done(ref_done));
   // THE MAXIMUM THE COLLECTOR WOULD HAVE SENT. The reference encoder no longer measures anything, so the bench computes
@@ -500,7 +503,11 @@ module tb_fwd_engine
         repeat (6) @(negedge clk);
         checks += 1 + LANES;
         if (!seen_valid) begin fails++; $display("FAIL %s: the encoder read of address %0d never answered", NAME, last_grp + AW'(j)); end
-        for (int k = 0; k < LANES; k++) ref_v[j * LANES + k] = o_data[k];
+        for (int k = 0; k < LANES; k++) begin
+          ref_v[j * LANES + k]  = o_data[k];
+          ref_vm[j * LANES + k] = o_data[k][ACC_W-1] ? (ACC_W'(~o_data[k]) + 1'b1) : ACC_W'(o_data[k]);
+          ref_vs[j * LANES + k] = o_data[k][ACC_W-1];
+        end
       end
 
       // the reference encoder, started by hand once its sixteen values are in place

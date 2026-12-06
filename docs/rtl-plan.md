@@ -3040,3 +3040,174 @@ host. The experiment ran a second time as three queues of one build at a time at
 There is no control build with the baseline RTL at `-jobs 2` and no directive. C is the closest, and C carries E3.
 The D against E pair shows that the directive does nothing on the E1 netlist, so C at +0.432 is taken as the baseline
 at `-jobs 2`, and that step is an inference, not a measurement.
+
+## 5.57 THE ROW OFFSET IS A RUNNING SUM. LEVER FOUR. BUILD 67. 2026-12-06
+
+Build 66's worst path was the sequencer's address, and it was an arithmetic path: `rtl/forward_seq.sv` computed
+`addr_c = { closing_last, acc_base + ((AW'(m) * AW'(n_count) + AW'(n0)) >> 2) }`. One eight bit multiply and two
+adds on one clock, 8.667 ns over ten levels, four nets carrying 3.141 ns of the 4.731 ns route, the first of them at
+fanout 25.
+
+`m` does not jump. It steps by one at a time, so `m * n_count` is a running sum. `row_off` is a new sixteen bit
+register that holds `m * n_count` and steps by `n_count` on the same clock `m` steps. `elem_off` is `row_off + n0`
+and `word_off` is `elem_off >> 2`. The multiply is gone and so is one of the adds.
+
+| | build 66 | build 67 |
+| :--- | -: | -: |
+| WNS | **+0.802** | **+0.663** |
+| LUT6 | 9,190 | 9,270 |
+| flip flops | 9,752 | 9,773 |
+| levels on the worst path | 10 | 17 |
+| the target path `m_reg[3]` to `addr_pipe_reg[3][8]` | 8.667 ns, +0.802 | **gone from the top ten** |
+| the same cone after the change | +0.802 | **+3.926**, on `m_reg[3]` to `ac_row[10]/CE` |
+
+**The lever did its job and the number still fell.** It bought 3.124 ns on the path it was aimed at and removed that
+path completely. The design lost 0.139 ns because a changed netlist forces a full re-place, and placement moved a
+seventeen level encoder path (`u_enc/sel_reg[0][0]` to `u_enc/g_quant[0].u_quant/r_win_reg[4]`) into first place at
++0.663. That same path had measured +0.973 in build 66 with unchanged RTL.
+
+Prediction on the record before the run: +0.85 to +1.05. Measured +0.663. **Miss by 0.19 ns.** The prediction for
+the target path itself, four to six levels and gone from the top ten, was right.
+
+### The rule
+
+**A LEVER EARNS ITS PLACE BY REMOVING A PATH, NOT BY SHORTENING ONE.** And a lever can remove its own path and still
+lose, because the thing it uncovers was always there.
+
+**A SIXTEEN BIT RUNNING BASE REMOVES AN ELEVEN BIT WRAP FOR FREE.** `m * n_count` wrapped at 2,048. No layer in the
+ladder reaches 64 outputs so the old width was not a live fault, and widening it cost nothing measurable.
+
+## 5.58 THE PLACEMENT DIRECTIVE CHANGES NOTHING. LEVER FIVE. BUILD 68. 2026-12-06
+
+`rtl/bd_top.tcl` gained `FPG4_PHYS`, which sets `STEPS.PHYS_OPT_DESIGN.IS_ENABLED` and the phys opt directive. Build
+68 ran with `FPG4_PHYS=AggressiveFanoutOpt` on top of lever four.
+
+| | build 67 | build 68 |
+| :--- | -: | -: |
+| directive | none | `AggressiveFanoutOpt` |
+| WNS | +0.663 | **+0.663** |
+| LUT6 | 9,270 | **9,270** |
+| flip flops | 9,773 | **9,773** |
+| levels on the worst path | 17 | **17** |
+
+The step printed, synthesis and implementation both re-ran, `routed.dcp` was rewritten, and the LUT count did not
+move by one cell. `phys_opt_design` looked at the same fanouts it had been pointed at and chose to change nothing.
+
+### The rule
+
+**A DIRECTIVE THAT CHANGES NO CELL CHANGES NO PATH.** Two levers with no RTL have now been tried, `Explore` in the
+five variant experiment and `AggressiveFanoutOpt` here, and both changed nothing that survived the router. The paths
+are what the RTL says they are.
+
+### The fault in the first attempt
+
+Build 68's first launch died before synthesis. My edit removed a newline and joined `puts "STEP synthesis jobs $JOBS
+stop $STOP"` onto `launch_runs synth_1`. Vivado answered `extra characters after close-quote` at line 123 and about
+fifteen minutes were lost. My error, on the record.
+
+## 5.59 THE MAGNITUDE MOVES TO THE COLLECTOR, THE CLEAR GETS ITS OWN REGISTER. LEVERS SIX, SEVEN, EIGHT. BUILDS 69 TO 71. 2026-12-06
+
+### Lever six, the magnitude leaves the quantiser
+
+Build 67's worst encoder path ran from `u_enc/sel_reg[0][0]` into `u_enc/g_quant[0].u_quant/r_win_reg[4]` at 9.149 ns
+over seventeen levels with eleven CARRY4 cells, and those eleven cells were `mag48`, a forty eight bit conditional
+negate computing `v < 0 ? (~v + 1) : v`.
+
+The magnitude of an answer is a property of the answer, not of the block that quantises it. It is known the moment the
+answer reaches the collector, which is one register earlier, so computing it there costs no clock anywhere.
+
+`collector` gained one `mag48` per lane and a `qs` output for the signs. Its shelf now stores the magnitude and one
+sign bit instead of the signed value. `enc_block` takes `vs` beside `v`, carries `val_s` and `sel_s` beside `val` and
+`sel`, and hands the quantiser `.mag` and `.sign`. `payload_quant` lost its `v` port and its `mag48` instance.
+
+| | build 66 | build 69 |
+| :--- | -: | -: |
+| WNS | +0.802 | **+0.733** |
+| LUT6 | 9,190 | 9,396 |
+| flip flops | 9,752 | 9,818 |
+| levels on the encoder path | 17 | **8** |
+| the encoder in the top ten | rank 1 | **absent** |
+| clocks per block | 21 | **21** |
+| checks in the gate | 596,489 | **597,497** |
+
+The eleven carry cells left the quantiser and the encoder's own path is no longer among the ten worst. The collector's
+check count rose from 1,769 to 2,777, exactly the 1,008 new sign comparisons, so the new sign path is tested and not
+merely wired. No stage was added anywhere, so the block time did not move off twenty one clocks.
+
+The design's new worst path was the gearbox's `s_axis_tready`, at +0.733 over eight levels, running from
+`u_gearbox/k0_reg[0]` into the AXI DMA's `ENABLE_AXSIZE` input.
+
+### Lever seven, the one hot select. Built, measured, dropped
+
+The next path in line was `u_enc/ci_reg` to `sel_reg[0][33]` at +0.670. Eight comparators decoded `ci` into the pick
+multiplexer, and `ci` only ever walks `0, QUNITS, 2 * QUNITS`, so its decode is a shift of a one hot register.
+
+The first version was wrong. It shifted by `QUNITS` instead of by one position, so it walked bit 0, 2, 4 and 6 and then
+wrapped to zero: four of the eight pairs were selected twice and four were never selected. The gate caught it:
+`FAIL: block 1 code 2 got b want 7`.
+
+Corrected, it passed every bench, and then bought nothing.
+
+| | build 69 | build 70 |
+| :--- | -: | -: |
+| LUT6 | 9,396 | **9,511** |
+| flip flops | 9,818 | 9,815 |
+| path removed from the top ten | — | **none** |
+| WNS | +0.733 | +0.159 |
+
+It cost 115 LUT6 and removed no path, because the one hot form of an eight way select is two LUT6 per output bit while
+synthesis was already sharing the comparator decode across all of them. Dropped.
+
+### Lever eight, the clear gets its own register
+
+Build 70's worst path had **zero logic levels**. It ran from `u_regs/regs_reg[1][1]` to the reset pin of a bias bank
+register: 9.293 ns, of which 8.837 ns was route. The source was `eng_clr = regs[1][1] | clr`, one AXI Lite bit driving
+the clear pin of every accumulator bank, every bias bank and every output register.
+
+One net with a thousand loads cannot be made shorter. `eng_clr_q` is a new register in `rtl/axil_regs.sv` marked
+`(* max_fanout = 32 *)`, so synthesis builds as many copies as it needs and no single net carries more than 32 loads.
+The clear is a level the driver holds, so one clock of delay changes nothing any driver can see.
+
+| | build 70 | build 71 |
+| :--- | -: | -: |
+| WNS | +0.159 | **+0.654** |
+| LUT6 | 9,511 | **9,396** |
+| flip flops | 9,815 | 9,880 |
+| worst path | `regs_reg[1][1]` to a bank reset pin | `g_lane[3].u_lane/r2_s_reg[2]` to `r3_t_reg[20]` |
+| logic levels on the worst path | **0** | **11** |
+| logic share of the worst path | 0.456 ns, 5% | 3.636 ns, 40% |
+| the clear net in the top ten | rank 1 | **absent** |
+
+Prediction on the record: +0.70 to +1.10. Measured +0.654. **Miss, 0.046 under the band.** The prediction that the
+clear net would leave the top ten was right.
+
+### The board, build 71
+
+| | value |
+| :--- | -: |
+| plain pass | 128 of 128 match Python, 26,368 clocks, waited 0 |
+| encoded pass | 128 of 128 still match, ENC_BLOCKS 128 |
+| blocks 0, 64, 127 | all three match |
+| stalls | **0 clocks** |
+| drops, lost | 0 values, 0 |
+| plain throughput | 443,329 images per second |
+| encoded throughput | 370,001 images per second |
+| ENC_FLAGS | 0x00004200 |
+| bitstream | `ccd8e4f1b9f42bf659cdaede41701f82…` |
+| clock | FCLK0 100.00 MHz |
+
+The whole job ran as one chain: push, nineteen benches, build, report, transfer with an md5 check, board run. The
+chain waited on the Ryzen and then on the PYNQ and did not exit until the board printed its verdict.
+
+### The rules
+
+**A PATH WITH NO LOGIC IS A WIRING PROBLEM, AND NO ARITHMETIC WILL FIX IT.** Give a thousand load net its own
+register and let synthesis copy it.
+
+**A FLOP IS CHEAPER THAN A CARRY CHAIN THAT IS ONLY THERE TO MAKE A MAGNITUDE.** Eleven CARRY4 cells left the
+quantiser and nothing was added to any clock.
+
+**A LEVER THAT COSTS AREA AND REMOVES NO PATH IS DROPPED.** Lever seven is the first measured example.
+
+**COUNT THE CHECKS THE NEW PATH ADDS.** The collector's count moved by exactly the 1,008 sign comparisons the new
+storage needs, which is how the test is proven to be a test.

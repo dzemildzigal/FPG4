@@ -103,6 +103,16 @@ set JOBS 4
 if {[info exists ::env(FPG4_JOBS)] && $::env(FPG4_JOBS) ne ""} { set JOBS $::env(FPG4_JOBS) }
 set STOP write_bitstream
 if {[info exists ::env(FPG4_STOP)] && $::env(FPG4_STOP) ne ""} { set STOP $::env(FPG4_STOP) }
+
+# THE PHYSICAL OPTIMISATION HOOK, WHICH IS LEVER FIVE. The gearbox path in build 66 measured 8.638 ns of which 6.663 ns
+# was route and only 1.975 ns was logic, and two nets on it carried fanout 111 and fanout 147. `phys_opt_design` has a
+# directive that exists for exactly that shape: `AggressiveFanoutOpt` replicates a net that drives too many loads.
+# Default is the stock directive, so an unset environment variable changes nothing.
+if {[info exists ::env(FPG4_PHYS)] && $::env(FPG4_PHYS) ne ""} {
+    set_property STEPS.PHYS_OPT_DESIGN.IS_ENABLED true [get_runs impl_1]
+    set_property STEPS.PHYS_OPT_DESIGN.ARGS.DIRECTIVE $::env(FPG4_PHYS) [get_runs impl_1]
+    puts "STEP phys opt directive $::env(FPG4_PHYS)"
+}
 # THE PLACE DIRECTIVE IS AN EXPERIMENT LEVER AND IT IS OFF UNLESS THE ENVIRONMENT ASKS FOR IT. Setting the variable
 # only when it exists means one script serves every variant and the default build is byte for byte the build that came
 # before it. `set FPG4_PLACE=Explore` before vivado turns it on.

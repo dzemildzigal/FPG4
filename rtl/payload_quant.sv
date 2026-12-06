@@ -58,7 +58,13 @@ module payload_quant
     // The point must still be the same point the lanes used, or the payload codes describe a different scale from the
     // one the multiplier used. That rule did not change: the encoder now carries it into `quant_shift`.
     input  logic signed [6:0]       sft,        // how far to shift the magnitude, from `quant_shift`
-    input  logic signed [ACC_W-1:0] v,          // the value at the point of its layer
+    // THE MAGNITUDE ARRIVES ALREADY COMPUTED, AND THAT IS LEVER SIX. This block used to take the signed value and run
+    // `mag48` on it, a forty eight bit conditional negate: eleven CARRY4 cells in one column. On the routed build 67
+    // checkpoint that chain plus the LUT and net in front of it carried 2.1 ns of the 9.149 ns path from the encoder's
+    // select register to `r_win`, which was the worst path in the design at +0.663 ns. The magnitude now comes from the
+    // collector, which is one register earlier, so it costs no clock and no wait anywhere.
+    input  logic        [ACC_W-1:0] mag,        // |value| at the point of its layer, unsigned
+    input  logic                    sign,       // the sign of the same value, bit 47 of it
     input  scale_t                  code,       // the 8 bit scale code of its block
     output payload_t                p,          // the 4 bit payload code, sign in bit 3
     output logic                    clip,       // 1 means the magnitude is above 6 scale units
@@ -66,10 +72,9 @@ module payload_quant
     output logic                    out_valid   // 1 when p, clip and nan carry the answer
 );
 
-    // ---------------------------------------------------------------- stage one: the magnitude and the window
-    logic [ACC_W-1:0] mag;
-    mag48 u_mag (.v(v), .mag(mag));
-
+    // ---------------------------------------------------------------- stage one: the window
+    // THERE IS NO MAGNITUDE CIRCUIT HERE ANY MORE, and the line that was here is why this block got faster. `mag` is a
+    // port, `sign` is a port, and the only arithmetic left in stage one is the barrel shift.
     logic [10:0] win;
     logic        sticky, high;
     norm_window u_win (.x(mag), .sft(sft), .win(win), .sticky(sticky), .high(high));
@@ -86,7 +91,7 @@ module payload_quant
             r_sticky <= sticky;
             r_high   <= high;
             r_code   <= code;
-            r_sign   <= v[ACC_W-1];
+            r_sign   <= sign;
             r_valid  <= 1'b1;
         end
         else r_valid <= 1'b0;

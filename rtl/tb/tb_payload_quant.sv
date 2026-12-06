@@ -34,7 +34,16 @@ module tb_payload_quant
   logic signed [6:0] sft;
   quant_shift #(.FMT(FMT)) u_qsh (.p_exp(P_EXP), .code(code), .sft(sft));
 
-  payload_quant #(.FMT(FMT)) dut (.clk(clk), .in_valid(in_valid), .sft(sft), .v(v), .code(code),
+  // THE BLOCK NOW TAKES THE MAGNITUDE AND THE SIGN, NOT THE SIGNED VALUE, because the magnitude is computed in the
+  // collector where it is one register earlier and therefore free. The bench still reads a signed value from the
+  // vectors, so it splits it here. This does not weaken the check: what this bench proves is the window, the ladder and
+  // the count against exact rational arithmetic, and none of that changed.
+  logic        [ACC_W-1:0] mag;
+  logic                    sign;
+  assign mag  = v[ACC_W-1] ? (ACC_W'(~v) + 1'b1) : ACC_W'(v);
+  assign sign = v[ACC_W-1];
+
+  payload_quant #(.FMT(FMT)) dut (.clk(clk), .in_valid(in_valid), .sft(sft), .mag(mag), .sign(sign), .code(code),
                                                   .p(p), .clip(clip), .nan(nan), .out_valid(out_valid));
 
   always #5 clk = ~clk;

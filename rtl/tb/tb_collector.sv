@@ -31,6 +31,7 @@ module tb_collector;
     logic                v_valid = 1'b0;
     logic signed [W-1:0] v_data [LANES];
     logic signed [W-1:0] q [BLOCK];
+    logic                qs [BLOCK];
     logic [W-1:0]        amax;
     logic                amax_ok, amax_take = 1'b0;
     logic                full, start, send;
@@ -39,7 +40,7 @@ module tb_collector;
     logic                done = 1'b0;
 
     collector #(.LANES(LANES), .BLOCK(BLOCK)) dut (
-        .clk(clk), .clr(clr), .v_valid(v_valid), .v_data(v_data), .q(q),
+        .clk(clk), .clr(clr), .v_valid(v_valid), .v_data(v_data), .q(q), .qs(qs),
         .amax(amax), .amax_ok(amax_ok), .amax_take(amax_take),
         .full(full), .start(start), .done(done), .send(send), .groups(groups), .drops(drops));
 
@@ -47,6 +48,7 @@ module tb_collector;
     int starts = 0, sends = 0, wrong = 0, locked_ok = 0;
     int drops_base = 0;   // the drop counter is cleared only by clr, so each block is checked against its own base
     logic [W-1:0] want [BLOCK];
+    logic         want_s [BLOCK];
     logic [W-1:0] raw  [BLOCK];
 
     task automatic chk(input string what, input logic [W-1:0] got, input logic [W-1:0] exp);
@@ -85,15 +87,22 @@ module tb_collector;
                 if ($fscanf(fd, "%h", raw[i]) == 1) n++;
             end
             if (n == BLOCK) begin
-                for (int i = 0; i < BLOCK; i++) want[i] = raw[i];
+                // THE SHELF HOLDS MAGNITUDES AND SIGNS NOW, so the model does too. `raw` is what the lanes send, `want`
+                // is what the shelf must hold: |raw| and the sign of raw. The magnitude is computed in the collector, so
+                // checking the shelf against |raw| is what proves the computation and not just the slot.
+                for (int i = 0; i < BLOCK; i++) begin
+                    want[i]   = raw[i][W-1] ? (~raw[i] + 48'd1) : raw[i];
+                    want_s[i] = raw[i][W-1];
+                end
 
                 // THE WRONG GATHER, computed here: slot `lane * 4 + group` instead of `group * 4 + lane`. If a block
-                // cannot tell this from the right one, the file is worthless and the bench says so.
+                // cannot tell this from the right one, the file is worthless and the bench says so. It reads `raw`, not
+                // `want`, so two values that share a magnitude cannot hide a swapped slot.
                 begin
                     logic differs;
                     differs = 1'b0;
                     for (int g = 0; g < 4; g++) for (int k = 0; k < LANES; k++) begin
-                        if (want[(g * LANES) + k] !== want[(k * LANES) + g]) differs = 1'b1;
+                        if (raw[(g * LANES) + k] !== raw[(k * LANES) + g]) differs = 1'b1;
                     end
                     if (differs) wrong++;
                 end
@@ -101,11 +110,12 @@ module tb_collector;
                 // FOUR GROUPS, and an idle clock between them, so a counter that counts clocks instead of arrivals is
                 // caught. Each group is checked the moment it lands.
                 for (int g = 0; g < 4; g++) begin
-                    for (int k = 0; k < LANES; k++) v_data[k] = want[(g * LANES) + k];
+                    for (int k = 0; k < LANES; k++) v_data[k] = raw[(g * LANES) + k];
                     v_valid = 1'b1;
                     @(negedge clk);
                     v_valid = 1'b0;
                     for (int k = 0; k < LANES; k++) chk("slot", q[k + (g * LANES)], want[(g * LANES) + k]);
+                    for (int k = 0; k < LANES; k++) chk_bit("sign", qs[k + (g * LANES)], want_s[(g * LANES) + k]);
                     @(negedge clk);                       // one idle clock, no arrival
                 end
 
@@ -129,7 +139,7 @@ module tb_collector;
                     chk_bit("the maximum arrived", amax_ok, 1'b1);
                     wm = '0;
                     for (int i = 0; i < BLOCK; i++) begin
-                        m = want[i][W-1] ? (~want[i] + 48'd1) : want[i];
+                        m = want[i];   // `want` IS the magnitude now, so the model needs no second absolute value
                         if (m > wm) wm = m;
                     end
                     chk("amax", amax, wm);

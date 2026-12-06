@@ -43,7 +43,8 @@ module enc_block
     input  logic signed [8:0]       p_exp,      // the layer point, the same register the lanes read at 0x20
     input  logic                    start,      // 1 for one clock: the sixteen values in `v` are ready
     input  logic                    up,         // the scale rule, 0 nearest, 1 at or above. ADR-032
-    input  logic signed [ACC_W-1:0] v[LANES],   // the sixteen answers at the layer point
+    input  logic signed [ACC_W-1:0] v[LANES],   // the sixteen magnitudes at the layer point, from the collector
+    input  logic                    vs[LANES],  // the sign of each of the sixteen
     input  logic signed [ACC_W-1:0] amax,       // the largest magnitude of the same sixteen values
     input  logic                    amax_ok,    // the maximum is final, copy it now
     output logic                    amax_take,  // one clock: the maximum has been copied
@@ -68,7 +69,8 @@ module enc_block
 
     state_e st;
 
-    logic signed [ACC_W-1:0] val[LANES];        // the block, held because the scale comes first
+    logic signed [ACC_W-1:0] val[LANES];        // the block's magnitudes, held because the scale comes first
+    logic                    val_s[LANES];      // and their signs, which the quantiser needs beside the magnitude
     logic [4:0]              ci;                // which pair of values goes in next
     logic [4:0]              co;                // how many payloads have come back
     logic signed [ACC_W-1:0] amax_q;            // the largest magnitude of this block
@@ -102,22 +104,30 @@ module enc_block
     // eight to one. The same mistake on the maximum units cost 1,120 LUT6 before it was found.
     logic signed [ACC_W-1:0] pick[QUNITS];
     logic signed [ACC_W-1:0] sel[QUNITS];
+    logic                    picks[QUNITS];
+    logic                    sel_s[QUNITS];
     logic                    pv_d;
 
     always_comb begin
         for (int k = 0; k < QUNITS; k++) begin
-            pick[k] = '0;
+            pick[k]  = '0;
+            picks[k] = 1'b0;
             for (int p = 0; p < STEPS; p++)
-                if (ci == 5'(p * QUNITS)) pick[k] = val[p * QUNITS + k];
+                if (ci == 5'(p * QUNITS)) begin
+                    pick[k]  = val[p * QUNITS + k];
+                    picks[k] = val_s[p * QUNITS + k];
+                end
         end
     end
 
     always_ff @(posedge clk) begin
         if (clr) begin
             for (int k = 0; k < QUNITS; k++) sel[k] <= '0;
+            for (int k = 0; k < QUNITS; k++) sel_s[k] <= 1'b0;
             pv_d <= 1'b0;
         end else begin
             if (pv) for (int k = 0; k < QUNITS; k++) sel[k] <= pick[k];
+            if (pv) for (int k = 0; k < QUNITS; k++) sel_s[k] <= picks[k];
             pv_d <= pv;
         end
     end
@@ -145,7 +155,7 @@ module enc_block
     generate
         for (q = 0; q < QUNITS; q++) begin : g_quant
             payload_quant #(.FMT(FMT)) u_quant (
-                .clk(clk), .in_valid(pv_d), .sft(sft_q), .v(sel[q]), .code(scale_q),
+                .clk(clk), .in_valid(pv_d), .sft(sft_q), .mag(sel[q]), .sign(sel_s[q]), .code(scale_q),
                 .p(pq[q]), .clip(pclip[q]), .nan(pnan[q]), .out_valid(pq_valid[q]));
         end
     endgenerate
@@ -163,8 +173,9 @@ module enc_block
             clip_q    <= 1'b0;
             done      <= 1'b0;
             for (int i = 0; i < LANES; i++) begin
-                val[i] <= '0;
-                p_q[i] <= '0;
+                val[i]   <= '0;
+                val_s[i] <= 1'b0;
+                p_q[i]   <= '0;
             end
         end else begin
             done      <= 1'b0;
@@ -182,6 +193,9 @@ module enc_block
                 IDLE: begin
                     if (start) begin
                         for (int i = 0; i < LANES; i++) val[i] <= v[i];
+                        // THE SIGNS COME IN ON THE SAME CLOCK AND ARE HELD THE SAME WAY, so a value and its sign
+                        // cannot part company across the scale wait.
+                        for (int i = 0; i < LANES; i++) val_s[i] <= vs[i];
                         ci     <= '0;
                         co     <= '0;
                         clip_q <= 1'b0;

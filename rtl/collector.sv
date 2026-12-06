@@ -44,7 +44,8 @@ module collector
     input  logic                    clr,
     input  logic                    v_valid,      // one group arrived, v_data is good on this clock
     input  logic signed [ACC_W-1:0] v_data[LANES],
-    output logic signed [ACC_W-1:0] q[BLOCK],     // the sixteen gathered values
+    output logic signed [ACC_W-1:0] q[BLOCK],     // the sixteen gathered magnitudes, unsigned bits in a signed carrier
+    output logic                    qs[BLOCK],    // the sign of each of the sixteen, bit 47 of the arriving value
     output logic signed [ACC_W-1:0] amax,         // the largest magnitude of the sealed block
     output logic                    amax_ok,      // `amax` is final and has not been taken yet
     input  logic                    amax_take,    // one clock: the encoder copied `amax`
@@ -59,6 +60,17 @@ module collector
     localparam int unsigned GROUPS = BLOCK / LANES;
 
     logic [BLOCK-1:0][ACC_W-1:0] shelf;
+    // THE SHELF HOLDS MAGNITUDES AND THE SIGNS RIDE BESIDE THEM, AND THAT IS LEVER SIX.
+    //
+    // The quantiser used to take the signed value and compute |v| itself, with `mag48`: `v[47] ? ~v + 1 : v`. That is a
+    // forty eight bit carry chain, and on the routed build 67 checkpoint it was eleven CARRY4 cells in one column with a
+    // LUT and a 0.686 ns net in front of it, about 2.1 ns of the worst path in the whole design. The magnitude cannot be
+    // made cheaper; it can only be moved to a clock where it is free. This is that clock: the group arrives here one
+    // register before the encoder selects from it, so computing |v| on arrival costs nothing and no stage is added.
+    //
+    // THE MAXIMUM UNIT STILL TAKES THE RAW VALUE. `amax16p` computes its own magnitude per lane, and leaving it alone
+    // keeps a block that is proven on silicon out of this change.
+    logic [BLOCK-1:0]            shelf_s;         // the sign of each shelf entry
     logic                        sealed;          // the shelf holds a complete block
     logic                        busy;            // the encoder has been told, and has not yet copied it
     logic                        start_q;
@@ -76,6 +88,20 @@ module collector
     assign amax_ok = amax_ok_q;
 
     always_comb for (int i = 0; i < BLOCK; i++) q[i] = shelf[i];
+    always_comb for (int i = 0; i < BLOCK; i++) qs[i] = shelf_s[i];
+
+    // ONE MAGNITUDE UNIT PER LANE, ON THE ARRIVING GROUP. Four of them, the same count `amax16p` already holds, so the
+    // device does not grow by more than the two that the quantisers give back.
+    logic [ACC_W-1:0] vmag[LANES];
+    logic             vsgn[LANES];
+
+    generate
+        for (genvar k = 0; k < LANES; k++) begin : g_mag
+            mag48 u_mag (.v(v_data[k]), .mag(vmag[k]));
+        end
+    endgenerate
+
+    always_comb for (int k = 0; k < LANES; k++) vsgn[k] = v_data[k][ACC_W-1];
 
     // ================================================================================================================
     // THE MAXIMUM, TAKEN GROUP BY GROUP AS THEY ARRIVE. `start` clears the running maxima with the first group of a
@@ -108,7 +134,8 @@ module collector
 
             // THE ARRIVAL. Slot `group * LANES + lane`.
             if (accept) begin
-                for (int k = 0; k < LANES; k++) shelf[(g * LANES) + k] <= v_data[k];
+                for (int k = 0; k < LANES; k++) shelf[(g * LANES) + k] <= vmag[k];
+                for (int k = 0; k < LANES; k++) shelf_s[(g * LANES) + k] <= vsgn[k];
                 if (g == 2'(GROUPS - 1)) begin
                     g      <= 2'd0;
                     sealed <= 1'b1;

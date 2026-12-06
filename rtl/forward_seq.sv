@@ -92,11 +92,22 @@ module forward_seq
 
     // RUNNING BASES INSTEAD OF MULTIPLIES. The address used to be `ac_base + kb + m * kb_count` and
     // `wc_base + kb * n_count + n0`, and those two multiplies sat in the path from the phase register to the memory's
-    // address port. The block design measured that path at minus 0.446 ns over twelve levels. Both products only ever
-    // change when their counter changes, so each is kept in a register and stepped by a constant: `ac_row` steps by
-    // `kb_count` when the row advances, `w_row` steps by `n_count` when the block index advances.
+    // address port. The block design measured that path at minus 0.446 ns over twelve levels. All three products only
+    // ever change when their counter changes, so each is kept in a register and stepped by a constant: `ac_row` steps
+    // by `kb_count` when the row advances, `w_row` steps by `n_count` when the block index advances, and `row_off`
+    // steps by `n_count` when `m` advances.
+    //
+    // THE THIRD ONE WAS THE WORST PATH IN THE WHOLE DESIGN UNTIL BUILD 67. `m * n_count` sat in the store's address,
+    // and on the routed build 66 checkpoint the path from `m_reg[3]` to `addr_pipe_reg[3][8]` measured 8.667 ns over
+    // ten levels: five carry chains for the multiply and the two adds, and a first net with FANOUT 25 feeding every
+    // partial product that cost 1.064 ns on its own. Four nets carried 66 per cent of the route.
     logic [AW-1:0]         ac_row;
     logic [AW-1:0]         w_row;
+
+    // `row_off` HOLDS `m * n_count`, AND IT IS SIXTEEN BITS AND NOT ELEVEN. The line it replaces evaluated the product
+    // at eleven bits, so it wrapped at 2,048. No layer here reaches that, because a layer holds at most 64 outputs, so
+    // the old width was not a live fault. Sixteen bits remove the trap for free and cost nothing measurable.
+    logic [15:0]           row_off;
 
     // THE STORE WRITE MUST COINCIDE WITH THE VALID, NOT TRAIL IT. The lanes hold their accumulators only while their
     // valid is high: one clock later they have cleared. A registered enable therefore wrote ZERO into every word of the
@@ -158,6 +169,7 @@ module forward_seq
             m         <= 8'd0;
             ac_row    <= '0;
             w_row     <= '0;
+            row_off   <= '0;
             running   <= 1'b0;
             busy      <= 1'b0;
             done      <= 1'b0;
@@ -179,6 +191,7 @@ module forward_seq
                 m         <= 8'd0;
                 ac_row    <= ac_base;
                 w_row     <= wc_base;
+                row_off   <= '0;
             end else if (running) begin
                 // THE WALK NEVER WAITS. Every step takes one clock, and the step at `kb == kb_count` is the closing
                 // fire of one output element: it fires the last block read, so the next clock begins the next element.
@@ -193,8 +206,11 @@ module forward_seq
                     end else begin
                         n0 <= 8'd0;
                         if ((m + 8'd1) < m_count) begin
-                            m      <= m + 8'd1;
-                            ac_row <= ac_row + AW'(kb_count);
+                            m       <= m + 8'd1;
+                            ac_row  <= ac_row + AW'(kb_count);
+                            // THE SAME CLOCK AS `m`, SO THE TWO CANNOT DRIFT. `addr_c` samples them both before this
+                            // edge, so the element being written uses the row it was computed in, not the next one.
+                            row_off <= row_off + 16'(n_count);
                         end else begin
                             // ONLY THE FINAL ELEMENT raises the flag that holds `done` back until the write lands.
                             // Setting it on every element made `done` rise after the first one: measured, 2 fires and
@@ -229,11 +245,17 @@ module forward_seq
     logic [AW:0]   addr_c;
     logic [AW:0]   addr_pipe[LAST_DLY];
 
+    // THE ELEMENT INDEX, THEN THE WORD IT LANDS IN. `n0` is the lane column offset and `row_off` is the whole rows
+    // below it. The shift by two is wiring, so the only arithmetic left is one sixteen bit add for `elem_off` and one
+    // eleven bit add for `acc_base`.
+    wire  [15:0]   elem_off = row_off + 16'(n0);
+    wire  [AW-1:0] word_off = elem_off >> 2;
+
     // THE TOP BIT SAYS "THIS WAS THE LAST ELEMENT OF THE RUN". The flag rides with the address through the same pipe, so
     // the write, its address and its "am I last" answer always belong to the same element.
     wire closing_last = closing && ((n0 + 8'(LANES)) >= n_count) && ((m + 8'd1) >= m_count);
 
-    assign addr_c   = { closing_last, acc_base + ((AW'(m) * AW'(n_count) + AW'(n0)) >> 2) };
+    assign addr_c   = { closing_last, acc_base + word_off };
     assign acc_addr = addr_pipe[LAST_DLY-1][AW-1:0];
     assign last_pend = addr_pipe[LAST_DLY-1];
 

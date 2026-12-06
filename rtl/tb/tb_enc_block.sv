@@ -30,6 +30,9 @@ module tb_enc_block
     logic                    start = 1'b0;
     logic                    up = 1'b0;
     logic signed [ACC_W-1:0] v[BLOCK];
+    // THE BLOCK TAKES MAGNITUDES AND SIGNS NOW. `vals` is what the vectors carry, `v` and `vs` are what the collector
+    // would hand over: |val| and the sign of val.
+    logic                    vs[BLOCK];
     logic signed [ACC_W-1:0] amax = '0;
     logic                    amax_ok = 1'b0, amax_take;
     payload_t                p[BLOCK];
@@ -37,7 +40,7 @@ module tb_enc_block
     logic                    clip, nan, done;
 
     enc_block #(.FMT(FMT), .LANES(BLOCK)) dut (
-        .clk(clk), .clr(clr), .p_exp(p_exp), .start(start), .up(up), .v(v),
+        .clk(clk), .clr(clr), .p_exp(p_exp), .start(start), .up(up), .v(v), .vs(vs),
         .amax(amax), .amax_ok(amax_ok), .amax_take(amax_take),
         .p(p), .scale(scale), .clip(clip), .nan(nan), .done(done));
 
@@ -82,7 +85,10 @@ module tb_enc_block
                            input logic sabotage);
         p_exp = pe;
         up    = u;
-        for (int i = 0; i < BLOCK; i++) v[i] = vals[i];
+        for (int i = 0; i < BLOCK; i++) begin
+            v[i]  = vals[i][ACC_W-1] ? (~vals[i] + 48'd1) : vals[i];
+            vs[i] = vals[i][ACC_W-1];
+        end
         amax    = amax_of(vals);
         amax_ok = 1'b0;
         @(negedge clk);
@@ -141,7 +147,8 @@ module tb_enc_block
 
     initial begin
         for (int i = 0; i < BLOCK; i++) begin
-            v[i] = '0;
+            v[i]  = '0;
+            vs[i] = 1'b0;
             want_p[i] = '0;
         end
         #22 clr = 1'b0;
