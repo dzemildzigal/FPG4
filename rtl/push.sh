@@ -7,8 +7,16 @@
 set -e
 RYZEN=dzemi@192.168.0.50
 cd "$(dirname "$0")"
-FILES=$(ls *.sv *.v *.tcl *.bat *.bd tb/*.sv tb/*.txt 2>/dev/null)
+RTL_DIRS="package number datapath encoder engine memory stream registers top"
+FILES=$(ls *.tcl *.bat *.bd 2>/dev/null; for d in $RTL_DIRS; do ls $d/*.sv $d/*.v 2>/dev/null; done; ls tb/*.sv tb/*.txt 2>/dev/null)
 TBS=$(ls tb/*.sv 2>/dev/null)
+
+# SCP WILL NOT MAKE A DIRECTORY. Windows answers `No such file or directory` and the copy silently does not
+# happen, so every folder is created once before the first file moves. `md` on an existing folder answers an
+# error code, which is why the call is allowed to fail.
+for d in $RTL_DIRS tb; do
+    ssh "$RYZEN" "cmd /c \"mkdir C:\\Users\\dzemi\\fpg4\\rtl\\$d 2>nul\"" >/dev/null 2>&1 || true
+done
 fail=0
 for f in $FILES; do
     # THE COPY IS VERIFIED BY CHECKSUM, NOT BY THE EXIT CODE OF `scp`. Windows answers `dest open ... Failure` for a

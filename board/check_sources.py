@@ -42,9 +42,13 @@ TCL_ONLY = {
 def on_disk():
     """Every .sv and .v in rtl/, by bare name. Benches are in tb/ and are not listed here."""
     out = set()
-    for name in os.listdir(ROOT):
-        if name.endswith(".sv") or name.endswith(".v"):
-            out.add(name)
+    for dirpath, dirnames, filenames in os.walk(ROOT):
+        # tb/ holds benches and exp/ holds experiment files that no build reads. Both are skipped, exactly
+        # as the old flat listing skipped them by not descending at all.
+        dirnames[:] = [d for d in dirnames if d not in ("tb", "exp")]
+        for name in filenames:
+            if name.endswith(".sv") or name.endswith(".v"):
+                out.add(name)
     return out
 
 
@@ -60,7 +64,7 @@ def gate_list():
 def tcl_list():
     """The names on the synthesis `add_files` line, which is the list that becomes the bitstream."""
     text = open(TCL, errors="ignore").read()
-    names = set(re.findall(r"\$root/([A-Za-z0-9_]+\.(?:sv|v))", text))
+    names = set(re.findall(r"\$root/(?:[A-Za-z0-9_]+/)?([A-Za-z0-9_]+\.(?:sv|v))", text))
     if not names:
         sys.exit("FAIL: bd_top.tcl names no sources")
     return names
@@ -68,6 +72,9 @@ def tcl_list():
 
 def main():
     disk, gate, tcl = on_disk(), gate_list(), tcl_list()
+    # THE RAW SET IS KEPT. The exclusion check below asks whether the excluded file exists at all, and
+    # after the folders arrived it cannot look in one place by name any more.
+    all_files = set(disk)
     disk = {d for d in disk if d not in EXCLUDE}
     findings = []
 
@@ -96,7 +103,7 @@ def main():
                             % (os.path.basename(f), ", ".join(sorted(tops & wanted))))
 
     for name in sorted(EXCLUDE):
-        if not os.path.exists(os.path.join(ROOT, name)):
+        if name not in all_files:
             findings.append("EXCLUDE names a file that does not exist: %s" % name)
 
     for name in sorted(disk):

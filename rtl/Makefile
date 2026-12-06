@@ -7,8 +7,8 @@
 #   make clean
 SIM ?= xsim
 TOP ?= payload_dec
-PKG  = fpg4_pkg.sv
-SRC  = $(PKG) payload_dec.sv
+PKG  = package/fpg4_pkg.sv
+SRC  = $(PKG) number/payload_dec.sv
 TBS  = tb/tb_pkg.sv tb/tb_payload_dec.sv
 
 sim:

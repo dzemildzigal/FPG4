@@ -130,10 +130,13 @@ def check_sources(top="fwd_top_bd", script="bd_top.tcl"):
     """
     from pathlib import Path
     files = {}
-    for p in sorted(Path(".").glob("*.sv")) + sorted(Path(".").glob("*.v")):
+    for p in sorted(p for d in ("package","number","datapath","encoder","engine","memory","stream",
+                             "registers","top") for p in Path(d).glob("*.sv")) + sorted(Path(".").glob("*.v")):
         text = p.read_text()
         for m in re.finditer(r"^\s*(?:module)\s+(\w+)", text, re.M):
-            files[m.group(1)] = p.name
+            # THE FULL PATH, NOT THE BARE NAME. This used to store `p.name` because every file was in this
+            # one directory; with the folders it reopened the file by a name that resolves nowhere.
+            files[m.group(1)] = p
     text_of = {n: (Path(f).read_text(), f) for n, f in files.items()}
 
     needed, todo = set(), [top]
@@ -185,7 +188,7 @@ def main(paths):
     for line in check_sources():
         print("SOURCE_CHECK FAIL: %s" % line)
         bad += 1
-    wrap = check_wrapper("fwd_top_bd.v", "fwd_top.sv")
+    wrap = check_wrapper("top/fwd_top_bd.v", "top/fwd_top.sv")
     if wrap:
         print("WRAPPER_CHECK FAIL, the pass through wrapper does not match its module")
         for line in wrap:
@@ -197,5 +200,6 @@ def main(paths):
 
 
 if __name__ == "__main__":
-    args = [Path(a) for a in sys.argv[1:]] or sorted(Path(".").glob("*.sv"))
+    args = [Path(a) for a in sys.argv[1:]] or sorted(p for d in ("package","number","datapath","encoder","engine","memory","stream",
+                             "registers","top") for p in Path(d).glob("*.sv"))
     sys.exit(main([a for a in args if a.suffix in (".sv", ".v")]))

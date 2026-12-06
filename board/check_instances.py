@@ -140,7 +140,8 @@ def instance_connections(path, modname):
 
 
 def main():
-    files = sorted(list(ROOT.glob("*.sv")) + list(ROOT.glob("*.v")))
+    files = sorted(p for p in list(ROOT.rglob("*.sv")) + list(ROOT.rglob("*.v"))
+                   if "tb" not in p.parts and "exp" not in p.parts)
     ports = {}
     origin = {}
     for f in files:

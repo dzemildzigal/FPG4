@@ -6,11 +6,11 @@ REM missing declaration inside it went straight to synthesis, where it cost a tw
 REM a file costs seconds; not compiling it costs a build.
 cd /d %~dp0
 set PATH=D:\Xilinx\Vivado\2024.1\bin;%PATH%
-set SRC=fpg4_pkg.sv axil_regs.sv fwd_top.sv axis_gearbox.sv axis_block_asm.sv out_stream.sv payload_dec.sv payload_mul.sv payload_mul16.sv payload_carry16.sv block_sum16.sv block_sum_tree.sv scale_prod.sv term_mul.sv align_shift.sv acc48.sv lane.sv mag48.sv norm_window.sv payload_quant.sv quant_shift.sv amax16.sv amax16p.sv rng.sv scale_snap.sv lane_array.sv tile_mem.sv tile_mem_bank5.sv dma_bridge.sv forward_seq.sv acc_store.sv out_path.sv relu.sv enc_block.sv collector.sv fwd_engine.sv
+set SRC=package\fpg4_pkg.sv registers\axil_regs.sv top\fwd_top.sv stream\axis_gearbox.sv stream\axis_block_asm.sv stream\out_stream.sv number\payload_dec.sv number\payload_mul.sv number\payload_mul16.sv number\payload_carry16.sv datapath\block_sum16.sv datapath\block_sum_tree.sv number\scale_prod.sv datapath\term_mul.sv datapath\align_shift.sv datapath\acc48.sv datapath\lane.sv number\mag48.sv number\norm_window.sv number\payload_quant.sv number\quant_shift.sv encoder\amax16.sv encoder\amax16p.sv engine\rng.sv number\scale_snap.sv datapath\lane_array.sv memory\tile_mem.sv memory\tile_mem_bank5.sv stream\dma_bridge.sv engine\forward_seq.sv datapath\acc_store.sv stream\out_path.sv engine\relu.sv encoder\enc_block.sv encoder\collector.sv engine\fwd_engine.sv
 set TBS=%*
-call xvlog.bat --sv %SRC% tb\tb_lane.sv tb\tb_lane_array.sv tb\tb_fwd_engine.sv tb\tb_dma_bridge.sv tb\tb_axis_gearbox.sv tb\tb_tile_mem.sv tb\tb_axis_block_asm.sv tb\tb_out_stream.sv tb\tb_relu.sv tb\tb_enc_block.sv tb\tb_collector.sv tb\tb_amax16p.sv tb\tb_quant_shift.sv tb\tb_payload_quant.sv
+call xvlog.bat --sv %SRC% tb\tb_term_mul.sv tb\tb_lane.sv tb\tb_lane_array.sv tb\tb_fwd_engine.sv tb\tb_dma_bridge.sv tb\tb_axis_gearbox.sv tb\tb_tile_mem.sv tb\tb_axis_block_asm.sv tb\tb_out_stream.sv tb\tb_relu.sv tb\tb_enc_block.sv tb\tb_collector.sv tb\tb_amax16p.sv tb\tb_quant_shift.sv tb\tb_payload_quant.sv
 if errorlevel 1 goto fail
-for %%T in (tb_lane_ue6m2 tb_lane_ue5m3 tb_lane_array_ue6m2 tb_lane_array_ue5m3 tb_fwd_engine tb_dma_bridge tb_axis_gearbox tb_axis_block_asm tb_out_stream tb_tile_mem tb_relu tb_enc_block_ue6m2 tb_enc_block_ue5m3 tb_collector tb_amax16p tb_qshift_ue6m2 tb_qshift_ue5m3 tb_pquant_ue6m2 tb_pquant_ue5m3) do (
+for %%T in (tb_term_mul tb_lane_ue6m2 tb_lane_ue5m3 tb_lane_array_ue6m2 tb_lane_array_ue5m3 tb_fwd_engine tb_dma_bridge tb_axis_gearbox tb_axis_block_asm tb_out_stream tb_tile_mem tb_relu tb_enc_block_ue6m2 tb_enc_block_ue5m3 tb_collector tb_amax16p tb_qshift_ue6m2 tb_qshift_ue5m3 tb_pquant_ue6m2 tb_pquant_ue5m3) do (
   call xelab.bat -debug typical %%T -s snap_%%T
   if errorlevel 1 goto fail
   REM XSIM RETURNS ZERO AFTER A $FATAL. Measured: the bridge bench could not open its vector file, printed Fatal,

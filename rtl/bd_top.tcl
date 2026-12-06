@@ -38,11 +38,11 @@ puts "STEP compile order"
 
 # ------------------------------------------------------------------ 2 the sources
 add_files -norecurse [list \
-    $root/fpg4_pkg.sv $root/payload_dec.sv $root/payload_carry16.sv $root/align_shift.sv \
-    $root/scale_prod.sv $root/term_mul.sv $root/acc48.sv $root/block_sum_tree.sv $root/lane.sv \
-    $root/lane_array.sv $root/tile_mem.sv $root/tile_mem_bank5.sv $root/axis_block_asm.sv $root/out_stream.sv $root/relu.sv $root/enc_block.sv $root/collector.sv $root/amax16.sv $root/amax16p.sv $root/mag48.sv $root/norm_window.sv $root/payload_quant.sv $root/quant_shift.sv $root/scale_snap.sv $root/rng.sv $root/block_sum16.sv $root/payload_mul.sv $root/payload_mul16.sv $root/dma_bridge.sv $root/forward_seq.sv $root/acc_store.sv \
-    $root/out_path.sv $root/fwd_engine.sv $root/axis_gearbox.sv $root/axil_regs.sv $root/fwd_top.sv \
-    $root/fwd_top_bd.v ]
+    $root/package/fpg4_pkg.sv $root/number/payload_dec.sv $root/number/payload_carry16.sv $root/datapath/align_shift.sv \
+    $root/number/scale_prod.sv $root/datapath/term_mul.sv $root/datapath/acc48.sv $root/datapath/block_sum_tree.sv $root/datapath/lane.sv \
+    $root/datapath/lane_array.sv $root/memory/tile_mem.sv $root/memory/tile_mem_bank5.sv $root/stream/axis_block_asm.sv $root/stream/out_stream.sv $root/engine/relu.sv $root/encoder/enc_block.sv $root/encoder/collector.sv $root/encoder/amax16.sv $root/encoder/amax16p.sv $root/number/mag48.sv $root/number/norm_window.sv $root/number/payload_quant.sv $root/number/quant_shift.sv $root/number/scale_snap.sv $root/engine/rng.sv $root/datapath/block_sum16.sv $root/number/payload_mul.sv $root/number/payload_mul16.sv $root/stream/dma_bridge.sv $root/engine/forward_seq.sv $root/datapath/acc_store.sv \
+    $root/stream/out_path.sv $root/engine/fwd_engine.sv $root/stream/axis_gearbox.sv $root/registers/axil_regs.sv $root/top/fwd_top.sv \
+    $root/top/fwd_top_bd.v ]
 update_compile_order -fileset sources_1
 puts "STEP sources added"
 

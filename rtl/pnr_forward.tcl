@@ -7,9 +7,9 @@
 set part xc7z020clg400-1
 # THE FILE LIST IS EXPLICIT. `glob ./*.sv` picks up testbenches and stale copies that happen to sit in the same
 # directory, and a testbench has no clock port, so the run dies on an unrelated file.
-read_verilog -sv fpg4_pkg.sv payload_dec.sv payload_carry16.sv align_shift.sv scale_prod.sv term_mul.sv \
-               acc48.sv block_sum_tree.sv lane.sv lane_array.sv tile_mem.sv dma_bridge.sv \
-               forward_seq.sv acc_store.sv out_path.sv fwd_engine.sv
+read_verilog -sv package/fpg4_pkg.sv number/payload_dec.sv number/payload_carry16.sv datapath/align_shift.sv number/scale_prod.sv datapath/term_mul.sv \
+               datapath/acc48.sv datapath/block_sum_tree.sv datapath/lane.sv datapath/lane_array.sv memory/tile_mem.sv stream/dma_bridge.sv \
+               engine/forward_seq.sv datapath/acc_store.sv stream/out_path.sv engine/fwd_engine.sv
 # OUT OF CONTEXT, because the engine has 515 ports and the part has 200 pins. Out of context marks every port
 # internal, so placement is about the fabric and not about a board that does not exist yet. The first attempt
 # without it stopped with `IO Placement failed due to overutilization`.

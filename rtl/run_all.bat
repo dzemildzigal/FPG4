@@ -3,7 +3,7 @@ REM Every RTL gate at once: the testbenches in xsim, then an out of context synt
 REM Run it from this directory. The lane testbench reads the vector files in tb\, which python\lane_vectors.py writes.
 cd /d %~dp0
 set PATH=D:\Xilinx\Vivado\2024.1\bin;%PATH%
-set SRC=fpg4_pkg.sv payload_dec.sv payload_mul.sv payload_mul16.sv payload_carry16.sv block_sum16.sv block_sum_tree.sv scale_prod.sv term_mul.sv align_shift.sv acc48.sv lane.sv mag48.sv norm_window.sv payload_quant.sv amax16.sv rng.sv scale_snap.sv lane_array.sv tile_mem.sv dma_bridge.sv forward_seq.sv acc_store.sv out_path.sv fwd_engine.sv
+set SRC=fpg4_pkg.sv number\payload_dec.sv number\payload_mul.sv number\payload_mul16.sv number\payload_carry16.sv datapath\block_sum16.sv datapath\block_sum_tree.sv number\scale_prod.sv datapath\term_mul.sv datapath\align_shift.sv datapath\acc48.sv datapath\lane.sv number\mag48.sv number\norm_window.sv number\payload_quant.sv encoder\amax16.sv engine\rng.sv number\scale_snap.sv datapath\lane_array.sv memory\tile_mem.sv stream\dma_bridge.sv engine\forward_seq.sv datapath\acc_store.sv stream\out_path.sv engine\fwd_engine.sv
 set TBS=tb\tb_pkg.sv tb\tb_payload_dec.sv tb\tb_payload_mul16.sv tb\tb_block_sum16.sv tb\tb_scale_prod.sv tb\tb_term_mul.sv tb\tb_align_shift.sv tb\tb_acc48.sv tb\tb_lane.sv tb\tb_mag48.sv tb\tb_norm_window.sv tb\tb_payload_quant.sv tb\tb_amax16.sv tb\tb_rng.sv tb\tb_scale_snap.sv tb\tb_lane_array.sv tb\tb_tile_mem.sv tb\tb_dma_bridge.sv tb\tb_fwd_engine.sv
 echo === SIM ===
 call xvlog.bat --sv %SRC% %TBS%

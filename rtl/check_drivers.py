@@ -122,5 +122,6 @@ def main(paths):
 
 
 if __name__ == "__main__":
-    args = [Path(a) for a in sys.argv[1:]] or sorted(Path(".").glob("*.sv"))
+    args = [Path(a) for a in sys.argv[1:]] or sorted(p for d in ("package","number","datapath","encoder","engine","memory","stream",
+                             "registers","top") for p in Path(d).glob("*.sv"))
     sys.exit(main([a for a in args if a.suffix == ".sv"]))

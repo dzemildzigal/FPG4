@@ -29,8 +29,13 @@ file mkdir $OUT
 # `synth_design` failed on `foreach` loops written for a simulator. A build that fails on a file nobody wants is a build
 # that wastes an hour, so the filter is here and not in the operator's head.
 set _src {}
-foreach _f [glob -nocomplain *.sv] {
-  if {![string match "tb_*" [file tail $_f]]} { lappend _src $_f }
+# THE SOURCES LIVE IN FOLDERS NOW, and this glob cannot be recursive: `exp/` holds experiment files that
+# are not part of any build and `tb/` holds benches, so the folder list is written out and nothing else is
+# read. A recursive glob that picked up `exp/lane3.sv` would fail synth_design an hour into a build.
+foreach _d {package number datapath encoder engine memory stream registers top} {
+  foreach _f [glob -nocomplain $_d/*.sv] {
+    if {![string match "tb_*" [file tail $_f]]} { lappend _src $_f }
+  }
 }
 read_verilog -sv $_src
 # THE PARAMETERS GO IN ON `synth_design`, because a parameter decides which logic is built at all. `chparam` is a

@@ -177,7 +177,7 @@ module lane
     // ---------------------------------------------------------------- stage 2: the term
     logic signed [U_W-1:0]    t2_u;
     logic signed [TERM_W-1:0] t2;
-    term_mul u_tm (.s(r2_s), .n_w(r2_nw), .n_x(r2_na), .u(t2_u), .t(t2));
+    term_mul #(.FMT(FMT)) u_tm (.s(r2_s), .n_w(r2_nw), .n_x(r2_na), .u(t2_u), .t(t2));
 
     // ---------------------------------------------------------------- R3: after the term
     logic signed [TERM_W-1:0] r3_t;
