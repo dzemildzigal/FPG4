@@ -442,9 +442,15 @@ module fwd_engine
     logic                     col_full, col_start, col_send, enc_done;
     logic signed [ACC_W-1:0]  col_q[BLOCK];
     logic [1:0]               col_groups;
+    // THE MAXIMUM IS MEASURED IN THE COLLECTOR, while it waits for the read out, and handed to the encoder with the
+    // sixteen values. `col_amax_ok` says it is final. `enc_amax_take` says the encoder copied it, which is what lets
+    // the collector clear the flag without racing a fast read out.
+    logic signed [ACC_W-1:0]  col_amax;
+    logic                     col_amax_ok, enc_amax_take;
 
     collector #(.LANES(LANES), .BLOCK(BLOCK)) u_col (
         .clk(clk), .clr(clr | ~enc_en), .v_valid(o_valid), .v_data(o_data), .q(col_q),
+        .amax(col_amax), .amax_ok(col_amax_ok), .amax_take(enc_amax_take),
         .full(col_full), .start(col_start), .done(enc_done), .send(col_send),
         .groups(col_groups), .drops(enc_drops));
 
@@ -453,8 +459,9 @@ module fwd_engine
     logic     enc_clip_now;
 
     enc_block #(.FMT(FMT), .LANES(BLOCK)) u_enc (
-        .clk(clk), .clr(clr), .p_exp(d_p_exp), .start(col_start), .up(enc_up), .v(col_q), .p(enc_p),
-        .scale(enc_scale_now), .clip(enc_clip_now), .nan(), .done(enc_done));
+        .clk(clk), .clr(clr), .p_exp(d_p_exp), .start(col_start), .up(enc_up), .v(col_q),
+        .amax(col_amax), .amax_ok(col_amax_ok), .amax_take(enc_amax_take),
+        .p(enc_p), .scale(enc_scale_now), .clip(enc_clip_now), .nan(), .done(enc_done));
 
     // THE BLOCK IS HELD UNTIL IT LANDS. `enc_done` latches the encoder's answer and raises `enc_pend`. `enc_we` clears
     // the pend and advances the address, so a block is written exactly once and the next one goes to the next address.

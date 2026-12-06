@@ -30,13 +30,31 @@ module tb_enc_block
     logic                    start = 1'b0;
     logic                    up = 1'b0;
     logic signed [ACC_W-1:0] v[BLOCK];
+    logic signed [ACC_W-1:0] amax = '0;
+    logic                    amax_ok = 1'b0, amax_take;
     payload_t                p[BLOCK];
     scale_t                  scale;
     logic                    clip, nan, done;
 
     enc_block #(.FMT(FMT), .LANES(BLOCK)) dut (
         .clk(clk), .clr(clr), .p_exp(p_exp), .start(start), .up(up), .v(v),
+        .amax(amax), .amax_ok(amax_ok), .amax_take(amax_take),
         .p(p), .scale(scale), .clip(clip), .nan(nan), .done(done));
+
+    int takes = 0;
+
+    // THE MAXIMUM OF A BLOCK, COMPUTED HERE. The block no longer measures anything, so the bench has to supply the
+    // number the collector would have supplied. Written as a magnitude with a widen-then-negate, so the most negative
+    // value answers with the right magnitude instead of overflowing.
+    function automatic logic [ACC_W-1:0] amax_of(input logic signed [ACC_W-1:0] a[BLOCK]);
+        logic [ACC_W-1:0] w, m;
+        w = '0;
+        for (int i = 0; i < BLOCK; i++) begin
+            m = a[i][ACC_W-1] ? (~a[i] + 48'd1) : a[i];
+            if (m > w) w = m;
+        end
+        return w;
+    endfunction
 
     int checks = 0;
     int errors = 0;
@@ -65,16 +83,29 @@ module tb_enc_block
         p_exp = pe;
         up    = u;
         for (int i = 0; i < BLOCK; i++) v[i] = vals[i];
+        amax    = amax_of(vals);
+        amax_ok = 1'b0;
         @(negedge clk);
         start = 1'b1;
         @(negedge clk);
         start = 1'b0;
         begin
-            int t = 0;
+            int     t = 0;
+            int     was = takes;
+            // THE MAXIMUM ARRIVES TWO CLOCKS AFTER THE VALUES, WHICH IS THE REAL TIMING FROM THE COLLECTOR. If the block
+            // took `amax` with the values instead of waiting for `amax_ok`, this test would still pass with a fixed
+            // value, so the value on the port is deliberately WRONG until the flag rises. A block that ignores the flag
+            // encodes with the wrong scale and fails on the scale check.
+            amax = 48'h7fff_ffff_ffff;
             while ((done !== 1'b1) && (t < 400)) begin
                 @(negedge clk);
                 t++;
+                if (t == 2) amax = amax_of(vals);
+                if (t == 3) amax_ok = 1'b1;
+                if (amax_take) takes++;
             end
+            amax_ok = 1'b0;
+            check("one take per block", 64'(takes - was), 64'd1);
             if (t >= 400) begin
                 $display("FAIL: block %0d never finished", blocks);
                 errors++;

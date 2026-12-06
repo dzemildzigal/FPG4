@@ -1,29 +1,35 @@
 `timescale 1ns/1ps
 
-// collector: four groups of four answers become one block of sixteen, and the shelf is released as soon as the encoder
-// has copied it.
+// collector: four groups of four answers become one block of sixteen, and the block's largest magnitude is taken while
+// the groups arrive.
 //
 // WHY THIS BLOCK EXISTS. One store address answers four values, because the store holds one bank per lane. The encoder
 // needs sixteen values at once, because one scale code covers a block of sixteen. So the four values of one address are
 // only a quarter of a block. Something must hold them until the other three arrive.
 //
-// THE SHELF IS RELEASED ON THE HANDOVER AND NOT ON `done`, AND THAT IS THE WHOLE POINT. The first version held the shelf
-// until the encoder finished, because a comment said a value arriving during an encode must not overwrite a slot the
-// encoder is still reading. THAT COMMENT WAS WRONG: `enc_block` copies all sixteen values into its own `val` register at
-// `start`, so it reads the shelf exactly once, on one clock, and never again. Measured on silicon at build 62, holding
-// the shelf until `done` made the read out wait 2,413 clocks in one pass, 24.1 microseconds, which is 18.9 clocks per
-// block. Releasing it after the copy costs two clocks per block and nothing else.
+// IT ALSO FINDS THE MAXIMUM, AND THAT IS NOT EXTRA WORK. This block sits idle for most of a block: the read out offers
+// one group every six clocks, so between groups there are five clocks in which nothing happens. The maximum needs one
+// comparator per lane per group. Measured at build 63, the maximum was the worst path in the whole design because it
+// had to do a multiplexer, a magnitude unit, a comparator and the clock enable in one clock, on values that were all
+// present at once. Here the values arrive in the order the units want them, so there is no multiplexer at all, and the
+// work is spread over the clocks the block spends waiting anyway.
 //
-// WHY THERE IS NO SECOND SHELF. Two shelves were built and gated to fix the same 24.1 microseconds, at a cost of 768
-// flip flops, a write multiplexer and a register to register copy on every `done`. All three are unnecessary, because the
-// copy that matters is the one the encoder already makes. Measured, the second shelf bought the same answer as releasing
-// the shelf on the handover, for 768 flip flops more.
+// The encoder no longer measures anything. It receives sixteen values AND the answer for the block's scale.
+//
+// THE SHELF IS RELEASED ON THE HANDOVER AND NOT ON `done`. `enc_block` copies all sixteen values into its own `val` at
+// `start`, so it reads the shelf exactly once, on one clock, and never again. Measured at build 62, holding the shelf
+// until `done` made the read out wait 2,413 clocks in one pass, 24.1 microseconds, which is 18.9 clocks per block.
 //
 // THE CLOCKS, IN FULL:
 //   T      the sixteenth value is written, the shelf seals
-//   T+1    `start` rises, the encoder latches all sixteen into `val`
-//   T+2    `busy` clears, the shelf accepts arrivals again
-// So the read out waits two clocks per block. It waited eighteen point nine before.
+//   T+2    `start` rises, the encoder latches all sixteen into `val`
+//   T+4    the maximum answers
+//   T+4    `busy` clears, the shelf accepts arrivals again
+// The read out waits two clocks per block, and the maximum is already done by then.
+//
+// `amax_take` IS THE HANDSHAKE FOR THE MAXIMUM, AND IT REMOVES A RACE. Clearing `amax_ok` when the next block starts
+// lets a fast read out clear it one clock before the encoder looks, which would hang the encoder waiting for a maximum
+// that had already been overwritten. So the flag clears when the encoder TAKES it, one take per block.
 //
 // A REFUSED GROUP IS COUNTED IN VALUES, because a dropped group loses four values and a counter of groups would
 // understate the loss by that factor. A silent drop is a lie.
@@ -39,6 +45,9 @@ module collector
     input  logic                    v_valid,      // one group arrived, v_data is good on this clock
     input  logic signed [ACC_W-1:0] v_data[LANES],
     output logic signed [ACC_W-1:0] q[BLOCK],     // the sixteen gathered values
+    output logic signed [ACC_W-1:0] amax,         // the largest magnitude of the sealed block
+    output logic                    amax_ok,      // `amax` is final and has not been taken yet
+    input  logic                    amax_take,    // one clock: the encoder copied `amax`
     output logic                    full,         // a complete block is waiting for the encoder to copy it
     output logic                    start,        // one clock, the encoder may copy the block now
     input  logic                    done,         // the encoder has finished with the block
@@ -47,29 +56,52 @@ module collector
     output logic [31:0]             drops         // values refused because the shelf still held a block
 );
 
+    localparam int unsigned GROUPS = BLOCK / LANES;
+
     logic [BLOCK-1:0][ACC_W-1:0] shelf;
     logic                        sealed;          // the shelf holds a complete block
     logic                        busy;            // the encoder has been told, and has not yet copied it
     logic                        start_q;
-    logic                        free_q;           // one clock after `start`, when the copy has certainly happened
+    logic                        free_q;          // one clock after `start`, when the copy has certainly happened
     logic [1:0]                  g;                // groups gathered
     logic                        accept;
+    logic signed [ACC_W-1:0]     amax_i;          // the maximum unit's answer
+    logic                        amax_done;
+    logic                        amax_ok_q;
 
-    assign accept = v_valid && !sealed;
-    assign full   = sealed;
-    assign groups = g;
+    assign accept  = v_valid && !sealed;
+    assign full    = sealed;
+    assign groups  = g;
+    assign amax    = amax_i;
+    assign amax_ok = amax_ok_q;
 
     always_comb for (int i = 0; i < BLOCK; i++) q[i] = shelf[i];
 
+    // ================================================================================================================
+    // THE MAXIMUM, TAKEN GROUP BY GROUP AS THEY ARRIVE. `start` clears the running maxima with the first group of a
+    // block, and `in_last` marks the fourth group so the fold runs once.
+    amax16p #(.UNITS(LANES)) u_max (
+        .clk(clk), .clr(clr),
+        .start(accept && (g == 2'd0)),
+        .in_valid(accept),
+        .in_last(accept && (g == 2'(GROUPS - 1))),
+        .v(v_data),
+        .mag(amax_i),
+        .done(amax_done));
+
     always_ff @(posedge clk) begin
         if (clr) begin
-            sealed  <= 1'b0;
-            busy    <= 1'b0;
-            start_q <= 1'b0;
-            free_q  <= 1'b0;
-            g       <= 2'd0;
-            send    <= 1'b0;
-            drops   <= 32'd0;
+            sealed    <= 1'b0;
+            busy      <= 1'b0;
+            start_q   <= 1'b0;
+            free_q    <= 1'b0;
+            g         <= 2'd0;
+            send      <= 1'b0;
+            drops     <= 32'd0;
+            // `amax_ok_q` MUST BE RESET HERE. It was not, so it started as X, and X made the bench's wait loop fall
+            // through on the first block and read a maximum that had not happened yet. The bench said `got x want 1`,
+            // which is the one failure that names the cause instead of the symptom.
+            amax_ok_q <= 1'b0;
         end else begin
             send   <= 1'b0;
             free_q <= start_q;
@@ -77,7 +109,7 @@ module collector
             // THE ARRIVAL. Slot `group * LANES + lane`.
             if (accept) begin
                 for (int k = 0; k < LANES; k++) shelf[(g * LANES) + k] <= v_data[k];
-                if (g == 2'(LANES - 1)) begin
+                if (g == 2'(GROUPS - 1)) begin
                     g      <= 2'd0;
                     sealed <= 1'b1;
                 end else begin
@@ -85,12 +117,14 @@ module collector
                 end
             end
 
-            // `start` IS REGISTERED, AND THAT IS A FAULT FOUND IN THE ENGINE. As a combinational pulse it rose on the
-            // clock the sixteenth value was still being written, so the encoder sampled slots 12 to 15 on that edge and
-            // got X.
+            // THE MAXIMUM IS READY FOUR CLOCKS AFTER THE LAST GROUP, AND THE FLAG HOLDS IT UNTIL IT IS TAKEN.
+            if (amax_done) amax_ok_q <= 1'b1;
+            if (amax_take) amax_ok_q <= 1'b0;
+
+            // `start` IS REGISTERED. As a combinational pulse it rose on the clock the sixteenth value was still being
+            // written, so the encoder sampled slots 12 to 15 on that edge and got X.
             // `!start_q` KEEPS IT TO ONE CLOCK. Without it `busy` is still zero on the clock the pulse is already high,
-            // so the condition holds a second time and the encoder is told twice. Measured in `tb_collector`: two
-            // starts for every block.
+            // so the condition holds a second time and the encoder is told twice. Measured: two starts per block.
             start_q <= sealed && !busy && !start_q;
 
             // THE SEAL AND THE INTERLOCK MOVE TOGETHER, ONE CLOCK AFTER THE COPY. Clearing the seal before `busy` rose

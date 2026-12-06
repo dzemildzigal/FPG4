@@ -31,14 +31,17 @@ module tb_collector;
     logic                v_valid = 1'b0;
     logic signed [W-1:0] v_data [LANES];
     logic signed [W-1:0] q [BLOCK];
+    logic [W-1:0]        amax;
+    logic                amax_ok, amax_take = 1'b0;
     logic                full, start, send;
     logic [1:0]          groups;
     logic [31:0]         drops;
     logic                done = 1'b0;
 
     collector #(.LANES(LANES), .BLOCK(BLOCK)) dut (
-        .clk(clk), .clr(clr), .v_valid(v_valid), .v_data(v_data), .q(q), .full(full), .start(start),
-        .done(done), .send(send), .groups(groups), .drops(drops));
+        .clk(clk), .clr(clr), .v_valid(v_valid), .v_data(v_data), .q(q),
+        .amax(amax), .amax_ok(amax_ok), .amax_take(amax_take),
+        .full(full), .start(start), .done(done), .send(send), .groups(groups), .drops(drops));
 
     int fd, n, checks = 0, fails = 0, blocks = 0;
     int starts = 0, sends = 0, wrong = 0, locked_ok = 0;
@@ -113,6 +116,35 @@ module tb_collector;
                 // value: `full` is the thing that says a block is complete. My first version checked `groups != 3` and
                 // failed, because wrapping to zero is correct.
                 chk_bit("counter wrapped", groups, 2'd0);
+
+                // THE MAXIMUM. It is taken group by group as the values arrive, so it answers a few clocks after the
+                // sixteenth value. The expected value is computed here from the same sixteen values the model built,
+                // not read from the RTL.
+                begin
+                    logic [W-1:0] wm, m;
+                    int           guard;
+                    amax_take = 1'b0;
+                    guard = 0;
+                    while (!amax_ok && (guard < 20)) begin @(negedge clk); guard++; end
+                    chk_bit("the maximum arrived", amax_ok, 1'b1);
+                    wm = '0;
+                    for (int i = 0; i < BLOCK; i++) begin
+                        m = want[i][W-1] ? (~want[i] + 48'd1) : want[i];
+                        if (m > wm) wm = m;
+                    end
+                    chk("amax", amax, wm);
+                    // THE TAKE IS WHAT LETS THE COLLECTOR CLEAR THE FLAG. Without it the next block would read this
+                    // block's answer.
+                    amax_take = 1'b1;
+                    @(negedge clk);
+                    amax_take = 1'b0;
+                    chk_bit("the maximum was taken", amax_ok, 1'b0);
+                    // A SECOND TAKE MUST NOT DO ANYTHING, because the encoder takes exactly one maximum per block.
+                    amax_take = 1'b1;
+                    @(negedge clk);
+                    amax_take = 1'b0;
+                    chk_bit("a second take changes nothing", amax_ok, 1'b0);
+                end
 
                 // THE HANDOVER. `send` is registered one clock after `done`, because that same clock copies shelf B
                 // into shelf A when shelf B holds a block. It used to be the combinational `done && full`.

@@ -2797,3 +2797,118 @@ microsecond stall survived three builds.
 
 **IF A FIX ADDS A REGISTER FILE, FIRST CHECK WHETHER THE COPY ALREADY EXISTS SOMEWHERE.** The copy existed inside
 `enc_block` from the day it was written.
+
+## 5.53 THE MAGNITUDE UNIT AND THE COMPARATOR SEPARATE CLOCKS. BUILD 64. 2026-12-06
+
+THE PROBLEM, MEASURED. At build 63 the worst path in the whole design was inside `amax16p`: slack **0.058 ns**, 17
+levels, 9.672 ns of data path. It started at `u_enc/u_max/step_reg[0]_rep` and ended at the clock enable of
+`unit_mag_reg[3][35]`. The path held everything at once:
+
+| Part | Cells | ns |
+| :--- | :--- | -: |
+| `step_reg` clock to Q plus route | fanout 99 | 1.89 |
+| four to one multiplexer on `step` | LUT4, LUT6 | 1.72 |
+| `mag48` | 9 CARRY4 | 2.26 |
+| sign select | LUT3, LUT6 | 0.71 |
+| comparator | 2 CARRY4 | 3.10 |
+| clock enable | LUT3, fanout 48 | 0.83 |
+
+THE CHANGE. One register between the magnitude unit and the comparator. The two halves answer different questions, so
+they can sit in different clocks. The maximum is a maximum, so which clock a value is compared in cannot change the
+answer. It costs 4 registers of 48 bits, that is 192 flip flops, and one clock per block.
+
+MEASURED, OUT OF CONTEXT, `UNITS=4`, OLD AGAINST NEW:
+
+| | old | new |
+| :--- | -: | -: |
+| worst path | **9.418 ns**, 18 levels | **7.980 ns**, 17 levels |
+| worst path start to end | `step_reg` to `unit_mag` enable | `unit_mag` to `mag` |
+| LUT6 | 1,153 | 1,412 |
+| FF | 251 | 443 |
+
+The new worst path is the fold over the unit maxima, which is three comparators deep. The loop is no longer the problem.
+
+| Build | WNS | LUT6 | BRAM | DSP |
+| :--- | -: | -: | -: | -: |
+| 63, release on the handover | +0.058 | 9,634 | 35 | 0 |
+| **64, magnitude registered** | **+0.601** | **10,117** | **35** | **0** |
+
+Fifteen benches green, 523,435 checks. The encoder went from 22 to 23 clocks per block.
+
+### The rule
+
+**A PATH THAT JOINS TWO ROUNDS OF ARITHMETIC IS ONE PATH TOO MANY IF A REGISTER FITS BETWEEN THEM.** The magnitude
+unit and the comparator do not depend on each other's result in the same clock.
+
+## 5.54 THE MAXIMUM MOVES INTO THE COLLECTOR. BUILD 65. 2026-12-06
+
+WHERE THE SPARE CLOCKS ARE. The read out offers one group of four values every six clocks, because that is what the
+store read and the stream take. So the collector sits idle five clocks in six, and the block it holds is idle for a
+whole encode afterwards. The maximum needs one comparator per lane per group. Put it where the waiting is.
+
+WHAT IT REPLACED. At build 64 the maximum cost the encoder a multiplexer, a magnitude unit, a comparator and the clock
+enable in one clock, on sixteen values that were all present at once. Those sixteen values arrived one group at a time.
+In the collector there is no multiplexer at all: unit `k` looks at value `k` of the group.
+
+THE ENCODER NO LONGER MEASURES ANYTHING. It receives sixteen values and the answer for the block's scale, and it waits
+for a flag that says the answer is final. `amax_take` is the return path, so the collector knows the answer has been
+copied.
+
+WHY THE FLAG IS CLEARED ON THE TAKE AND NOT ON THE NEXT BLOCK. Clearing on the next block's first group lets a fast
+read out clear the flag one clock before the encoder looks at it, and the encoder then waits forever for a maximum
+that has already been overwritten. One take per block cannot race.
+
+THE CLOCKS.
+
+| Clock | Collector | Encoder |
+| :--- | :--- | :--- |
+| `T` | the sixteenth value is written, the shelf seals | idle |
+| `T+2` | `start` rises | copies the sixteen values |
+| `T+4` | the maximum answers | waiting for it |
+| `T+4` | `busy` clears, the shelf accepts again | takes the maximum |
+| `T+5` | counting the next block's groups | asks for the scale |
+
+| | build 64 | build 65 |
+| :--- | -: | -: |
+| encoder, clocks per block | 23 | **19** |
+| feed, clocks per block | 24 | 24 |
+| margin | 1 clock | **5 clocks** |
+| `enc_block`, LUT6 | 1,898 | **1,222** |
+| `collector`, LUT6 | 44 | 294 |
+| maximum, slack in the routed design | 0.923 | **2.100** |
+
+THE MAXIMUM IS NOWHERE NEAR THE CRITICAL PATH. It sits at 2.100 ns of slack in the collector. The worst path in the
+design moved to the register file driving `p_exp` into the quantiser at 0.425 ns.
+
+| Build | WNS | LUT6 | BRAM | DSP |
+| :--- | -: | -: | -: | -: |
+| 63, silicon | +0.058 | 9,634 | 35 | 0 |
+| 64, magnitude registered | +0.601 | 10,117 | 35 | 0 |
+| **65, maximum in the collector** | **+0.425** | **9,373** | **35** | **0** |
+
+Fifteen benches green, **523,945** checks. Bitstream `107c1111ebc80cbbf1c2…`.
+
+SILICON, build 65, 128 images, MNIST-1D, both the plain pass and the encoded pass:
+
+| | build 63 | build 65 |
+| :--- | -: | -: |
+| blocks encoded | 128 of 128 | **128 of 128** |
+| values dropped | 0 | **0** |
+| blocks overwritten | 0 | **0** |
+| stalls | 0 clocks | **0 clocks** |
+| clock count for the pass | 26,368 | **26,368** |
+| blocks at 0, 64, 127 against Python | match | **match** |
+| stream against Python | 128 of 128 | **128 of 128** |
+| read out, 2,048 results, encoder on | 75 us | 82 us |
+| images per second | 448,139 | 441,506 |
+
+The read out figure is a wall clock measurement through Python and moves a few microseconds between runs on the same
+bitstream. The clock count for the pass is identical.
+
+### The two rules
+
+**PUT A MEASUREMENT WHERE THE WAITING IS.** The collector spends most of a block doing nothing, and the maximum needs
+one comparator per lane per group. The encoder spends every clock on the critical path.
+
+**A FLAG THAT IS CLEARED BY THE CONSUMER CANNOT RACE THE PRODUCER. A FLAG THAT IS CLEARED BY THE NEXT PRODUCER CAN.**
+The first version cleared on the next block's first group, and one clock separated the clear from the take.

@@ -2,44 +2,39 @@
 
 // enc_block.sv
 //
-// enc_block: sixteen integer answers in, one FPG4 block out.
+// enc_block: sixteen integer answers and their block's largest magnitude in, one FPG4 block out.
 //
 // THIS IS THE BLOCK THAT TURNS AN ANSWER INTO AN INPUT. Everything before it produces wide integers at a layer point.
 // Everything after it reads payload codes and a scale. Without this block a layer cannot feed the next one, and the
 // engine is one layer with a fast output instead of a network. `docs/vision.md` section 5.
 //
-// It composes three blocks that are already gated on their own, and it adds only the control that walks a block through
-// them in the right order:
+// IT NO LONGER MEASURES ANYTHING. The largest magnitude arrives on a port with a flag that says it is ready. The
+// collector takes that measurement while it waits for the read out, which is where the spare clocks are. So this block
+// composes two gated blocks and walks them in order:
 //
-//   amax16p        the largest magnitude of the sixteen values, UNITS at a time
 //   scale_snap     the scale code whose scale is nearest to amax/6, or at or above amax/6 when `up` is high
 //   payload_quant  one payload code per value, from the value and the scale code. QUNITS instances
 //
-// THE ORDER IS NOT NEGOTIABLE. The scale needs the maximum, and every payload needs the scale, so the three steps run
-// in that order and the sixteen values are held in `val` for the whole time.
+// THE ORDER IS NOT NEGOTIABLE. Every payload needs the scale, and the scale needs the maximum, so the scale waits for
+// the maximum and the payloads wait for the scale. The sixteen values are held in `val` for the whole time.
 //
-// WHY IT NO LONGER TAKES FIFTY THREE CLOCKS. Build 60 measured one block every fifty three clocks while the read out
-// offers one every twenty eight, so the collector refused half of its groups and only half the images were encoded.
-// The first version can be described in one sentence: every phase walked its sixteen values one at a time through one
-// unit, because the first caller offered one value per clock. Two things follow from that.
+// WHY IT WAITS FOR `amax_ok` INSTEAD OF RECEIVING THE MAXIMUM WITH THE VALUES. The maximum finishes three clocks after
+// the sixteenth value lands, and the shelf is released two clocks after `start`. Making `start` wait for the maximum
+// would hold the shelf for five clocks and cost the read out the margin it has. So `start` means the values are ready,
+// and `amax_ok` means the maximum is ready, and the two clocks of waiting happen here where nothing else is delayed.
 //
-//   THE MAXIMUM NEVER NEEDED A WALK. It is a maximum of sixteen numbers, which has no dependency chain. Four magnitude
-//   units take four clocks and sixteen take one. `amax16p` is parameterised so the cost can be measured and not guessed.
+// `amax_take` TELLS THE COLLECTOR THE MAXIMUM HAS BEEN COPIED. Without it the collector has no way to know whether to
+// keep the old answer or replace it, and clearing on the next block's first group lets a fast read out clear the flag
+// one clock before this block looks at it.
 //
-//   THE QUANTISER DOES NEED ONE UNIT PER VALUE PER CLOCK, so its rate is QUNITS values per clock. Two units take eight
-//   clocks instead of sixteen, for one more copy of a three hundred LUT block.
-//
-// Measured cost of both shapes is in `docs/rtl-plan.md` section 5.50. The chosen shape does not stall the read out.
-//
-// WHAT IT DOES NOT DO. It does not decide the scale rule (`up` is a port) and it does not write anything anywhere. The
-// caller writes the block, because the caller owns the memory.
+// Measured shapes are in `docs/rtl-plan.md` section 5.50. What it does not do: it does not decide the scale rule (`up`
+// is a port) and it does not write anything anywhere. The caller writes the block, because the caller owns the memory.
 
 module enc_block
   import fpg4_pkg::*;
 #(
     parameter scale_fmt_e FMT    = SCALE_UE6M2,
     parameter int unsigned LANES = BLOCK,      // values per block, sixteen
-    parameter int unsigned UNITS = 4,          // magnitude units in amax16p, LANES/UNITS clocks
     parameter int unsigned QUNITS = 2          // payload units, LANES/QUNITS clocks to quantise
 )(
     input  logic                    clk,
@@ -48,6 +43,9 @@ module enc_block
     input  logic                    start,      // 1 for one clock: the sixteen values in `v` are ready
     input  logic                    up,         // the scale rule, 0 nearest, 1 at or above. ADR-032
     input  logic signed [ACC_W-1:0] v[LANES],   // the sixteen answers at the layer point
+    input  logic signed [ACC_W-1:0] amax,       // the largest magnitude of the same sixteen values
+    input  logic                    amax_ok,    // the maximum is final, copy it now
+    output logic                    amax_take,  // one clock: the maximum has been copied
     output payload_t                p[LANES],   // the sixteen payload codes, sign in bit 3
     output scale_t                  scale,      // the scale code of the block
     output logic                    clip,       // 1 when any value was above six scale units
@@ -59,22 +57,19 @@ module enc_block
 
     typedef enum logic [2:0] {
         IDLE  = 3'd0,
-        AGO   = 3'd1,   // one clock: hand the block to the maximum units
-        WAITA = 3'd2,   // until the maximum answers, LANES/UNITS + 1 clocks
-        SNAP  = 3'd3,   // one clock to ask for the scale
-        WAITS = 3'd4,   // until the scale answers, three clocks
-        QUANT = 3'd5,   // LANES/QUNITS clocks, QUNITS values each
-        DONE  = 3'd6
+        WAITM = 3'd1,   // until the block's maximum arrives from the collector
+        SNAP  = 3'd2,   // one clock to ask for the scale
+        WAITS = 3'd3,   // until the scale answers, three clocks
+        QUANT = 3'd4,   // LANES/QUNITS clocks, QUNITS values each
+        DONE  = 3'd5
     } state_e;
 
     state_e st;
 
-    logic signed [ACC_W-1:0] val[LANES];        // the block, held because the maximum comes first
+    logic signed [ACC_W-1:0] val[LANES];        // the block, held because the scale comes first
     logic [4:0]              ci;                // which pair of values goes in next
     logic [4:0]              co;                // how many payloads have come back
-    logic [ACC_W-1:0]        amax;
-    logic                    amax_done;
-    logic [ACC_W-1:0]        amax_q;
+    logic signed [ACC_W-1:0] amax_q;            // the largest magnitude of this block
     scale_t                  snap_code;
     logic                    snap_valid;
     scale_t                  scale_q;
@@ -84,10 +79,9 @@ module enc_block
     // THE STROBES ARE COMBINATIONAL ON THE STATE, because a strobe that is true in a state is true with the data of
     // that state. Registering them was my first version and it was off by one: the strobe arrived one clock after `ci`
     // had moved on, so `val[ci]` carried the next value and every block was encoded one place out of step.
-    logic ago, sv, pv;
-    assign ago = (st == AGO);
-    assign sv  = (st == SNAP);
-    assign pv  = (st == QUANT);
+    logic sv, pv;
+    assign sv = (st == SNAP);
+    assign pv = (st == QUANT);
 
     // THE SELECTED VALUES ARE REGISTERED BEFORE THEY REACH A BLOCK, AND THAT IS A TIMING DECISION.
     //
@@ -121,9 +115,6 @@ module enc_block
     end
 
     // ------------------------------------------------------------------ the steps, each an existing block
-    amax16p #(.UNITS(UNITS)) u_max (
-        .clk(clk), .clr(clr), .start(ago), .v(val), .mag(amax), .done(amax_done));
-
     scale_snap #(.FMT(FMT)) u_snap (
         .clk(clk), .in_valid(sv), .p_exp(p_exp), .amax(amax_q), .up(up), .code(snap_code), .out_valid(snap_valid));
 
@@ -143,19 +134,21 @@ module enc_block
     // ------------------------------------------------------------------ the walk
     always_ff @(posedge clk) begin
         if (clr) begin
-            st      <= IDLE;
-            ci      <= '0;
-            co      <= '0;
-            amax_q  <= '0;
-            scale_q <= '0;
-            clip_q  <= 1'b0;
-            done    <= 1'b0;
+            st        <= IDLE;
+            ci        <= '0;
+            co        <= '0;
+            amax_q    <= '0;
+            amax_take <= 1'b0;
+            scale_q   <= '0;
+            clip_q    <= 1'b0;
+            done      <= 1'b0;
             for (int i = 0; i < LANES; i++) begin
                 val[i] <= '0;
                 p_q[i] <= '0;
             end
         end else begin
-            done <= 1'b0;
+            done      <= 1'b0;
+            amax_take <= 1'b0;
 
             // THE PAYLOADS COME BACK PIPELINED, one per unit per clock, so they are collected by their own valid and not
             // by the position of the walk. The quantiser's latency is then the quantiser's business, not the walk's.
@@ -172,14 +165,16 @@ module enc_block
                         ci     <= '0;
                         co     <= '0;
                         clip_q <= 1'b0;
-                        st     <= AGO;
+                        st     <= WAITM;
                     end
                 end
-                AGO: st <= WAITA;
-                WAITA: begin
-                    if (amax_done) begin
-                        amax_q <= amax;
-                        st     <= SNAP;
+                // THE MAXIMUM IS THREE CLOCKS BEHIND THE LAST VALUE. It is taken the clock it is ready, and the take
+                // tells the collector that the flag may be cleared.
+                WAITM: begin
+                    if (amax_ok) begin
+                        amax_q    <= amax;
+                        amax_take <= 1'b1;
+                        st        <= SNAP;
                     end
                 end
                 SNAP: st <= WAITS;

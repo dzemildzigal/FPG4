@@ -2,107 +2,133 @@
 
 // amax16p.sv
 //
-// One building block: the largest magnitude of a block of sixteen values, taken several at a time.
+// One building block: the largest magnitude of a block, taken UNITS values at a time AS THEY ARRIVE.
 //
-// WHY THIS BLOCK EXISTS AT ALL, WHEN `amax16` ALREADY DOES THE SAME JOB. `amax16` takes ONE value per clock and needs
-// sixteen clocks. It was written that way because the first caller offered one value per clock. The collector does not
-// offer one value per clock: it holds all sixteen at once in `q[0..15]`, so the walk was never needed. Measured on
-// silicon at build 60, the whole encoder took about fifty three clocks per block and the read out offers one block
-// every twenty eight clocks, so the collector refused half of its groups.
+// WHAT CHANGED FROM THE PREVIOUS VERSION AND WHY. The previous version took all BLOCK values on one clock and selected
+// them with a `step` counter and a multiplexer. That multiplexer and the magnitude unit and the comparator and the
+// clock enable all sat in one clock, and it was the worst path in the whole design at build 63: 9.672 ns over 17 levels,
+// slack 0.058 ns.
 //
-// `max` OF SIXTEEN NUMBERS HAS NO DEPENDENCY CHAIN. Every value can be compared at the same time. The only reason to
-// walk is to reuse one comparator, and a comparator is not what this design runs short of.
+// The caller never needed the block on one clock. The collector receives FOUR values per clock and holds the block for
+// a whole encode afterwards. So the values are here as they arrive, each group of UNITS on its own clock, and the
+// multiplexer disappears completely: unit u simply looks at v[u].
 //
-// `UNITS` IS THE ONLY CHOICE, AND IT TRADES CLOCKS AGAINST COMPARATORS.
+// THE THREE STAGES, ONE CLOCK EACH.
 //
-//   UNITS = 1   sixteen clocks of comparing, one magnitude unit. The old shape, for comparison.
-//   UNITS = 4   four clocks of comparing, four magnitude units.
-//   UNITS = 16  one clock of comparing, sixteen magnitude units.
+//   stage one   magnitude unit, on the group that is on the port.          `m_d`
+//   stage two   comparator against the unit's running maximum.            `unit_mag`
+//   stage three the unit maxima folded down to one answer, over TWO clocks. `p1`, then `mag`
 //
-// Each unit keeps its OWN running maximum, so a clock costs one forty eight bit comparator per unit and no tree.
+// Stage three is two clocks on purpose. A four way fold in one clock is three comparators deep, and at build 64 that
+// fold was the worst path in the block: 7.980 ns over 17 levels out of context, 0.923 ns of slack in the routed
+// design. One pairwise clock takes it to a single comparator deep, and the caller has the clocks to spare because it
+// waits for the read out anyway.
 //
-// THE CONTRACT. `start` IS ONE CLOCK PULSE, with all sixteen values valid on that clock. `done` rises BLOCK/UNITS + 1
-// clocks later, which is the comparing clocks plus one to fold the unit maxima together, and `mag` is the answer on
-// that clock. Held high, `start` holds the block in its clear and no answer
-// ever comes, which is deliberate: a block that keeps clearing cannot report a maximum that belongs to no block.
+// `start` IS ONE CLOCK WITH THE FIRST GROUP OF A BLOCK. It clears the running maxima. Without it the previous block's
+// maximum would still be there and every block would report the largest value of every block before it.
+//
+// THE CONTRACT. Assert `start` with the first group. Assert `in_valid` with every group. Assert `in_last` with the
+// last group. `done` rises BLOCK/UNITS + 3 clocks after the FIRST group, and `mag` is the answer on that clock.
 module amax16p
   import fpg4_pkg::*;
 #(
-    parameter int unsigned UNITS = 4                  // magnitude units, BLOCK/UNITS comparing clocks
+    parameter int unsigned UNITS = 4                  // values per arriving group, one unit per value
 )(
     input  logic                    clk,
     input  logic                    clr,          // 1 clears everything, one clock, synchronous
-    input  logic                    start,        // 1 while the sixteen values in v are valid
-    input  logic signed [ACC_W-1:0] v[BLOCK],     // the block
+    input  logic                    start,        // 1 with the first group: clears the running maxima
+    input  logic                    in_valid,     // one group of UNITS values is on v this clock
+    input  logic                    in_last,      // this group is the last of the block
+    input  logic signed [ACC_W-1:0] v[UNITS],     // the group
     output logic        [ACC_W-1:0] mag,          // the largest magnitude of the block
     output logic                    done          // 1 when mag is the answer
 );
 
-    localparam int unsigned STEPS = BLOCK / UNITS;
+    // THE FOLD HALVES THE UNITS, SO IT NEEDS HALF OF THEM. One unit is the smallest case the arithmetic allows.
+    localparam int unsigned HALF = (UNITS > 1) ? (UNITS / 2) : 1;
 
-    logic [4:0] step;                             // which group of UNITS values is being compared
-    logic       run;                              // a walk is in progress
+    logic [ACC_W-1:0] unit_mag[UNITS];            // one running maximum per position in the group
+    logic [ACC_W-1:0] m_now[UNITS];               // stage one: the magnitude of this group, combinational
+    logic [ACC_W-1:0] m_d[UNITS];                 // stage one, registered
+    logic [ACC_W-1:0] p1[HALF];                   // stage three, first clock: the pairwise maxima
+    logic [ACC_W-1:0] rr[HALF];                   // stage three, second clock: the fold in progress
+    logic [ACC_W-1:0] tree;                       // stage three, second clock: the answer
+    logic             vd;                         // `m_d` carries a group this clock
+    logic             lq;                         // the group in `m_d` was the last of its block
+    logic [1:0]       fold;                       // 0 idle, 1 pairwise, 2 finish
 
-    logic [ACC_W-1:0] unit_mag[UNITS];            // one running maximum per unit
-    logic [ACC_W-1:0] m_now[UNITS];               // the magnitude of this unit's value on this clock
-    logic [ACC_W-1:0] tree;                       // the largest of the unit maxima
-    logic             fold;                       // one clock: turn the unit maxima into the answer
-
-    // EACH UNIT TAKES A FIXED POSITION OF EACH GROUP: unit u looks at value step * UNITS + u, and `step` never leaves
-    // the range 0 to BLOCK/UNITS-1.
-    //
-    // THE MUX IS WRITTEN AS A LOOP OVER THE LEGAL STEPS AND NOT AS AN INDEX EXPRESSION. `v[step * UNITS + u]` looks the
-    // same and is not: synthesis cannot prove that `step * UNITS + u` stays under BLOCK, so it builds a SIXTEEN to one
-    // multiplexer for every unit instead of a four to one. Measured out of context: 2,027 LUT6 and a worst path of
-    // 16.719 ns over 40 levels from `val_reg[0][1]` to `u_max/mag_reg[0]`. A loop with constant indices gives the mux
-    // the size the arithmetic asks for.
+    // ================================================================================================================
+    // STAGE ONE. One magnitude unit per position in the group. There is no multiplexer, because the group arrives on
+    // the port in the order the units expect.
     genvar u;
     generate
         for (u = 0; u < UNITS; u++) begin : g_unit
-            logic signed [ACC_W-1:0] pick;
-            always_comb begin
-                pick = '0;
-                for (int st_i = 0; st_i < STEPS; st_i++)
-                    if (step == 5'(st_i)) pick = v[st_i * UNITS + u];
-            end
-            mag48 u_mag (.v(pick), .mag(m_now[u]));
+            mag48 u_mag (.v(v[u]), .mag(m_now[u]));
         end
     endgenerate
 
-    // THE TREE OVER THE UNITS RUNS IN ITS OWN CLOCK. Folding it into the last comparing clock put the mux, the magnitude
-    // unit, the comparator and a four level tree in one path. One clock later it is a tree over registers and nothing
-    // else. It costs one clock per block, which this block has to spare.
+    // ================================================================================================================
+    // STAGE THREE, second clock. Fold `p1` down to one value. For four units that is one comparator. The loop is
+    // unrolled by the parameter, so the depth is log2 of HALF and never more.
     always_comb begin
-        tree = unit_mag[0];
-        for (int k = 1; k < UNITS; k++) if (unit_mag[k] > tree) tree = unit_mag[k];
+        for (int k = 0; k < HALF; k++) rr[k] = p1[k];
+        for (int span = HALF / 2; span >= 1; span = span / 2)
+            for (int k = 0; k < span; k++)
+                rr[k] = (rr[2*k + 1] > rr[2*k]) ? rr[2*k + 1] : rr[2*k];
+        tree = rr[0];
     end
 
+    // ================================================================================================================
     always_ff @(posedge clk) begin
         if (clr) begin
-            step <= '0;
-            run  <= 1'b0;
-            fold <= 1'b0;
+            vd   <= 1'b0;
+            lq   <= 1'b0;
+            fold <= 2'd0;
             mag  <= '0;
             done <= 1'b0;
+            for (int k = 0; k < UNITS; k++) begin
+                unit_mag[k] <= '0;
+                m_d[k]      <= '0;
+            end
+            for (int k = 0; k < HALF; k++) p1[k] <= '0;
         end else begin
             done <= 1'b0;
+
+            // STAGE ONE. The magnitude unit answers into a register, and nothing else is in this path.
+            // `vd` says the register holds a group on the NEXT clock, which is when the comparator runs.
+            vd <= in_valid;
+            lq <= in_last;
+            if (in_valid) for (int k = 0; k < UNITS; k++) m_d[k] <= m_now[k];
+
             if (start) begin
+                // THE FIRST GROUP OF A BLOCK. The running maxima start empty, not from the last block's answer.
+                // `fold` is deliberately left alone here: a start arriving during a fold must not cancel it, and
+                // nothing else in this block drives `fold`, so holding is what the branch does.
                 for (int k = 0; k < UNITS; k++) unit_mag[k] <= '0;
-                step <= '0;
-                run  <= 1'b1;
-                fold <= 1'b0;
-            end else if (run) begin
-                for (int k = 0; k < UNITS; k++) if (m_now[k] > unit_mag[k]) unit_mag[k] <= m_now[k];
-                if (step == 5'(STEPS - 1)) begin
-                    run  <= 1'b0;
-                    fold <= 1'b1;
-                end else begin
-                    step <= step + 5'd1;
+            end else if (vd) begin
+                // STAGE TWO. One comparator per unit, against registers only.
+                for (int k = 0; k < UNITS; k++) if (m_d[k] > unit_mag[k]) unit_mag[k] <= m_d[k];
+                if (lq) fold <= 2'd1;
+            end else if (fold == 2'd1) begin
+                // STAGE THREE, first clock. Pairwise, so one comparator deep whatever the unit count.
+                //
+                // THE CONDITION COMPARES THE TWO UNIT MAXIMA AND NOT `p1[k]`. My first version wrote
+                // `p1[k] <= unit_mag[2*k];` and then `if (unit_mag[2*k+1] > p1[k]) p1[k] <= unit_mag[2*k+1];`, which
+                // reads the OLD `p1[k]` because a non-blocking assignment does not take effect until the end of the
+                // clock. The block then answered with the second unit's maximum whenever the new first unit's maximum
+                // was larger. Measured in `tb_collector`: the answer was 7fffffffffff where the block held
+                // 800000000000, and the first block of every run was wrong.
+                for (int k = 0; k < HALF; k++) begin
+                    if (((2*k + 1) < UNITS) && (unit_mag[2*k + 1] > unit_mag[2*k]))
+                        p1[k] <= unit_mag[2*k + 1];
+                    else
+                        p1[k] <= unit_mag[2*k];
                 end
-            end else if (fold) begin
-                fold <= 1'b0;
+                fold <= 2'd2;
+            end else if (fold == 2'd2) begin
                 mag  <= tree;
                 done <= 1'b1;
+                fold <= 2'd0;
             end
         end
     end

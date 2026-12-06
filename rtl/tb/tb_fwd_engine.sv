@@ -101,6 +101,8 @@ module tb_fwd_engine
   // separates two questions: the encoder's arithmetic is proven against Python by `tb_enc_block`, and what is proven here
   // is the wiring, the gather order and the write.
   logic signed [ACC_W-1:0]   ref_v[BLOCK];
+  logic signed [ACC_W-1:0]   ref_amax;
+  logic                      ref_amax_ok = 1'b1, ref_amax_take;
   payload_t                  ref_p[BLOCK];
   scale_t                    ref_scale;
   logic                      ref_clip, ref_start = 1'b0, ref_done;
@@ -108,8 +110,22 @@ module tb_fwd_engine
   localparam logic signed [8:0] P_EXP_CASE = 9'sd40;   // the point python/fwd_vectors.py computed at
 
   enc_block #(.FMT(SCALE_UE6M2), .LANES(BLOCK)) u_ref (
-      .clk(clk), .clr(clr), .p_exp(P_EXP_CASE), .start(ref_start), .up(enc_up), .v(ref_v), .p(ref_p),
-      .scale(ref_scale), .clip(ref_clip), .nan(), .done(ref_done));
+      .clk(clk), .clr(clr), .p_exp(P_EXP_CASE), .start(ref_start), .up(enc_up), .v(ref_v),
+      .amax(ref_amax), .amax_ok(ref_amax_ok), .amax_take(ref_amax_take),
+      .p(ref_p), .scale(ref_scale), .clip(ref_clip), .nan(), .done(ref_done));
+  // THE MAXIMUM THE COLLECTOR WOULD HAVE SENT. The reference encoder no longer measures anything, so the bench computes
+  // the same number from the same sixteen values the engine's collector gathered. `ref_amax_ok` is tied high because
+  // this bench proves the wiring and the gather order, and `tb_enc_block` proves the waiting.
+  always_comb begin
+      logic [ACC_W-1:0] w, m;
+      w = '0;
+      for (int i = 0; i < BLOCK; i++) begin
+          m = ref_v[i][ACC_W-1] ? (~ref_v[i] + 48'd1) : ref_v[i];
+          if (m > w) w = m;
+      end
+      ref_amax = w;
+  end
+
   fwd_engine #(.AW(AW), .DEPTH(DEPTH), .LANES(LANES)) dut (
       .clk(clk), .clr(clr), .s_valid(s_valid), .s_block(s_block), .s_scale(s_scale), .s_ready(s_ready), .base_addr(base_addr),
       .words_loaded(words_loaded), .d_kb(d_kb), .d_n(d_n), .d_m(d_m), .d_ac_base(d_ac_base),
