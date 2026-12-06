@@ -267,6 +267,9 @@ print("3 TIMING plain pass: %d clocks, waited %d, %.0f images per second over th
 # the encoder's sixteen slot buffer was full. Every one of those clocks is time the encoder took from the read out and
 # nothing else. It is read here, before any other pass can clear it.
 stalls_e = rd(RO_STALLS)
-print("4 STALLS encoder on %d clocks (%.1f us at 100 MHz), %.1f clocks per block of the 28 the feed offers"
+# THE OLD LABEL SAID "of the 28 the feed offers". That 28 was a hard coded string in the print, never a measurement,
+# so it put a number on the record that no build produced. It is gone. What is measured is the encoder's own clock
+# count per block and the stall count, and those two decide whether the encoder is the limit.
+print("4 STALLS encoder on %d clocks (%.1f us at 100 MHz), %.1f clocks per image"
       % (stalls_e, stalls_e * 0.01, stalls_e / float(IMAGES)))
 print("5 READ OUT %.6f s for %d results with the encoder on" % (read_time_e, NWORDS))

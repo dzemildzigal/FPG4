@@ -26,7 +26,15 @@ module tb_payload_quant
   payload_t                p;
   logic                    clip, nan, out_valid;
 
-  payload_quant #(.FMT(FMT)) dut (.clk(clk), .in_valid(in_valid), .p_exp(P_EXP), .v(v), .code(code),
+  // THE SHIFT IS BUILT BY ITS OWN BLOCK AND THE VECTORS DO NOT CARRY IT. This bench is here to check the quantiser
+  // against exact rational arithmetic, so the shift must come from somewhere. It comes from `quant_shift`, which has
+  // its own gate and its own integer vectors in `tb_quant_shift`. If `quant_shift` is wrong the payload codes come out
+  // wrong and the fraction reference in `python/payload_quant_vectors.py` says so, because that reference computes the
+  // scale exactly and does not share the shift trick.
+  logic signed [6:0] sft;
+  quant_shift #(.FMT(FMT)) u_qsh (.p_exp(P_EXP), .code(code), .sft(sft));
+
+  payload_quant #(.FMT(FMT)) dut (.clk(clk), .in_valid(in_valid), .sft(sft), .v(v), .code(code),
                                                   .p(p), .clip(clip), .nan(nan), .out_valid(out_valid));
 
   always #5 clk = ~clk;
@@ -35,36 +43,68 @@ module tb_payload_quant
   logic [47:0] vv;
   logic [7:0]  vc;
   int          vp, vclip, vnan;
-  int          checks = 0, fails = 0;
+  int          checks = 0, fails = 0, k = 0;
 
   initial begin
     fd = $fopen(VEC, "r");
     if (fd == 0) $fatal(1, "%s: cannot open %s. Run it from the rtl/ directory.", NAME, VEC);
     @(negedge clk);
-    in_valid = 1'b1;
     while (!$feof(fd)) begin
       n = $fscanf(fd, "%h %h %h %d %d\n", vv, vc, vp, vclip, vnan);
       if (n == 5) begin
-        v    = signed'(vv);
-        code = vc;
+        // ONE VALUE PER TRANSACTION AND THE ANSWER IS POLLED FOR, NOT COUNTED AT.
+        //
+        // The first version held `in_valid` high on every clock and read the answer exactly one clock later, because
+        // the block had two stages. That tied the bench to a pipeline depth. Adding a third stage made every code read
+        // one value out of step, and the bench reported 6,457 failures that were its own. A bench that hard-codes the
+        // latency of the block it checks cannot be used to measure a change to that latency.
+        //
+        // THE PIPELINED CASE IS NOT LOST. `tb_enc_block` feeds `in_valid` on eight consecutive clocks and checks all
+        // sixteen payloads of every block, so back-to-back operation is gated there.
+        v        = signed'(vv);
+        code     = vc;
+        in_valid = 1'b1;
         @(negedge clk);
-        checks += 4;
+        in_valid = 1'b0;
+
+        // Poll for the answer, and LOOK BEFORE WAITING.
+        //
+        // My first version of this poll was a `do ... while`, which runs its body first and therefore waits one clock
+        // before its first look. A two stage block answers in exactly that first clock, so the poll arrived one clock
+        // after the answer had gone and the bench reported 5,666 failures on a design that was correct. Check, THEN
+        // wait. Eight clocks is more than twice the deepest pipeline this block can have.
+        k = 0;
+        while ((out_valid !== 1'b1) && (k < 8)) begin
+          @(negedge clk);
+          k++;
+        end
+
+        checks++;
         if (out_valid !== 1'b1) begin
           fails++;
-          if (fails <= 10) $display("FAIL %s: v=%h code=%h out_valid was low", NAME, vv, vc);
+          if (fails <= 10) $display("FAIL %s: v=%h code=%h no out_valid within eight clocks", NAME, vv, vc);
+        end else begin
+          checks += 4;
+          if (p !== payload_t'(vp)) begin
+            fails++;
+            if (fails <= 10) $display("FAIL %s: v=%h code=%h p got %h want %h", NAME, vv, vc, p, vp);
+          end
+          if (clip !== (vclip != 0)) begin
+            fails++;
+            if (fails <= 10) $display("FAIL %s: v=%h code=%h clip got %b want %b", NAME, vv, vc, clip, vclip);
+          end
+          if (nan !== (vnan != 0)) begin
+            fails++;
+            if (fails <= 10) $display("FAIL %s: v=%h code=%h nan got %b want %b", NAME, vv, vc, nan, vnan);
+          end
+          if (out_valid !== 1'b1) begin
+            fails++;
+            if (fails <= 10) $display("FAIL %s: v=%h code=%h out_valid was low", NAME, vv, vc);
+          end
         end
-        if (p !== payload_t'(vp)) begin
-          fails++;
-          if (fails <= 10) $display("FAIL %s: v=%h code=%h p got %h want %h", NAME, vv, vc, p, vp);
-        end
-        if (clip !== (vclip != 0)) begin
-          fails++;
-          if (fails <= 10) $display("FAIL %s: v=%h code=%h clip got %b want %b", NAME, vv, vc, clip, vclip);
-        end
-        if (nan !== (vnan != 0)) begin
-          fails++;
-          if (fails <= 10) $display("FAIL %s: v=%h code=%h nan got %b want %b", NAME, vv, vc, nan, vnan);
-        end
+
+        // Let the answer clear before the next value, so the next poll cannot see this one's flag.
+        while (out_valid === 1'b1) @(negedge clk);
       end
     end
     $fclose(fd);

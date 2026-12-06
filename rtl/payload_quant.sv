@@ -5,7 +5,7 @@
 //
 // WHY TWO STAGES. Combinational it measured 12.315 ns over 23 levels, which does not meet an eight nanosecond
 // clock. The chain is the shift, the comparisons and the count, and one register between the window and the
-// comparisons cuts it in two. The cost is twenty two flip flops. The encoder pass has sixteen clocks per block
+// comparisons cuts it in two. The cost is eleven flip flops. The encoder pass has sixteen clocks per block
 // to spare, so the extra clock costs nothing at the system level.
 //
 // WHERE IT SITS. This is the quantizer of spec 4.4 step 7. A block of sixteen values becomes one 8 bit scale
@@ -47,9 +47,17 @@ module payload_quant
 )(
     input  logic                    clk,
     input  logic                    in_valid,   // 1 when v and code carry a value
-    // THE LAYER POINT IS A PORT AND NOT A PARAMETER, the same change as `scale_snap`, 2026-12-04. The encoder and the
-    // lanes must read the same point or the payload codes describe a different scale from the one the multiplier uses.
-    input  logic signed [8:0]       p_exp,      // the raw exponent sum of the layer point
+    // THE SHIFT AMOUNT ARRIVES ON A PORT AND IS NOT COMPUTED HERE, and it is ONE value for the whole block.
+    //
+    // The shift is `e + SH0 - p_exp`. `e` comes from the block's scale code and `p_exp` is the layer point, so the sum
+    // is the same for every value in the block. Computing it inside this block meant every quantiser computed it, and
+    // it is three carry chains in a row. `quant_shift` computes it once, the encoder registers it once, and the
+    // quantisers share it. That split took the worst path in the design from 9.258 ns over 10 levels to two paths of
+    // about four nanoseconds each. See docs/rtl-plan.md section 5.55.
+    //
+    // The point must still be the same point the lanes used, or the payload codes describe a different scale from the
+    // one the multiplier used. That rule did not change: the encoder now carries it into `quant_shift`.
+    input  logic signed [6:0]       sft,        // how far to shift the magnitude, from `quant_shift`
     input  logic signed [ACC_W-1:0] v,          // the value at the point of its layer
     input  scale_t                  code,       // the 8 bit scale code of its block
     output payload_t                p,          // the 4 bit payload code, sign in bit 3
@@ -58,19 +66,9 @@ module payload_quant
     output logic                    out_valid   // 1 when p, clip and nan carry the answer
 );
 
-    localparam int unsigned M   = (FMT == SCALE_UE6M2) ? 2 : 3;
-    localparam int signed  SH0  = (FMT == SCALE_UE6M2) ? 33 : 18;    // off - bias - M - 2, the two room bits
-
     // ---------------------------------------------------------------- stage one: the magnitude and the window
     logic [ACC_W-1:0] mag;
     mag48 u_mag (.v(v), .mag(mag));
-
-    logic signed [11:0] sh;                 // the shift, e + SH0 - p_exp, and it can be negative
-    assign sh = signed'({6'd0, (12'(code) >> M)}) + signed'(SH0 - p_exp);
-
-    // The normaliser takes a seven bit shift, so the worst case is clamped. Every real point lands inside.
-    logic signed [6:0] sft;
-    assign sft = (sh > 12'sd63) ? 7'sd63 : (sh < -12'sd63) ? -7'sd63 : 7'(sh);
 
     logic [10:0] win;
     logic        sticky, high;
@@ -94,7 +92,8 @@ module payload_quant
         else r_valid <= 1'b0;
     end
 
-    assign out_valid = r_valid;
+    // `out_valid` IS DRIVEN BY THE THIRD STAGE, WHICH E1 ADDS AT THE BOTTOM OF THIS FILE. When E1 is off the
+    // output valid is `r_valid`, the second stage's own flag.
 
     // ---------------------------------------------------------------- stage two: the seven midpoints, in N units
     // N = 2^M + m, and every midpoint is N times a small integer, so they are shifts and two term adds.
@@ -132,16 +131,54 @@ module payload_quant
     logic clp;
     assign clp = r_high | (r_win > b24) | ((r_win == b24) & r_sticky);
 
-    logic [2:0] cnt;
-    assign cnt = 3'(ge[0]) + 3'(ge[1]) + 3'(ge[2]) + 3'(ge[3])
-               + 3'(ge[4]) + 3'(ge[5]) + 3'(ge[6]);
+    // ---------------------------------------------------------------- E1: THE COUNT GETS ITS OWN CLOCK
+    //
+    // WHAT WAS WRONG. The seven comparators and the population count of their results sat in one clock. The count is
+    // three levels deep, and its bit two depends on nearly every comparator, so the path ended on payload bit 2 through
+    // seven levels of count logic. Measured in the routed design of build ZZ: 0.290 ns of slack, the worst path in the
+    // whole design, ending on `p_q_reg[5][2]`.
+    //
+    // WHY A REGISTER FIXES IT. The comparisons and the count answer different questions and neither needs the other in
+    // the same clock. Registering the seven results, the clip flag, the sign and the NaN flag puts a clock between them
+    // and takes three levels out of the path.
+    //
+    // WHAT IT COSTS. Eleven flip flops, and ONE CLOCK of latency inside the quantiser. That clock is free at the
+    // system level: the encoder collects payloads by this block's own `out_valid` and its DONE state already waits
+    // for all sixteen to come back. Block time goes from 20 clocks to 21, and the measured stall counter on silicon
+    // reads zero over a whole pass, so this block is still not the limit.
+    //
+    // THE ENABLE IS `r_valid` AND NOT `in_valid`. `r_valid` is `in_valid` delayed by one clock, which is exactly the
+    // clock the comparisons are valid on. Gating on `in_valid` would drop the last value of every block, because
+    // `in_valid` falls one clock before the last set of comparisons is ready.
+    logic [6:0] ge_q;
+    logic       clp_q, sign_q, nan_q, v2;
 
-    // ---------------------------------------------------------------- the answers
     // A NaN block adds nothing to the accumulator, so it carries no payload either. The lane ignores it.
     logic isnan;
     assign isnan = (r_code == SCALE_NAN);
-    assign nan   = isnan;
-    assign clip  = ~isnan & clp;
-    assign p     = isnan ? payload_t'(4'd0) : {r_sign, clp ? 3'd7 : cnt};
+
+    always_ff @(posedge clk) begin
+        if (r_valid) begin
+            ge_q   <= ge;
+            clp_q  <= clp;
+            sign_q <= r_sign;
+            nan_q  <= isnan;
+            v2     <= 1'b1;
+        end else begin
+            v2 <= 1'b0;
+        end
+    end
+
+    assign out_valid = v2;
+
+    // ---------------------------------------------------------------- the count, now from registered compares
+    logic [2:0] cnt;
+    assign cnt = 3'(ge_q[0]) + 3'(ge_q[1]) + 3'(ge_q[2]) + 3'(ge_q[3])
+               + 3'(ge_q[4]) + 3'(ge_q[5]) + 3'(ge_q[6]);
+
+    // ---------------------------------------------------------------- the answers, from the same clock
+    assign nan   = nan_q;
+    assign clip  = ~nan_q & clp_q;
+    assign p     = nan_q ? payload_t'(4'd0) : {sign_q, clp_q ? 3'd7 : cnt};
 
 endmodule

@@ -40,7 +40,7 @@ puts "STEP compile order"
 add_files -norecurse [list \
     $root/fpg4_pkg.sv $root/payload_dec.sv $root/payload_carry16.sv $root/align_shift.sv \
     $root/scale_prod.sv $root/term_mul.sv $root/acc48.sv $root/block_sum_tree.sv $root/lane.sv \
-    $root/lane_array.sv $root/tile_mem.sv $root/tile_mem_bank5.sv $root/axis_block_asm.sv $root/out_stream.sv $root/relu.sv $root/enc_block.sv $root/collector.sv $root/amax16.sv $root/amax16p.sv $root/mag48.sv $root/norm_window.sv $root/payload_quant.sv $root/scale_snap.sv $root/rng.sv $root/block_sum16.sv $root/payload_mul.sv $root/payload_mul16.sv $root/dma_bridge.sv $root/forward_seq.sv $root/acc_store.sv \
+    $root/lane_array.sv $root/tile_mem.sv $root/tile_mem_bank5.sv $root/axis_block_asm.sv $root/out_stream.sv $root/relu.sv $root/enc_block.sv $root/collector.sv $root/amax16.sv $root/amax16p.sv $root/mag48.sv $root/norm_window.sv $root/payload_quant.sv $root/quant_shift.sv $root/scale_snap.sv $root/rng.sv $root/block_sum16.sv $root/payload_mul.sv $root/payload_mul16.sv $root/dma_bridge.sv $root/forward_seq.sv $root/acc_store.sv \
     $root/out_path.sv $root/fwd_engine.sv $root/axis_gearbox.sv $root/axil_regs.sv $root/fwd_top.sv \
     $root/fwd_top_bd.v ]
 update_compile_order -fileset sources_1
@@ -95,12 +95,27 @@ puts "STEP wrapper $wrapper"
 # ------------------------------------------------------------------ 5 the build
 set_property top fwd_wrapper [current_fileset]
 set_property STEPS.SYNTH_DESIGN.ARGS.MAX_DSP 0 [get_runs synth_1]
-puts "STEP synthesis"
-launch_runs synth_1 -jobs 4
+
+# TWO LOAD CONTROLS, AND THEY EXIST BECAUSE FIVE BUILDS AT ONCE FROZE THIS MACHINE. Five Vivado runs at `-jobs 4` is
+# twenty jobs on eight cores, and the host stopped answering. Both default to the old behaviour so nothing changes
+# unless the environment asks for it. `FPG4_JOBS` sets the job count and `FPG4_STOP` sets the last step.
+set JOBS 4
+if {[info exists ::env(FPG4_JOBS)] && $::env(FPG4_JOBS) ne ""} { set JOBS $::env(FPG4_JOBS) }
+set STOP write_bitstream
+if {[info exists ::env(FPG4_STOP)] && $::env(FPG4_STOP) ne ""} { set STOP $::env(FPG4_STOP) }
+# THE PLACE DIRECTIVE IS AN EXPERIMENT LEVER AND IT IS OFF UNLESS THE ENVIRONMENT ASKS FOR IT. Setting the variable
+# only when it exists means one script serves every variant and the default build is byte for byte the build that came
+# before it. `set FPG4_PLACE=Explore` before vivado turns it on.
+if {[info exists ::env(FPG4_PLACE)] && $::env(FPG4_PLACE) ne ""} {
+    set_property STEPS.PLACE_DESIGN.ARGS.DIRECTIVE $::env(FPG4_PLACE) [get_runs impl_1]
+    puts "STEP place directive $::env(FPG4_PLACE)"
+}
+puts "STEP synthesis jobs $JOBS stop $STOP"
+launch_runs synth_1 -jobs $JOBS
 wait_on_run synth_1
 if {[get_property PROGRESS [get_runs synth_1]] ne "100%"} { error "synthesis did not finish" }
 puts "STEP synth done"
-launch_runs impl_1 -to_step write_bitstream -jobs 4
+launch_runs impl_1 -to_step $STOP -jobs $JOBS
 wait_on_run impl_1
 if {[get_property PROGRESS [get_runs impl_1]] ne "100%"} { error "implementation did not finish" }
 puts "STEP impl done"

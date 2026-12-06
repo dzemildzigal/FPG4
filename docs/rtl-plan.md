@@ -2912,3 +2912,131 @@ one comparator per lane per group. The encoder spends every clock on the critica
 
 **A FLAG THAT IS CLEARED BY THE CONSUMER CANNOT RACE THE PRODUCER. A FLAG THAT IS CLEARED BY THE NEXT PRODUCER CAN.**
 The first version cleared on the next block's first group, and one clock separated the clear from the take.
+
+## 5.55 THE SHIFT IS HOISTED OUT OF BOTH QUANTISERS. BUILD ZZ. 2026-12-06
+
+The layer point `p_exp` was the worst path in build 65 at 9.258 ns over ten levels, and it was the same path twice.
+`sh` and `sft` depend only on the block's scale `code` and on `p_exp`, so both `payload_quant` instances computed the
+same seven bits from the same two inputs. Option D moves that work into one place.
+
+`rtl/quant_shift.sv` is new and combinational. It computes
+
+    sh  = (code >> M) + SH0 - p_exp
+    sft = clamp(sh, -63, +63)
+
+with `M` equal to 2 for UE6M2 and 3 for UE5M3, and `SH0` equal to 33 and 18. `enc_block` registers the answer once,
+seven flops, in a new `QSH` state, and feeds both quantisers. `payload_quant` loses its `p_exp` port and its `M` and
+`SH0` localparams.
+
+| | build 65 | build ZZ |
+| :--- | -: | -: |
+| WNS | +0.425 | **+0.290** |
+| LUT6 | 9,373 | **9,169** |
+| BRAM | 35 | 35 |
+| DSP | 0 | 0 |
+| clocks per block | 19 | 20 |
+| `p_exp` path | 9.258 ns, 10 levels | **3.314 ns, 7 levels** |
+
+Fifteen benches green, **585,235** checks. Board: 128 of 128 both ways, 0 stalls, 26,368 clocks, 437,904 images per
+second, bitstream `19cddf7790fd9977738aa21e0060e2e3…`.
+
+### The fault in the first attempt
+
+The first version fed `quant_shift` from `snap_code`, the port `scale_snap` presents combinationally from its own
+`r_up2` register. That put the whole of `scale_snap` in series with `quant_shift` and build Z failed at **−0.172 ns
+over sixteen levels**, ending on `u_enc/u_snap/r_up2_reg` to `sft_q_reg[1]`. Reading the registered `scale_q` and
+adding the `QSH` state fixed it and cost one clock per block.
+
+**A BLOCK THAT PRESENTS ITS ANSWER COMBINATIONALLY CANNOT BE THE FIRST THING IN A NEW COMBINATIONAL CHAIN.**
+
+### The rule
+
+**HOIST A COMPUTATION THAT TWO INSTANCES OF THE SAME BLOCK BOTH DO.** Seven flops replaced a repeated seven-level
+chain in each of two quantisers. Option A and option B, which register both instances separately, cost 112 flops and
+buy nothing, because the work is the same work.
+
+## 5.56 THE THREE TIMING LEVERS, MEASURED SIDE BY SIDE. BUILD 66. 2026-12-06
+
+Build ZZ left eight paths inside 0.2 ns of each other, so the next change had to be chosen from evidence, not guessed.
+Three levers were on the table:
+
+| Lever | What it changes | Clocks per block |
+| :--- | :--- | -: |
+| E1 | the seven compare results, the clip flag, the sign and the NaN flag get their own register inside `payload_quant` | 20 to 21 |
+| E2 | one subtract replaces a multiplexer followed by a subtract in `axis_block_asm` | 20 |
+| E3 | `place_design -directive Explore`, no RTL at all | 20 |
+
+Five builds ran on the same part with `-max_dsp 0`, each stopping at `route_design`, each in its own directory.
+
+| Build | E1 | E2 | E3 | WNS | LUT6 | worst path |
+| :--- | :-: | :-: | :-: | -: | -: | :--- |
+| C | | | yes | +0.432 | 9,169 | `u_enc/ci_reg[1]` to `sel_reg[1][23]` |
+| B | | yes | | +0.441 | 9,167 | `u_enc/ci_reg[1]` to `sel_reg[1][21]` |
+| D | yes | yes | | +0.639 | 9,181 | `sel_reg[0][0]` to `quant[0].r_win` |
+| E | yes | yes | yes | +0.639 | 9,181 | same as D |
+| A | yes | | | **+0.802** | 9,190 | `u_seq/m_reg[3]` to `addr_pipe_reg[3][8]` |
+
+### What the five numbers say
+
+Build ZZ had the quantiser count as its worst path at +0.290, ending on `p_q_reg[5][2]` seven levels deep. In build A
+that chain is not in the top ten, and its closest sibling stands at +0.973. **E1 removed the path; it did not shorten
+it.** That is the only structural change in the group.
+
+E2 measured +0.441 against the no-RTL build C at +0.432. Nine picoseconds apart with a different netlist. E2 buys
+nothing. Build D, which has E1 and E2, measures 0.163 ns worse than build A, which has E1 alone, so E2 as built costs
+slack.
+
+E3 measured the same number in D and in E, from two routed files with different MD5 sums. `place_design -directive
+Explore` does nothing to this design.
+
+### Build 66, E1 alone, full flow
+
+| | build ZZ | build 66 |
+| :--- | -: | -: |
+| WNS | +0.290 | **+0.802** |
+| LUT6 | 9,169 | 9,190 |
+| flip flops | not measured, see below | 9,752 |
+| BRAM | 35 | 35 |
+| DSP | 0 | 0 |
+| clocks per block | 20 | 21 |
+| bitstream | `19cddf7790fd…` | `0d1097847f5169…` |
+
+Build ZZ has no flip flop count on the record. Its report lived in the base directory and build 66 overwrote it. The
+9,740 quoted against build 66 elsewhere in this section is build C, which carries the same RTL, and it is an
+inference, not a measurement of build ZZ.
+
+Nineteen benches green, **596,489** checks. Encoder 21 clocks per block in both formats.
+
+SILICON, build 66, 128 images, MNIST-1D, both the plain pass and the encoded pass:
+
+| | build ZZ | build 66 |
+| :--- | -: | -: |
+| blocks encoded | 128 of 128 | **128 of 128** |
+| values dropped | 0 | **0** |
+| blocks overwritten | 0 | **0** |
+| stalls | 0 clocks | **0 clocks** |
+| clock count for the pass | 26,368 | **26,368** |
+| blocks at 0, 64 and 127 against Python | match | **match** |
+| stream against Python | 128 of 128 | **128 of 128** |
+| images per second, encoder on | 437,904 | **438,262** |
+
+The one extra clock inside the quantiser cost nothing at the system level. The clock count for the pass is identical
+and the stall counter reads zero, so the encoder is still not the limit.
+
+### The rules
+
+**A LEVER EARNS ITS PLACE BY REMOVING A PATH, NOT BY SHORTENING ONE.** E1 deletes the worst path of build ZZ from the
+top ten. E2 and E3 move numbers inside noise.
+
+**TWO BUILDS THAT DIFFER ONLY IN A DIRECTIVE CAN STILL DISAGREE, AND TWO THAT DIFFER IN PLACEMENT CAN STILL AGREE.**
+D and E produced different routed files with the same number to three decimals. Placement is not a lever you can
+aim.
+
+**SIZE A BUILD QUEUE BY CORE COUNT.** Five Vivado runs at `-jobs 4` is twenty jobs on eight cores, and it froze the
+host. The experiment ran a second time as three queues of one build at a time at `-jobs 2`, which is six jobs.
+
+### What is still not proven
+
+There is no control build with the baseline RTL at `-jobs 2` and no directive. C is the closest, and C carries E3.
+The D against E pair shows that the directive does nothing on the E1 netlist, so C at +0.432 is taken as the baseline
+at `-jobs 2`, and that step is an inference, not a measurement.

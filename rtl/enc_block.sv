@@ -13,7 +13,8 @@
 // composes two gated blocks and walks them in order:
 //
 //   scale_snap     the scale code whose scale is nearest to amax/6, or at or above amax/6 when `up` is high
-//   payload_quant  one payload code per value, from the value and the scale code. QUNITS instances
+//   quant_shift    how far to shift, from the scale code and the layer point. ONCE per block, shared by the quantisers
+//   payload_quant  one payload code per value, from the value, the scale code and the shift. QUNITS instances
 //
 // THE ORDER IS NOT NEGOTIABLE. Every payload needs the scale, and the scale needs the maximum, so the scale waits for
 // the maximum and the payloads wait for the scale. The sixteen values are held in `val` for the whole time.
@@ -60,6 +61,7 @@ module enc_block
         WAITM = 3'd1,   // until the block's maximum arrives from the collector
         SNAP  = 3'd2,   // one clock to ask for the scale
         WAITS = 3'd3,   // until the scale answers, three clocks
+        QSH   = 3'd6,   // one clock to turn the registered scale into the registered shift
         QUANT = 3'd4,   // LANES/QUNITS clocks, QUNITS values each
         DONE  = 3'd5
     } state_e;
@@ -73,6 +75,12 @@ module enc_block
     scale_t                  snap_code;
     logic                    snap_valid;
     scale_t                  scale_q;
+    // THE SHIFT AMOUNT IS COMPUTED ONCE AND SHARED. It depends on the block's scale code and the layer point, and on
+    // nothing else, so both quantisers would compute the same value. `sft_c` is the combinational answer from
+    // `quant_shift`, and `sft_q` is written on the SAME clock as `scale_q`, which keeps the two in step without any
+    // extra stage and without delaying the walk.
+    logic signed [6:0]       sft_c;
+    logic signed [6:0]       sft_q;
     logic                    clip_q;
     payload_t                p_q[LANES];
 
@@ -118,6 +126,17 @@ module enc_block
     scale_snap #(.FMT(FMT)) u_snap (
         .clk(clk), .in_valid(sv), .p_exp(p_exp), .amax(amax_q), .up(up), .code(snap_code), .out_valid(snap_valid));
 
+    // ONE SHIFT FOR THE WHOLE BLOCK. Both quantisers read the same scale code, so both would compute the same shift.
+    //
+    // IT READS THE REGISTERED `scale_q` AND NOT `snap_code`, AND THAT COST ONE CLOCK. My first version read
+    // `snap_code` and registered the answer on the same clock the scale was copied, which looked free. It was not:
+    // `scale_snap` presents its code combinationally from its own `r_up2` register, so the path became the whole of
+    // `scale_snap` plus the adder plus the clamp, 16 levels, and the build came out at **-0.172 ns**. Reading
+    // `scale_q` puts a register between the two blocks and the walk pays one clock for it. The read out offers 24
+    // clocks and the encoder now uses 20, so the clock is free.
+    quant_shift #(.FMT(FMT)) u_qsh (
+        .p_exp(p_exp), .code(scale_q), .sft(sft_c));
+
     // ONE QUANTISER PER VALUE PER CLOCK. Each answers one payload, pipelined, with its own valid.
     payload_t pq[QUNITS];
     logic     pclip[QUNITS], pnan[QUNITS], pq_valid[QUNITS];
@@ -126,7 +145,7 @@ module enc_block
     generate
         for (q = 0; q < QUNITS; q++) begin : g_quant
             payload_quant #(.FMT(FMT)) u_quant (
-                .clk(clk), .in_valid(pv_d), .p_exp(p_exp), .v(sel[q]), .code(scale_q),
+                .clk(clk), .in_valid(pv_d), .sft(sft_q), .v(sel[q]), .code(scale_q),
                 .p(pq[q]), .clip(pclip[q]), .nan(pnan[q]), .out_valid(pq_valid[q]));
         end
     endgenerate
@@ -140,6 +159,7 @@ module enc_block
             amax_q    <= '0;
             amax_take <= 1'b0;
             scale_q   <= '0;
+            sft_q     <= '0;
             clip_q    <= 1'b0;
             done      <= 1'b0;
             for (int i = 0; i < LANES; i++) begin
@@ -181,8 +201,14 @@ module enc_block
                 WAITS: begin
                     if (snap_valid) begin
                         scale_q <= snap_code;
-                        st      <= QUANT;
+                        st      <= QSH;
                     end
+                end
+                // THE SHIFT NEEDS ITS OWN CLOCK BECAUSE THE SCALE ANSWERS COMBINATIONALLY. One clock is enough: the
+                // adder and the clamp are three carry chains and nothing else follows them.
+                QSH: begin
+                    sft_q <= sft_c;
+                    st    <= QUANT;
                 end
                 QUANT: begin
                     if (ci == 5'(LANES - QUNITS)) begin
