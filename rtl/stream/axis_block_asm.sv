@@ -77,7 +77,11 @@ module axis_block_asm
     logic [7:0]  stage [BB];                    // the block being filled
     logic [7:0]  hold  [BB];                    // the finished block, waiting to be handed over
     logic [4:0]  n;                             // bytes in `stage`, 0 to sixteen
-    logic        have;                          // `hold` carries a whole block
+    // REPLICATED. `have` decides how many bytes fit, and every clock enable of the staging area hangs off that answer,
+    // so one net reached 272 pins spread across the die. Build 72 measured the path at 8.848 ns with 80 per cent of it
+    // in wire, and nine of the ten worst paths in the design were this one register. Synthesis makes eight copies and
+    // each copy drives its own small cone, which is the same fix that removed the engine clear from the top ten.
+    (* max_fanout = 8 *) logic have;            // `hold` carries a whole block
 
     assign blk_valid = have;
 
@@ -110,6 +114,11 @@ module axis_block_asm
 
     wire block_here = (take != 5'd0) && ((n + take) == 5'(BB));
 
+    // THE WRITE ENABLE OF THE STAGING AREA GETS A NAME AND A FANOUT LIMIT. It drives the clock enable of all 136 bits
+    // of `stage` and, through `hold`, of every bit of the handover copy. Named, because an expression inside an `if`
+    // has no name to put an attribute on.
+    (* max_fanout = 8 *) wire stage_we = v0 && (take != 5'd0);
+
     // THE BEAT IS FINISHED THIS CLOCK, so `b1` takes its place immediately. Without this the move costs a clock and the
     // rate halves.
     wire beat_done = v0 && (take != 5'd0) && (KW'(k0) == KW'(take));
@@ -141,7 +150,7 @@ module axis_block_asm
 
             // 2  TAKE BYTES INTO THE STAGING AREA. This runs whether or not a finished block is waiting: that is the whole
             //    point of the second area. A block that completes here is copied whole into `hold` in this same clock.
-            if (v0 && (take != 5'd0)) begin
+            if (stage_we) begin
                 for (int i = 0; i < BEAT; i++) begin
                     if (5'(i) < take) stage[n + 5'(i)] <= b0[8*i +: 8];
                 end

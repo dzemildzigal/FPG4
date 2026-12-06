@@ -8,8 +8,13 @@ set -e
 RYZEN=dzemi@192.168.0.50
 cd "$(dirname "$0")"
 RTL_DIRS="package number datapath encoder engine memory stream registers top"
-FILES=$(ls *.tcl *.bat *.bd 2>/dev/null; for d in $RTL_DIRS; do ls $d/*.sv $d/*.v 2>/dev/null; done; ls tb/*.sv tb/*.txt 2>/dev/null)
-TBS=$(ls tb/*.sv 2>/dev/null)
+# EVERY GLOB IS ALLOWED TO MATCH NOTHING. `set -e` is on, and dash applies it inside a command
+# substitution, so one failing `ls` killed this script silently before it copied anything: `ls package/*.v`
+# exits 2 because no folder holds a plain Verilog file except `top/`. Measured: exit status 2, no output.
+FILES=$( { ls *.tcl *.bat *.bd 2>/dev/null || true
+           for d in $RTL_DIRS; do ls $d/*.sv $d/*.v 2>/dev/null || true; done
+           ls tb/*.sv tb/*.txt 2>/dev/null || true; } )
+TBS=$(ls tb/*.sv 2>/dev/null || true)
 
 # SCP WILL NOT MAKE A DIRECTORY. Windows answers `No such file or directory` and the copy silently does not
 # happen, so every folder is created once before the first file moves. `md` on an existing folder answers an
