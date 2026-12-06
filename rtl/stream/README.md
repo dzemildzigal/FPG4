@@ -17,9 +17,15 @@ It is the only place in the engine that knows what an AXI-Stream beat is.
 
 ## Why seventeen and not sixteen
 
-Sixteen payloads are four bits each, so a block of payloads is eight bytes. The scale is one more byte. A block
-of sixteen payloads and its scale is therefore **seventeen bytes**, and that is why the bridge counts to
-seventeen. A stream that is off by one byte anywhere in this chain decodes as noise, so the count is the contract.
+The stream carries **one payload code per byte**. The code sits in the low four bits and the high four bits are
+zero. Sixteen codes take sixteen bytes and the scale takes one more, so a block is **seventeen bytes**, and that is
+why the bridge counts to seventeen. A stream that is off by one byte anywhere in this chain decodes as noise, so
+the count is the contract.
+
+**Correction.** An earlier version of this paragraph said a block of payloads is eight bytes and the scale makes
+seventeen. That arithmetic was wrong: eight plus one is nine. A packed block is nine bytes (16 codes of 4 bits plus
+8 bits of scale). The stream today carries seventeen bytes for nine bytes of information, so 47 per cent of the
+stream is padding. The block RAM stores the packed 72 bit form. Only the stream is unpacked.
 
 ## Where this folder sits in the engine
 
