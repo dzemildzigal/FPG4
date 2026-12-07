@@ -26,8 +26,8 @@ module fwd_top
     // room above it: with 1,024 blocks only four windows of 49 fit, the DMA stopped at every fourth image, and the
     // restart cost about five microseconds per image. With 2,048 blocks twenty four windows fit and the DMA runs for
     // thirteen kilobytes before it stops.
-    parameter int unsigned AW    = 11,
-    parameter int unsigned DEPTH = 2048,
+    parameter int unsigned AW    = 12,
+    parameter int unsigned DEPTH = 4096,
     parameter int unsigned LANES = 4,
     parameter logic signed [8:0] P_EXP = 9'sd40
 )(

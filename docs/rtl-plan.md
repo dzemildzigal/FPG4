@@ -3947,3 +3947,42 @@ distance. The remaining timing work is placement or a different memory shape, no
 | -: | :--- | :--- | :--- |
 | 9 | The first `tile_mem_bank4` required `wc_base` to be a multiple of four | `tb_fwd_engine` reads weights from **base six** and answered 8,317 where it wanted 39 | **a rule the existing fixtures break is a rule silicon will break.** The rotation replaced the rule, for about 700 LUT6 |
 | 10 | The rotation had `rot=1` and `rot=3` swapped | exactly the **odd** bases disagreed, 1,022 of 2,045 | **a rotation is two mappings and both must be tested on every value.** The bench now sweeps every base from 0 to 2,044 and requires 0 wrong |
+
+### Build 77: the memory goes to four thousand and ninety six blocks
+
+`AW` went from eleven to twelve and `DEPTH` from 2,048 to 4,096 in `fwd_top`, `fwd_top_bd` and the `fwd_engine`
+defaults. The fixtures did not move: the ring stays at 784, the encoder base stays at 1,400, the two layer store stays
+1,388 blocks. The memory only grew underneath them.
+
+| Build 77 vs 76 | Build 76 | Build 77 | Delta |
+| :--- | -: | -: | :--- |
+| Block RAM tiles | 23 | **31** | +8 for double the depth |
+| block capacity | 2,048 | **4,096** | the point of the change |
+| Slice LUTs | 9,775 | 9,810 | +35 |
+| Slice registers | 9,974 | 10,013 | +39 |
+| worst slack | +0.509 ns | **+0.267 ns** | still met |
+| board, one layer | 128 of 128 | **128 of 128**, 128 encoder blocks | holds |
+| board, encoded stream | 128 of 128 | **128 of 128** | holds |
+| board, two layers | 128 of 128 | **128 of 128**, 28,160 clocks | holds |
+
+**Predicted about 46 tiles and measured 31, so the prediction was wrong and generous this time.** A bank is now 1,024
+blocks of 72 bits, which is two BRAM36, and doubling the depth let the tool pack the four banks into BRAM36 pairs it
+could not fill at 512 words. Doubling the depth cost less than doubling. Twelve tiles for twelve hundred and forty eight
+extra blocks is the cheapest weight storage this design has had.
+
+| Memory at 140 tiles | Blocks |
+| :--- | -: |
+| build 75, five copies, 35 tiles | 2,048 |
+| build 76, one copy, 23 tiles | about 12,400 |
+| build 77, one copy, 31 tiles | **about 18,500** |
+| the 784-64-64-10 model | 3,456, fits with room to spare |
+
+### The critical path left the memory
+
+| Build | worst path | logic levels |
+| -: | :--- | -: |
+| 76 | a wire between two block RAMs, 9.144 ns, 94 % routing | 0 |
+| 77 | `u_gearbox/n_reg[3]` to `u_gearbox/stage_reg[12][0]`, 9.318 ns, 80 % routing | 8 |
+
+Widening the address pulled the memory path out of the critical set. The output stream gearbox owns it now, and that is a
+real gate path, not a placement artifact, so it is the next timing target.

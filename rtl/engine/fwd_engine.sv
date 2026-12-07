@@ -16,8 +16,8 @@
 module fwd_engine
   import fpg4_pkg::*;
 #(
-    parameter int unsigned AW    = 11,
-    parameter int unsigned DEPTH = 2048,
+    parameter int unsigned AW    = 12,     // twelve bits for four thousand blocks
+    parameter int unsigned DEPTH = 4096,   // the tile memory, four thousand and ninety six blocks
     // THE ACCUMULATOR DEPTH IS NOT THE TILE DEPTH. It holds the answers, four 48 bit accumulators per word, and 1,024
     // words covers 256 images of sixteen outputs. Tying it to the tile depth doubled it for nothing and cost 24 block
     // RAM tiles.

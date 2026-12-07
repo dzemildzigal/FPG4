@@ -21,8 +21,8 @@ module fwd_top_bd #(
     // and the ring wrapped at address one thousand and twenty four: the twenty four window run wrote over the weight
     // blocks and over window zero, and the accumulators came back twenty four times too large. Every run with four
     // windows was correct, which is why it hid: four windows end at block nine hundred and seventy nine.
-    parameter integer AW        = 11,
-    parameter integer DEPTH     = 2048,
+    parameter integer AW        = 12,
+    parameter integer DEPTH     = 4096,
     parameter integer LANES     = 4
 )(
     // THE INTERFACE ATTRIBUTES ARE WHAT THE BLOCK DESIGN READS. Without them Vivado refuses with
