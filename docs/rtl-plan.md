@@ -3986,3 +3986,47 @@ extra blocks is the cheapest weight storage this design has had.
 
 Widening the address pulled the memory path out of the critical set. The output stream gearbox owns it now, and that is a
 real gate path, not a placement artifact, so it is the next timing target.
+
+### The real model on silicon: 784-64-64-10, three layers, bias, and 128 of 128 exact
+
+Build 77, `board/run3.py`, fixture `python/model3_board.py`, one start with CTRL bit 5 high.
+
+| Measurement | Value |
+| :--- | :--- |
+| images whose ten logits all match the integer reference | **128 of 128** |
+| the two padded columns answer zero | 128 of 128 |
+| encoder blocks compared, bit for bit | **4 of 4**, blocks 892 to 895 |
+| the walk finished on layer | **2** |
+| clocks | 116,864, that is 20,670 images per second |
+| boundary stalls | 0 clocks |
+| values dropped, blocks lost | 0, 0 |
+| encoder blocks written | 4,096, thirty two per image |
+
+**The bias store was driven for the first time.** Thirty five words through `0x80` for the address, `0x84 + 8k` for the
+low thirty two bits, `0x88 + 8k` for the top sixteen, and `0xA4` for the strobe that makes it land. Until this run
+nothing on this board had ever written it, so a bias that never landed would have shown as logits that are uniformly
+low with no other symptom. They are exact, so the protocol is right.
+
+**The reference is the trained model and not a look-alike.** The same integer modules give 123 of 128 correct on this
+batch, 96.09 per cent, against the 96.96 per cent the checkpoint scores over the whole test set.
+
+**The packing is what made eleven bit descriptor addresses enough.** Layer zero's weights are 3,136 blocks and cannot
+sit below 2,048, so they go at 960 and end at the last block of the 4,096 the memory holds. The three small regions and
+the ring share the space below:
+
+| Region | Blocks | Base |
+| :--- | -: | -: |
+| layer one's weights, 4 by 64 | 256 | 0 |
+| layer two's weights, 4 by 12 padded | 48 | 256 |
+| the ring, 12 windows of 49 | 588 | 304 |
+| encoder output for layer zero | 4 | 892 |
+| encoder output for layer one | 4 | 896 |
+| free | 60 | 900 |
+| layer zero's weights, 49 by 64 | 3,136 | **960** |
+
+### Two faults on the way
+
+| # | The fault | The measurement that named it | The rule it adds |
+| -: | :--- | :--- | :--- |
+| 11 | every padding line of the store file carried address 0 | the board said `the store file jumps from block 303 to 0` before it wrote anything | **a generated file with a default line must put its own index in that line**, and the loader must refuse a store that is not in address order, which it did |
+| 12 | `encode_blocks` returns three values, not two | the fixture died on unpacking before it wrote a byte | read the signature of a function you have not called from this file before |
