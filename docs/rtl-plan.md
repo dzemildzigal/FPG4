@@ -3867,3 +3867,47 @@ system, and the design has no timeout on either. So the contract is now written 
 right and all 2,048 answers are right, so this is a counter that counts work the model does not consume and not a wrong
 block. It is not understood yet. The next probe is `enc_idx` and `enc_blocks` read per image with a one image run, and
 the question it answers is whether the read out is started twice per run.
+
+### The streams paper's open claim, answered: one copy of the weights is enough
+
+`tile_mem_bank5` keeps **five whole copies** of the tile memory so five reads answer in one clock, and its own comment
+says four banks cannot work:
+
+> No interleaving puts those five addresses in five different slices, because four of them are adjacent and the fifth is
+> in another region.
+
+`FPG4-streams-architecture-20261206.md` says that sentence is wrong and untested. It is wrong, and
+`tb_tile_mem_bank4` is where it was tested.
+
+**Why it was wrong.** A step reads one activation block and four weight blocks at `w_row + n0` through `w_row + n0 + 3`.
+Four **consecutive** addresses always take four different values of the low two bits, and the low two bits are exactly
+what a four way interleave slices by. The four weight reads therefore land in four different banks, one clock, one copy.
+The activation keeps its own copy because its address is in another region and can collide with any of the four.
+
+| What the bench measured | Result |
+| :--- | :--- |
+| blocks written, each with its own scale and its own sixteen payloads | 2,048 |
+| aligned weight bases read, every one compared block by block against the five copy memory | **512 bases, 52,224 comparisons, 0 failures** |
+| a rewritten block read back from all five ports | pass, first eight blocks |
+| the top of the memory, so the bank index wraps | pass |
+| an unaligned base | **3 of 3 disagree** with the five copy memory, as the rule says they must |
+
+**The rule, and it costs nothing.** Lane `i` always reads bank `i`, so the four weight addresses must start on a multiple
+of four and run up. A crossbar would lift that and cost about 1,200 lookup tables, a seventh of the whole design, for a
+case the sequencer never produces. So:
+
+| Rule | Consequence |
+| :--- | :--- |
+| `wc_base` is a multiple of four | the exporter already places each layer's weights on block boundaries |
+| `n_count` is a multiple of four | **the last layer is padded with zero columns to a multiple of four.** Ten outputs become twelve, and the two extra lanes answer values nobody reads |
+
+The second rule is the price. It is paid once in the exporter and once in a fixture, and it is paid in nothing else.
+
+| | Five copies, today | Four banks plus one activation copy |
+| :--- | -: | -: |
+| block RAM for 2,048 blocks | **35, measured on build 75** | to be measured on build 76, expected about 14 |
+| block capacity with 140 tiles | 2,048 | about 20,000 |
+| lookup tables for the bank select | 0 | **0** |
+| the 784-64-64-10 model (3,456 blocks) | **does not fit** | **fits** |
+
+Build 76 is the measurement. Until it exists, the block RAM number in that table is an expectation and not a fact.
