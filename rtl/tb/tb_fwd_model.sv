@@ -71,6 +71,10 @@ module tb_fwd_model
   logic [3:0]   mlayer;
   logic [7:0]   layer_stall;
   logic         ro_drained = 1'b1;
+  // HOW MANY IMAGES ONE START RUNS. One, because this file proves one image and `tb_fwd_top` is where a batch belongs.
+  logic [7:0]   img_n_tb   = 8'd1;
+  // SIXTEEN OUTPUTS IN EVERY LAYER OF THIS CASE, four lanes to an address, so four addresses and four bias words.
+  localparam int N_OUT_TB = 16;
   logic         quiet;
 
   logic         bw_en = 1'b0;
@@ -84,6 +88,7 @@ module tb_fwd_model
 
   logic                     o_req = 1'b0;
   logic [AW-1:0]            o_addr = '0;
+  logic [AW-1:0]            o_addr_in = '0;
   logic                     o_valid;
   logic [AW-1:0]            o_addr_out;
   logic signed [ACC_W-1:0]  o_data[LANES];
@@ -127,7 +132,7 @@ module tb_fwd_model
     .s_valid(s_valid), .s_block(s_block), .s_scale(s_scale), .s_ready(s_ready), .base_addr(base_addr),
     .words_loaded(words_loaded),
     .d_kb(e_kb), .d_n(e_n), .d_m(e_m), .d_ac_base(e_ac), .d_wc_base(e_wc), .d_p_exp(e_p_exp),
-    .d_img_n(8'd1), .d_acc_words(e_acc_words),
+    .d_img_n(img_n_tb), .d_acc_words(e_acc_words),
     .model_en(model_en), .desc_last(e_last), .d_bias_base(e_bias), .quiet(quiet),
     .run_done(run_done), .img_done(img_done), .mlayer(mlayer), .stall(layer_stall),
     .relu_en(e_relu), .enc_en(enc_en), .enc_up(enc_up), .enc_base(enc_base_w),
@@ -135,7 +140,8 @@ module tb_fwd_model
     .enc_lost(enc_lost), .enc_hold(enc_hold_w), .enc_pend(enc_pend_w),
     .start(start), .busy(busy), .done(done),
     .bw_en(bw_en), .bw_addr(bw_addr), .bw_data(bw_data),
-    .o_req(o_req), .o_addr(o_addr), .o_valid(o_valid), .o_addr_out(o_addr_out), .o_data(o_data),
+    .o_req(o_req), .o_addr(o_addr), .o_addr_in(o_addr_in), .o_valid(o_valid), .o_addr_out(o_addr_out),
+    .o_data(o_data),
     .dbg_addr(dbg_addr), .dbg_req(dbg_req), .dbg_word(dbg_word), .raw_acc(raw_acc), .fires32(fires32),
     .acc_stats(acc_stats_dbg), .busy_cycles(busy_cycles), .wr_pulses(wr_pulses), .first_fire(),
     .bridge_bytes(bridge_bytes), .tick_eng(),
@@ -220,12 +226,16 @@ module tb_fwd_model
     $display("NOTE %s dbg %s block %0d raw %018h scale %0d", NAME, why, a, dbg_word, dbg_word[7:0]);
   endtask
 
-  task automatic read_word(input int w);
+  // ONE READ OUT ADDRESS. `w` is the flat address the read out walks and `w_in` is the same address with the image
+  // boundary taken out, which is what the bias is addressed by. One image here, so the two agree, and the port is driven
+  // rather than left open because an unconnected input is a hole and not a default.
+  task automatic read_word(input int w, input int w_in);
     @(negedge clk);
-    o_req  = 1'b1;
-    o_addr = AW'(w);
+    o_req     = 1'b1;
+    o_addr    = AW'(w);
+    o_addr_in = AW'(w_in);
     @(negedge clk);
-    o_req  = 1'b0;
+    o_req     = 1'b0;
   endtask
 
   // WAIT FOR `run_done` WITHOUT A POLL THAT LOOKS BEFORE IT WAITS. The guard bounds the wait, so a hang is a failure
@@ -368,13 +378,15 @@ module tb_fwd_model
       cap_clr = 1'b1;
       @(negedge clk);
       cap_clr = 1'b0;
-      for (int w = 0; w < (stride[L] * 4); w++) read_word(w);
+      // FOUR ADDRESSES PER IMAGE, NOT `stride * 4`. The read out counts addresses and carries four answers in each;
+      // the case file's `stride` counts sixteen-answer words, and multiplying it by four asked for sixteen addresses.
+      for (int w = 0; w < N_OUT_TB / 4; w++) read_word(w, w);
       guard = 0;
-      while (cap_cnt < (stride[L] * 4)) begin
+      while (cap_cnt < N_OUT_TB / 4) begin
         @(posedge clk);
         guard++;
         if (guard > 500) begin
-          fail($sformatf("layer %0d produced %0d read out words, expected %0d", L, cap_cnt, stride[L] * 4));
+          fail($sformatf("layer %0d produced %0d read out addresses, expected %0d", L, cap_cnt, N_OUT_TB / 4));
           guard = 0;
           break;
         end

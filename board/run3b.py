@@ -94,7 +94,7 @@ def write_bias(lines):
 
 store = load_store("store3.txt")
 desc = [[int(x, 16) for x in line.split()] for line in open("desc3.txt") if line.strip()]
-bias = [line for line in open("bias0.txt") if line.strip()]
+bias = [line for line in open("bias3.txt") if line.strip()]
 acts = open("act3.bin", "rb").read()[:BATCH * per_img]
 wants = np.array([list(map(int, line.split())) for line in open("want3.txt") if line.strip()], dtype=np.int64)
 wants = wants[:BATCH]
@@ -194,6 +194,7 @@ print("")
 for k in range(BATCH):
     print("  image %2d got %s" % (k, res[k].tolist()))
     print("           want %s" % (wants[k].tolist()))
+print("ACC STATS 0x74 0x%08x -> max %d, count %d, fires %d" % (rd(0x74), (rd(0x74)>>24)&0xFF, (rd(0x74)>>16)&0xFF, (rd(0x74)>>8)&0xFF))
 print("DBG 5C 0x%08x 60 0x%08x 64 0x%08x 68 0x%08x 44 0x%08x" % (rd(0x5C), rd(0x60), rd(0x64), rd(0x68), rd(0x44)))
 print("ENC_BLOCKS after the run %d, GROUPS %d, WNS regs flags 0x%08x" % (rd(ENC_BLOCKS), rd(ENC_GROUPS), rd(ENC_FLAGS)))
 print("1 BATCH OF TWELVE %s" % ("PASS" if n_ok == BATCH and pad_ok == BATCH else "FAIL"))

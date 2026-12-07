@@ -43,6 +43,9 @@ module out_stream
     // the read channel, shared with the register poke path. `fwd_top` decides who owns it.
     output logic                    o_req,
     output logic [AW-1:0]           o_addr,
+    // THE ADDRESS INSIDE THE IMAGE, the same walk with the image boundary taken out. A batch reads addresses flat across
+    // every image, and anything that belongs to ONE image - the bias, and nothing else today - must not see the flat one.
+    output logic [AW-1:0]           o_addr_in,
     input  logic                    o_valid,
     input  logic signed [ACC_W-1:0] o_data[LANES],
 
@@ -70,7 +73,8 @@ module out_stream
     } state_e;
 
     state_e             st;
-    logic [AW-1:0]      addr;             // the address being read
+    logic [AW-1:0]      addr;             // the address being read, flat across the whole batch
+    logic [AW-1:0]      addr_in;          // and the same walk with the image boundary taken out
     logic [AW-1:0]      words;            // addresses one image uses, latched at start
     logic [AW-1:0]      w_left;           // addresses left in this image
     logic [7:0]         left;             // images still to walk, a counter and not a product
@@ -109,6 +113,7 @@ module out_stream
             lane   <= '0;
             o_req  <= 1'b0;
             o_addr <= '0;
+            addr_in <= '0;
             m_valid <= 1'b0;
             sent_q  <= 32'd0;
             stalls_q <= 32'd0;
@@ -124,6 +129,7 @@ module out_stream
                         w_left <= acc_words;
                         left   <= (img_n == 8'd0) ? 8'd1 : img_n;
                         addr  <= '0;
+                        addr_in <= '0;
                         lane  <= '0;
                         st    <= ASK;
                     end
@@ -166,9 +172,11 @@ module out_stream
                                 st    <= ASK;
                                 addr  <= addr + 1'b1;      // flat, across every image
                                 if (last_addr) begin
+                                    addr_in <= '0;          // back to the first address of the next image
                                     w_left <= words;
                                     left   <= left - 8'd1;
                                 end else begin
+                                    addr_in <= addr_in + 1'b1;
                                     w_left <= w_left - 1'b1;
                                 end
                             end
@@ -183,6 +191,7 @@ module out_stream
         end
     end
 
+    assign o_addr_in = addr_in;
     assign busy  = (st != IDLE);
     assign sent   = sent_q;
     assign stalls = stalls_q;

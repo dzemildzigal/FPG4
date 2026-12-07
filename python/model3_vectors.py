@@ -154,8 +154,11 @@ def main():
     out.append(f"{K2//16} {N2} {IMAGES} {AC2_BASE} {WC2_BASE} 0 {BIAS2_BASE} 1 {P_2} 0 0 0 1")
     # THE SAME TWO ENTRIES PACKED INTO THE THREE WORDS THE HARDWARE STORES. The bench writes exactly these, so a wrong
     # field position in `desc_t` fails here and not in a build.
-    out.append(desc_words(K1 // 16, N1, IMAGES, AC1_BASE, WC1_BASE, ENC1_BASE, BIAS1_BASE, 1, P_1, 1, 1, 0, 0))
-    out.append(desc_words(K2 // 16, N2, IMAGES, AC2_BASE, WC2_BASE, 0, BIAS2_BASE, 1, P_2, 0, 0, 0, 1))
+    # THE STRIDE IS IN ADDRESSES, FOUR ANSWERS TO AN ADDRESS. It was written as one, and one address per image is what
+    # the old word counting produced: the second image of a batch then overwrote the first, and the bench that should have
+    # caught it asked for `stride * 4` addresses, which is four times too many and read padding past the answers.
+    out.append(desc_words(K1 // 16, N1, IMAGES, AC1_BASE, WC1_BASE, ENC1_BASE, BIAS1_BASE, N1 // 4, P_1, 1, 1, 0, 0))
+    out.append(desc_words(K2 // 16, N2, IMAGES, AC2_BASE, WC2_BASE, 0, BIAS2_BASE, N2 // 4, P_2, 0, 0, 0, 1))
     for w in range(N1 // 4):
         out.append(f"{BIAS1_BASE + w} " + " ".join(str(int(bias1[w * 4 + k])) for k in range(4)))
     for w in range(N2 // 4):

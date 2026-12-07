@@ -94,6 +94,7 @@ module fwd_top
     // THE WALKER AND THE REGISTER POKE SHARE ONE READ CHANNEL, and exactly one of them owns it at a time.
     logic        ro_req, ro_busy, ro_go;
     logic [AW-1:0] ro_addr;
+    logic [AW-1:0] ro_addr_in;
     logic [31:0] ro_sent;
     logic        eng_req;
     logic [AW-1:0] eng_addr;
@@ -251,7 +252,18 @@ module fwd_top
     // once per image: the processing system then had nine microseconds to re-arm, which it cannot do, and two transfers in
     // nine thousand five hundred reported a slave error. `out_stream` already counts `left` down from `img_n` and raises
     // its last beat only on the last address of the last image, so the batch needs no new logic here, only the real count.
-    assign ro_start = model_en ? batch_done : ro_go;
+    // THE START WAITS FOR THE LAST ACCUMULATOR WRITE TO LAND. `acc_last` is pipelined: the walk reports its end one clock
+    // after the sequencer closes, and the write it belongs to rides the same pipeline. Starting on the batch's `done`
+    // clock asked the store for addresses that were still being written, and silicon read back zeros and the bias alone.
+    // Eight clocks is longer than that pipeline and shorter than a walk: measured, the whole three layer walk is nine
+    // hundred and thirteen clocks, so this costs eight of them once per batch.
+    logic [3:0] ro_wait;
+    always_ff @(posedge clk) begin
+        if (clr)                      ro_wait <= 4'd0;
+        else if (model_en && batch_done) ro_wait <= 4'd8;
+        else if (ro_wait != 4'd0)     ro_wait <= ro_wait - 4'd1;
+    end
+    assign ro_start = model_en ? (ro_wait == 4'd1) : ro_go;
 
     // THE BOUNDARY IS QUIET WHEN NOTHING IS IN FLIGHT. Two clocks, because the read out needs one clock to raise `busy`
     // after it is asked: testing `busy` on the asking clock would read a machine that has not started yet, and the loop
@@ -323,7 +335,7 @@ module fwd_top
         .clk(clk), .clr(clr),
         .start(ro_start), .img_n(img_n), .acc_words(e_acc_words),
         .stall(enc_hold), .stalls(ro_stalls),
-        .o_req(ro_req), .o_addr(ro_addr), .o_valid(o_valid), .o_data(o_data),
+        .o_req(ro_req), .o_addr(ro_addr), .o_addr_in(ro_addr_in), .o_valid(o_valid), .o_data(o_data),
         .m_valid(out_mvalid), .m_data(m_axis_result_tdata), .m_last(m_axis_result_tlast),
         .m_ready(m_axis_result_tready),
         .busy(ro_busy), .sent(ro_sent));
@@ -347,7 +359,8 @@ module fwd_top
         .enc_groups(enc_groups), .enc_lost(enc_lost), .enc_hold(enc_hold), .enc_pend(enc_pend_w),
         .start(start), .busy(busy), .done(done),
         .bw_en(bw_en), .bw_addr(bw_addr), .bw_data(bw_data),
-        .o_req(eng_req), .o_addr(eng_addr), .o_valid(o_valid), .o_addr_out(o_addr_out), .o_data(o_data),
+        .o_req(eng_req), .o_addr(eng_addr), .o_addr_in(ro_addr_in), .o_valid(o_valid), .o_addr_out(o_addr_out),
+        .o_data(o_data),
         .fires(fires), .phase(phase), .acc_we_seen(acc_we_seen),
         .dbg_addr(dbg_addr), .dbg_req(dbg_req), .dbg_word(dbg_word), .raw_acc(raw_acc), .fires32(fires32), .acc_stats(acc_stats), .busy_cycles(busy_cycles),
         .wr_pulses(wr_pulses), .first_fire(first_fire), .bridge_bytes(bridge_bytes), .tick_eng(tick_eng));

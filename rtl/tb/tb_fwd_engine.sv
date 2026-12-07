@@ -140,7 +140,11 @@ module tb_fwd_engine
       // THE ACTIVATION IS OFF IN THIS BENCH, AND THE VECTORS ARE PRE ACTIVATION VALUES. Build 58 added the port and
       // this instance never named it, so it floated. Naming it zero says which personality the bench is testing.
       .relu_en(1'b0),
-      .bw_data(bw_data), .o_req(o_req), .o_addr(o_addr), .o_valid(o_valid), .o_addr_out(o_addr_out),
+      // ONE IMAGE HERE, SO THE ADDRESS INSIDE THE IMAGE IS THE ADDRESS. Leaving this port open made the bias read address
+      // unknown and every element of the answer came back as x: the port is new, and an unconnected input is not a default,
+      // it is a hole.
+      .bw_data(bw_data), .o_req(o_req), .o_addr(o_addr), .o_addr_in(o_addr), .o_valid(o_valid),
+      .o_addr_out(o_addr_out),
       .o_data(o_data), .fires(fires), .acc_we_seen(acc_we_seen),
       .enc_en(enc_en), .enc_up(enc_up), .enc_base(enc_base), .enc_blocks(enc_blocks), .enc_clips(enc_clips),
       .enc_drops(enc_drops), .enc_groups(enc_groups), .enc_lost(enc_lost), .enc_pend(enc_pend_w),

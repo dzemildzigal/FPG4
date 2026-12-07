@@ -4157,3 +4157,23 @@ address nought every time. `word_off` never moves, so the read out reads address
 `img_n`, `acc_words` and the accumulator base are joined together only on silicon, and that join has now been wrong
 three times in a row - build 79, build 82, build 83. The rule this adds: **a contract between two modules needs a bench
 at the level where they are joined.** `fwd_top`'s read out path is that level and it has none.
+
+### Build 85: the accumulator is written and the read out still returns zero
+
+Build 85 waits eight clocks after the batch before starting the read out, on the theory that `acc_last` is pipelined and the
+start was asking the store for addresses still being written. Measured: **that theory is wrong.**
+
+| Probe | Register | Reading | What it says |
+| :--- | :--- | :--- | :--- |
+| accumulator writes | `0x74` | max **15**, count **35**, fires **92** | the writes happen, one hundred percent of them: 16 for layer zero, 16 for layer one, 3 for layer two |
+| read out, sixteen addresses | packet | **first twelve words are the bias, everything else zero** | the store reads zero at every address, including the sixteen it demonstrably wrote |
+| `ro_sent` | `0xE4` | 12, then 64 | the read out walks exactly the addresses asked for |
+
+So the answers are in the store and the read out does not see them. That kills two theories at once: the write pipeline is
+not the problem, and the address stride is not the problem.
+
+**THE FAULT IS ON THE READ SIDE OF `acc_store` AND NOWHERE ELSE.** `u_bias`, next to it, answers with real values on the
+same `o_req`: same store shape, same clock, same enable. `u_acc` answers zero at every address. The difference between
+them is the address expression and nothing else, which leaves the read address or the read enable reaching the wrong bank.
+
+Build 85 numbers: worst slack **+0.734 ns**, 9,647 LUT, 31 Block RAM, 0 DSP, one layer 128 of 128, encoded 128 of 128.

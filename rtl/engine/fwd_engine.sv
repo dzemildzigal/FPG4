@@ -93,6 +93,7 @@ module fwd_engine
     // the way out
     input  logic                    o_req,
     input  logic [AW-1:0]           o_addr,
+    input  logic [AW-1:0]           o_addr_in,    // the same address with the image boundary taken out, for the bias
     output logic                    o_valid,
     output logic [AW-1:0]           o_addr_out,
     output logic signed [ACC_W-1:0] o_data[LANES],
@@ -474,9 +475,16 @@ module fwd_engine
     // THIS LAYER'S BIAS STARTS AT ITS OWN BASE. One store holds the bias of every layer, one after another, because the
     // processing system writes them all once and then leaves. The read address is the store word the read out is on plus
     // that base, so layer two reads its own four words and not layer one's.
+    //
+    // THE BIAS ADDRESS IS INSIDE THE IMAGE, NOT INSIDE THE BATCH, AND THE READ OUT HANDS OVER BOTH. `o_addr` counts flat
+    // across every image, so on the second image of a batch it read bias word one where word zero was due: measured at
+    // bench speed in `tb_fwd_model`, the four answers of the second image were off by seven hundred and ninety two in a
+    // plus minus plus minus pattern, which is one bias vector read one word to the right. A counter here would have fixed
+    // this case and broken on the next one, because the address belongs to the read out: it is the only block that knows
+    // where an image ends.
     acc_store #(.AW(AW), .LANES(LANES), .DEPTH(ACC_DEPTH)) u_bias (
         .clk(clk), .wr_en(bw_en), .wr_addr(bw_addr), .wr_data(bw_data), .rd_en(o_req),
-        .rd_addr(o_addr + r_bias_base), .rd_data(bias_rd));
+        .rd_addr(o_addr_in + r_bias_base), .rd_data(bias_rd));
 
     assign acc_we_seen = acc_we;
 
