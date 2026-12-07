@@ -159,6 +159,37 @@ module fwd_top
     logic [4:0]    win_n, win_credits, win_w;
     logic          relu_en;                      // CTRL bit 2, the activation choice the user sets at run time
     logic          enc_en, enc_up;               // CTRL bits 3 and 4, the encoder and its scale rule
+
+    // ------------------------------------------------------------------ the per layer descriptor (section 5.62)
+    // THE TABLE IS THE MODEL. The processing system fills it once, twenty four register writes for eight layers, and
+    // from then on the engine walks the whole model on one `start`. The entry is ninety six bits in three words, and
+    // `desc_ram` spends no block RAM on it: see the note in that file for the three forms and their costs.
+    logic          model_en;                     // CTRL bit 5
+    logic          desc_we;                      // the write pulse for the table
+    logic [3:0]    desc_layer;
+    logic [1:0]    desc_word;
+    logic [31:0]   desc_data;
+    desc_t         desc_q;                       // the entry of the layer now running
+    logic [3:0]    mlayer;                       // the layer now running
+    logic [7:0]    layer_stall;                  // clocks the layer boundary waited, saturating
+    logic          img_done;                     // one clock per finished image, for the ring
+
+    // THE RUN VALUES. In model mode each of these comes from the descriptor entry of the layer being run. In single
+    // layer mode it comes from the register the processing system wrote, which is the behaviour every existing bench
+    // and every earlier board run was built on. The mux is the whole difference between the two modes.
+    logic [7:0]       e_kb, e_n, e_m;
+    logic [AW-1:0]    e_ac, e_wc, e_enc_base, e_bias_base, e_acc_words;
+    logic signed [8:0] e_p_exp;
+    logic             e_relu, e_enc, e_up, e_last;
+
+    // THE WAY OUT AND THE LAYER BOUNDARY. In model mode the read out is started by the walk itself, once per layer, and
+    // only the last layer's answers reach the DMA. `quiet` is what the layer loop waits on: it says the read out has
+    // drained and the encoder holds no unwritten block.
+    logic          ro_start;
+    logic [1:0]    ro_flush;
+    logic          quiet_w;
+    logic          out_mvalid;
+    logic          out_ok;
     logic [AW-1:0] enc_base;                     // 0xE8, where the encoded blocks land
     logic [31:0]   enc_blocks, enc_clips, enc_drops, enc_groups, enc_lost;
     logic          enc_hold;
@@ -175,6 +206,8 @@ module fwd_top
         .s_axil_rdata(s_axil_rdata), .s_axil_rresp(s_axil_rresp), .s_axil_rvalid(s_axil_rvalid),
         .s_axil_rready(s_axil_rready),
         .d_kb(d_kb), .d_n(d_n), .d_m(d_m), .d_ac_base(d_ac_base), .d_wc_base(d_wc_base), .d_p_exp(d_p_exp),
+        .model_en(model_en), .desc_we(desc_we), .desc_layer(desc_layer), .desc_word(desc_word),
+        .desc_data(desc_data), .mlayer(mlayer),
         .start(start), .relu_en(relu_en), .enc_en(enc_en), .enc_up(enc_up), .enc_base(enc_base),
         .enc_blocks(enc_blocks), .enc_clips(enc_clips), .enc_drops(enc_drops),
         .enc_groups(enc_groups), .enc_lost(enc_lost), .ro_stalls(ro_stalls), .enc_pend_w(enc_pend_w),
@@ -191,6 +224,44 @@ module fwd_top
         .win_base(win_base), .win_blk(win_blk), .win_n(win_n), .win_credits(win_credits), .win_w(win_w),
         .win_bcnt(win_bcnt), .img_n(img_n), .acc_words(acc_words),
         .ro_go(ro_go), .ro_busy(ro_busy), .ro_sent(ro_sent));
+
+    // ------------------------------------------------------------------ the descriptor and the run values
+    desc_ram #(.ENTRIES(DESC_ENTRIES)) u_desc (
+        .clk(clk), .we(desc_we), .wr_layer(desc_layer), .wr_word(desc_word), .wr_data(desc_data),
+        .rd_layer(mlayer), .q(desc_q));
+
+    // THE MUX IS ITS OWN BLOCK, so a bench can prove the mux that ships rather than a copy of it. See `run_sel.sv`.
+    run_sel #(.AW(AW)) u_sel (
+        .model_en(model_en), .desc(desc_q),
+        .r_kb(d_kb), .r_n(d_n), .r_m(d_m), .r_ac(d_ac_base), .r_wc(d_wc_base), .r_acc_words(acc_words),
+        .r_p_exp(d_p_exp), .r_relu(relu_en), .r_enc(enc_en), .r_up(enc_up),
+        .e_kb(e_kb), .e_n(e_n), .e_m(e_m), .e_ac(e_ac), .e_wc(e_wc), .e_bias(e_bias_base),
+        .e_acc_words(e_acc_words), .e_p_exp(e_p_exp), .e_relu(e_relu), .e_enc(e_enc), .e_up(e_up), .e_last(e_last));
+
+    // THE ENCODER'S OWN BASE IS NOT A SELECTED VALUE. It is a per layer field and it has no single layer register of its
+    // own beyond 0xE8, so it keeps the same two way choice, written once.
+    assign e_enc_base = model_en ? desc_q.enc_base : enc_base;
+
+    // THE READ OUT IS STARTED BY THE WALK IN MODEL MODE. `run_done` is one clock after the walk's last accumulator write
+    // landed, so the store is complete when the read out starts. In single layer mode the processing system still asks
+    // for it with the register write it always used.
+    assign ro_start = model_en ? run_done : ro_go;
+
+    // THE BOUNDARY IS QUIET WHEN NOTHING IS IN FLIGHT. Two clocks, because the read out needs one clock to raise `busy`
+    // after it is asked: testing `busy` on the asking clock would read a machine that has not started yet, and the loop
+    // would move on with the answers still in the store.
+    always_ff @(posedge clk) begin
+        if (clr)                 ro_flush <= 2'd0;
+        else if (ro_start)       ro_flush <= 2'd1;
+        else if (ro_flush == 2'd1) ro_flush <= 2'd2;
+        else if (ro_flush == 2'd2 && !ro_busy) ro_flush <= 2'd0;
+    end
+
+    assign quiet_w = (ro_flush == 2'd0) && !enc_pend_w && !enc_hold;
+
+    // ONLY THE LAST LAYER REACHES THE DMA. The earlier layers feed the encoder and nothing else, so their answers must
+    // not appear on the result stream. `out_stream` still walks them, which keeps its own counting honest.
+    assign out_ok = !model_en || e_last;
 
     // THE STORE LOAD IS ONE BYTE AT A TIME, AND THE BRIDGE ASSIGNS THE ADDRESSES. The engine's stream takes the
     // sixteen payload codes first and then the scale code, seventeen bytes per block, and `dma_bridge` counts them.
@@ -240,25 +311,32 @@ module fwd_top
     assign eng_req  = ro_busy ? ro_req : o_req;
     assign eng_addr = ro_busy ? ro_addr : o_addr;
 
+    // ONE IMAGE PER LAYER IN MODEL MODE. The loop above the read out is the layer, and each layer's answers are read
+    // back before the next layer starts, so the read out always walks exactly one image.
     out_stream #(.AW(AW), .LANES(LANES)) u_out (
         .clk(clk), .clr(clr),
-        .start(ro_go), .img_n(img_n), .acc_words(acc_words), .stall(enc_hold), .stalls(ro_stalls),
+        .start(ro_start), .img_n(model_en ? 8'd1 : img_n), .acc_words(e_acc_words),
+        .stall(enc_hold), .stalls(ro_stalls),
         .o_req(ro_req), .o_addr(ro_addr), .o_valid(o_valid), .o_data(o_data),
-        .m_valid(m_axis_result_tvalid), .m_data(m_axis_result_tdata), .m_last(m_axis_result_tlast),
+        .m_valid(out_mvalid), .m_data(m_axis_result_tdata), .m_last(m_axis_result_tlast),
         .m_ready(m_axis_result_tready),
         .busy(ro_busy), .sent(ro_sent));
+
+    assign m_axis_result_tvalid = out_mvalid && out_ok;
 
     fwd_engine #(.AW(AW), .DEPTH(DEPTH), .LANES(LANES), .P_EXP(P_EXP)) u_engine (
         .clk(clk), .clr(eng_clr), .s_valid(s_valid), .s_block(gb_block), .s_scale(gb_scale), .s_ready(s_ready),
         .base_addr('0), .words_loaded(words_loaded),
         // ONE FINISHED RUN RELEASES ONE WINDOW. The bridge may then refill it, because the engine is done with it.
-        .win_base(win_base), .win_blk(win_blk), .win_n(win_n), .win_start(run_done),
-        .d_img_n(img_n), .run_done(run_done), .d_acc_words(acc_words),
+        .win_base(win_base), .win_blk(win_blk), .win_n(win_n), .win_start(img_done),
+        .d_img_n(img_n), .run_done(run_done), .img_done(img_done), .d_acc_words(acc_words),
+        .model_en(model_en), .desc_last(desc_q.last), .d_bias_base(e_bias_base),
+        .quiet(quiet_w), .mlayer(mlayer), .stall(layer_stall),
         .win_credits(win_credits), .win_w(win_w), .win_bcnt(win_bcnt), .wait_cycles(wait_cycles),
         .idle_cycles(idle_cycles), .noreq_cycles(noreq_cycles),
         .tick32(tick32), .last_run_at(last_run_at), .done_at(done_at), .ac_base_dbg(ac_base_dbg),
-        .d_kb(d_kb), .d_n(d_n), .d_m(d_m), .d_ac_base(d_ac_base), .d_wc_base(d_wc_base), .d_p_exp(d_p_exp),
-        .relu_en(relu_en), .enc_en(enc_en), .enc_up(enc_up), .enc_base(enc_base),
+        .d_kb(e_kb), .d_n(e_n), .d_m(e_m), .d_ac_base(e_ac), .d_wc_base(e_wc), .d_p_exp(e_p_exp),
+        .relu_en(e_relu), .enc_en(e_enc), .enc_up(e_up), .enc_base(e_enc_base),
         .enc_blocks(enc_blocks), .enc_clips(enc_clips), .enc_drops(enc_drops),
         .enc_groups(enc_groups), .enc_lost(enc_lost), .enc_hold(enc_hold), .enc_pend(enc_pend_w),
         .start(start), .busy(busy), .done(done),

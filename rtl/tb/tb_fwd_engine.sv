@@ -133,6 +133,9 @@ module tb_fwd_engine
       .clk(clk), .clr(clr), .s_valid(s_valid), .s_block(s_block), .s_scale(s_scale), .s_ready(s_ready), .base_addr(base_addr),
       .words_loaded(words_loaded), .d_kb(d_kb), .d_n(d_n), .d_m(d_m), .d_ac_base(d_ac_base),
       .d_wc_base(d_wc_base), .d_p_exp(P_EXP_CASE), .d_img_n(d_img_n), .run_done(run_done), .d_acc_words(acc_words),
+      // THE LAYER WALK IS OFF IN THIS BENCH, and it has to be NAMED OFF. An unconnected input port reads X, and an X on
+      // `quiet` or on `desc_last` would show up as a mysterious stall rather than as a missing connection.
+      .model_en(1'b0), .desc_last(1'b0), .d_bias_base('0), .quiet(1'b1), .img_done(), .mlayer(), .stall(),
       .start(start), .busy(busy), .done(done), .bw_en(bw_en), .bw_addr(bw_addr),
       // THE ACTIVATION IS OFF IN THIS BENCH, AND THE VECTORS ARE PRE ACTIVATION VALUES. Build 58 added the port and
       // this instance never named it, so it floated. Naming it zero says which personality the bench is testing.

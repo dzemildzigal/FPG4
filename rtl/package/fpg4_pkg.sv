@@ -171,4 +171,40 @@ package fpg4_pkg;
     MODE_INFER = 2'd2                                         // inference
   } mode_e;
 
+  // ===============================================================================================
+  // 10. The per layer descriptor (rtl-plan section 5.62).
+  //
+  //     One entry is ninety six bits, which is three register words of thirty two. THE FIRST MEMBER IS
+  //     THE MOST SIGNIFICANT BIT, so member one lands in word 2 and the last member lands in word 0.
+  //     The comment on each field carries its word and its bit range, so a reader can go from this
+  //     file to the register map without counting.
+  //
+  //     The three fields marked RESERVED carry one working value each today. They are reserved because
+  //     the register map and the loop order around them are the expensive part to change, and these
+  //     four bytes are free: they sit in spare bits that no field claims.
+  // ===============================================================================================
+  localparam int unsigned DESC_ENTRIES = 8;                   // how many layers a model may have
+  localparam int unsigned DESC_W       = 96;                  // one entry, in bits
+  localparam int unsigned DESC_WORDS   = 3;                   // register words per entry, DESC_W / 32
+
+  typedef struct packed {
+    logic [9:0]        ac_stride;   // word 2 [31:22] blocks this layer writes for ONE image
+    logic [10:0]       bias_base;   // word 2 [21:11] first bias word of this layer
+    logic [10:0]       enc_base;    // word 2 [10:0]  where this layer's output lands in the tile memory
+    logic              spare1;      // word 1 [31]    nothing yet, and it is one bit
+    logic signed [8:0] p_exp;       // word 1 [30:22] the layer point, signed
+    logic [10:0]       wc_base;     // word 1 [21:11] first weight block of this layer
+    logic [10:0]       ac_base;     // word 1 [10:0]  first activation block, for a layer above zero
+    logic              order;       // word 0 [31]    RESERVED: 0 K innermost, 1 N innermost
+    logic [1:0]        ofmt;        // word 0 [30:29] RESERVED: 0 raw accumulator, 1 encoded block, 2 byte stream
+    logic              wsrc;        // word 0 [28]    RESERVED: 0 weights resident, 1 weights streamed
+    logic              last;        // word 0 [27]    this entry ends the model
+    logic              enc_up;      // word 0 [26]    the encoder's scale rule, ADR-032
+    logic              enc_en;      // word 0 [25]    encode this layer's answer for the next layer
+    logic              relu_en;     // word 0 [24]    the activation on, CTRL bit 2
+    logic [7:0]        d_m;         // word 0 [23:16] rows
+    logic [7:0]        d_n;         // word 0 [15:8]  outputs
+    logic [7:0]        d_kb;        // word 0 [7:0]   blocks along the reduction axis
+  } desc_t;
+
 endpackage

@@ -69,7 +69,16 @@ module fwd_engine
     // existing script and bench keeps it. Above one the engine advances the activation window itself.
     input  logic [7:0]              d_img_n,
     input  logic [AW-1:0]           d_acc_words,  // accumulator words one image uses, for the offset of the next one
+    // THE LAYER WALK. This block needs two facts from the descriptor that the run registers do not carry: whether the
+    // entry it is running ends the model, and where this layer's bias starts in the bias store.
+    input  logic                    model_en,    // CTRL bit 5: walk the whole model instead of one layer
+    input  logic                    desc_last,   // the entry now addressed ends the model
+    input  logic [AW-1:0]           d_bias_base, // first bias word of this layer
+    input  logic                    quiet,       // the way out and the encoder hold nothing. Built in `fwd_top`
     output logic                    run_done,    // one clock per finished run, for the ring
+    output logic                    img_done,    // one clock per finished image, for the ring's window release
+    output logic [3:0]              mlayer,      // the layer being run, which is also its descriptor index
+    output logic [7:0]              stall,       // clocks the layer boundary waited, saturating at 255
     input  logic                    relu_en,     // the run time activation choice
     input  logic                    start,
     output logic                    busy,
@@ -245,54 +254,82 @@ module fwd_engine
     logic          acc_we;
     logic [AW-1:0] acc_addr;
 
-    // ------------------------------------------------------------------ N images from one start
-    // THE PROCESSING SYSTEM LEAVES THE LOOP. A register access on this board costs 4.5 microseconds and the engine needs
-    // twelve, so a start per image wasted three quarters of the machine. When `d_img_n` is above one the engine walks the
-    // ring by itself: it advances the activation base by one window, waits until the ring holds that window, and starts
-    // again. The wait is the level of `done` and not its edge, so if the stream is behind the engine simply waits on the
-    // credits and starts the moment one arrives.
-    logic [7:0]    img_n;
-    logic [7:0]    runs;
+    // ------------------------------------------------------------------ the layer walk
+    // ONE SMALL BLOCK DECIDES WHICH LAYER OF WHICH IMAGE RUNS NEXT. `layer_seq` holds that loop, because two counters and
+    // a boundary wait is a thing a reader can check on its own. This file supplies the three facts the loop cannot know:
+    // whether the ring has a window for the next run, when the previous walk finished, and where each image's activation
+    // starts.
+    //
+    // A RUN IS OFFERED, NOT ORDERED. `want` is a level that says a run is wanted and `ready` says the machine can take
+    // one. The two are ANDed into `run_start`, which is the one clock wide `start` the sequencer needs AND the `ack` the
+    // loop waits for. A start that the ring cannot feed is therefore never counted as taken, which is the fault that
+    // once made the loop drop an image and run the next one twice.
+    wire seq_busy = busy;
+    wire run_start;
+    wire ready;
+    wire want;
+
+    // THE TWO COUNTERS OF THE LOOP ARE DECLARED BEFORE THE ASSIGNS THAT READ THEM, because this flow rejects a name used
+    // before its declaration. `img_adv` in particular is an input to `ready` below.
     logic [4:0]    win_idx;
     logic [AW-1:0] ac_off;
-    logic          seq_done, seq_done_d;
-    logic          auto_en, more, run_req;
     logic [AW-1:0] ac_base_eff;
-    logic [AW-1:0] acc_img_off;                  // the accumulator word this image writes from
+    logic [AW-1:0] acc_img_off;
+    logic          img_adv;
+    logic          layer_busy;
 
-    assign auto_en     = (img_n > 8'd1);
-    assign more        = (runs + 8'd1) < img_n;
-    // A WINDOW IS READY when the ring has one, or when the ring is off and the store was loaded the old way.
-    assign run_done    = seq_done & ~seq_done_d;
-    assign ac_base_eff = d_ac_base + ac_off;
-    //
-    // THE NEXT RUN WAITS ONE CLOCK, AND THAT CLOCK IS THE WHOLE POINT. Restarting on the same clock as the finished run
-    // starts the sequencer with the OLD window offset, because the counters that hold the offset update at that same
-    // edge. Measured on silicon: one image was right, four images gave image three's answer computed from window two, and
-    // a hundred and twenty eight images were wrong the same way. `want_next` holds the request one clock so the offset
-    // and the window index are already updated when the sequencer latches its base.
-    logic want_next;
-    assign run_req     = start | (want_next & ((win_n == 5'd0) || (win_credits != 5'd0)));
+    // `img_adv` IS PART OF `ready`, AND IT COSTS ONE CLOCK PER IMAGE. The window offset below is a register, and the
+    // loop's `img_adv` reaches it one clock after the loop asked for the next image. A run that started on that clock
+    // would latch the PREVIOUS window: measured on silicon once already, image three answered from window two. So a run
+    // is not ready while the offset is still moving. One clock per image, and only at an image boundary.
+    assign ready     = ((win_n == 5'd0) || (win_credits != 5'd0)) && !seq_busy && !img_adv;
+    assign run_start = want && ready;
+
+    // THE ACTIVATION OF AN IMAGE. Layer zero reads the ring, so its base moves by one window per image. A layer above
+    // zero reads what the encoder wrote, which does not move, so its offset is zero and the descriptor's `ac_base` is
+    // used as it stands. One rule covers both, and `mlayer` is zero in single layer mode, so nothing changes there.
+    assign ac_base_eff = d_ac_base + ((mlayer == 4'd0) ? ac_off : {AW{1'b0}});
     assign ac_base_dbg = ac_base_eff;
 
-    // WAITING FOR A WINDOW. `want_next` is set when a run finishes and cleared when the next run starts, so every clock
-    // in between with no credit is a clock the arithmetic could not use.
-    logic [31:0] wait_q;
-    assign wait_cycles = wait_q;
-
+    // THE STORE IS REUSED LAYER BY LAYER. In model mode every layer writes its answers from word zero, because the read
+    // out empties the store before the next layer starts. In single layer mode the answers of every image must survive
+    // until the processing system reads them, so the offset steps per image exactly as it always did.
     always_ff @(posedge clk) begin
-        if (clr) wait_q <= '0;
-        else if (want_next && (win_n != 5'd0) && (win_credits == 5'd0)) wait_q <= wait_q + 32'd1;
+        if (clr || start) begin
+            win_idx     <= 5'd0;
+            ac_off      <= '0;
+            acc_img_off <= '0;
+        end else if (img_adv) begin
+            win_idx     <= ((win_idx + 5'd1) == win_n) ? 5'd0 : (win_idx + 5'd1);
+            ac_off      <= ((win_idx + 5'd1) == win_n) ? '0 : (ac_off + win_blk);
+            acc_img_off <= model_en ? {AW{1'b0}} : (acc_img_off + d_acc_words);
+        end
     end
 
-    // ------------------------------------------------------------------------------------------------------------
-    // WHERE THE TIME THAT IS NOT ARITHMETIC GOES. `busy_cycles` says the engine is busy twelve microseconds of every
-    // nineteen and a half, and `wait_cycles` says it never once waited for a window, so seven and a half microseconds of
-    // each image pass while the engine is idle and the ring is ready. These two counters split the idle clocks in
-    // quarters: `idle_cycles` counts every clock between two runs of an automatic run, and `noreq_cycles` counts the
-    // subset where NOTHING is pending either (no `want_next`, no `start`), which is the part of the gap that no signal I
-    // know of explains.
-    // ------------------------------------------------------------------------------------------------------------
+    // ONE CLOCK PER FINISHED RUN, AND ONE PER FINISHED IMAGE. The ring releases a window per IMAGE and not per run: a
+    // three layer model runs three walks against one window, so releasing on every finished walk would hand the bridge
+    // two windows that the engine never read.
+    logic seq_done, seq_done_d;
+    assign run_done = seq_done & ~seq_done_d;
+    assign img_done = run_done && (model_en ? desc_last : 1'b1);
+
+    always_ff @(posedge clk) begin
+        if (clr) seq_done_d <= 1'b0;
+        else     seq_done_d <= seq_done;
+    end
+
+    // WAITING FOR A WINDOW. Every clock the loop wants a run and the ring has none is a clock the arithmetic could not
+    // use. That number is the one reading that says whether the stream or the engine sets the pace.
+    logic [31:0] wait_q;
+    assign wait_cycles = wait_q;
+    always_ff @(posedge clk) begin
+        if (clr) wait_q <= '0;
+        else if (want && !ready) wait_q <= wait_q + 32'd1;
+    end
+
+    // WHERE THE CLOCKS BETWEEN TWO WALKS GO. `idle_cycles` counts every clock the loop is busy and the walk is not, and
+    // `noreq_cycles` counts the subset where nothing is pending at all. The first is the price of the loop, the second
+    // is the part of it that no signal explains, which is what makes it worth counting.
     logic [31:0] idle_q, noreq_q;
     assign idle_cycles  = idle_q;
     assign noreq_cycles = noreq_q;
@@ -302,8 +339,8 @@ module fwd_engine
             idle_q  <= '0;
             noreq_q <= '0;
         end else begin
-            if (auto_en && more && !busy)              idle_q  <= idle_q  + 32'd1;
-            if (auto_en && more && !busy && !want_next && !start) noreq_q <= noreq_q + 32'd1;
+            if (layer_busy && !seq_busy)          idle_q  <= idle_q  + 32'd1;
+            if (layer_busy && !seq_busy && !want) noreq_q <= noreq_q + 32'd1;
         end
     end
 
@@ -336,55 +373,16 @@ module fwd_engine
         end
     end
 
-    always_ff @(posedge clk) begin
-        if (clr)                     want_next <= 1'b0;
-        else if (run_done & auto_en & more) want_next <= 1'b1;
-        else if (run_req)            want_next <= 1'b0;
-    end
-    // THE PROCESSING SYSTEM SEES THE END OF THE LAST IMAGE, AND ONLY THE LAST ONE. The first version wrote this as
-    // `seq_done & ~(auto_en & more)`, and `more` is computed from a counter that advances one clock AFTER `seq_done`
-    // rises. So for exactly one clock after every run that is not the last, `more` was already false while `seq_done` was
-    // still true, and `done` glitched high. The processing system believed it, read half finished accumulators, and every
-    // image count above one came back wrong while every clock count in the design was correct. `last_q` is registered
-    // off the finished run instead, so `done` has no glitch to give.
-    logic last_q;
-    assign done        = seq_done & (auto_en ? last_q : 1'b1);
-
-    always_ff @(posedge clk) begin
-        if (clr)              last_q <= 1'b0;
-        else if (start)       last_q <= 1'b0;
-        else if (run_done)    last_q <= ~more;      // `more` is still the count for the run that just ended
-    end
-
-    always_ff @(posedge clk) begin
-        if (clr) begin
-            img_n      <= 8'd0;
-            runs       <= 8'd0;
-            win_idx    <= 5'd0;
-            ac_off     <= '0;
-            acc_img_off <= '0;
-            seq_done_d <= 1'b0;
-        end else begin
-            seq_done_d <= seq_done;
-            if (start) begin
-                img_n   <= d_img_n;
-                runs    <= 8'd0;
-                win_idx <= 5'd0;
-                ac_off  <= '0;
-                acc_img_off <= '0;
-            end else if (run_done && auto_en && more) begin
-                runs    <= runs + 8'd1;
-                // EVERY IMAGE KEEPS ITS OWN ANSWERS. The store is DEPTH words deep, which is the tile memory's depth, so
-                // the offset wraps inside it and the processing system must read before the buffer comes round again.
-                acc_img_off <= acc_img_off + d_acc_words;
-                win_idx <= ((win_idx + 5'd1) == win_n) ? 5'd0 : (win_idx + 5'd1);
-                ac_off  <= ((win_idx + 5'd1) == win_n) ? '0 : (ac_off + win_blk);
-            end
-        end
-    end
+    // THE LOOP ITSELF. `done` is set in the decision state of `layer_seq` and cleared by `start`, so it cannot glitch. An
+    // earlier version wrote it combinationally and the processing system read half finished accumulators.
+    layer_seq #() u_layers (
+        .clk(clk), .clr(clr), .start(start), .model_en(model_en), .img_n(d_img_n), .desc_last(desc_last),
+        .ack(run_start), .run_done(run_done), .quiet(quiet),
+        .want(want), .layer(mlayer), .img(), .img_adv(img_adv),
+        .busy(layer_busy), .done(done), .stall(stall));
 
     forward_seq #(.LANES(LANES), .AW(AW)) u_seq (
-        .clk(clk), .clr(clr), .start(run_req), .kb_count(d_kb), .n_count(d_n), .m_count(d_m),
+        .clk(clk), .clr(clr), .start(run_start), .kb_count(d_kb), .n_count(d_n), .m_count(d_m),
         .ac_base(ac_base_eff), .wc_base(d_wc_base), .rd_en(seq_rd_en),
         .rd_addr_a(seq_rd_addr_a), .rd_addr_w(seq_rd_addr_w),
         .rd_block_a(rd_block_a), .rd_scale_a(rd_scale_a),
@@ -407,9 +405,12 @@ module fwd_engine
         .clk(clk), .wr_en(acc_we), .wr_addr(acc_addr), .wr_data(acc), .rd_en(o_req), .rd_addr(o_addr),
         .rd_data(acc_rd));
 
+    // THIS LAYER'S BIAS STARTS AT ITS OWN BASE. One store holds the bias of every layer, one after another, because the
+    // processing system writes them all once and then leaves. The read address is the store word the read out is on plus
+    // that base, so layer two reads its own four words and not layer one's.
     acc_store #(.AW(AW), .LANES(LANES), .DEPTH(ACC_DEPTH)) u_bias (
-        .clk(clk), .wr_en(bw_en), .wr_addr(bw_addr), .wr_data(bw_data), .rd_en(o_req), .rd_addr(o_addr),
-        .rd_data(bias_rd));
+        .clk(clk), .wr_en(bw_en), .wr_addr(bw_addr), .wr_data(bw_data), .rd_en(o_req),
+        .rd_addr(o_addr + d_bias_base), .rd_data(bias_rd));
 
     assign acc_we_seen = acc_we;
 
@@ -490,6 +491,10 @@ module fwd_engine
             enc_lost_q   <= 32'd0;
             enc_scale    <= '0;
         end else begin
+            // EVERY LAYER OF A MODEL WRITES ITS BLOCKS FROM ITS OWN BASE, so the block index restarts at a layer start.
+            // It is safe to clear here because a run only starts when the boundary is quiet, and quiet means no finished
+            // block is waiting, so no write can be lost to the clear.
+            if (run_start && model_en) enc_idx <= '0;
             if (enc_we) begin
                 enc_pend_q <= 1'b0;
                 enc_idx    <= enc_idx + 1'b1;

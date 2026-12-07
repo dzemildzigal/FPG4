@@ -21,8 +21,8 @@
 //   0x18  D_AC_BASE write  first activation block address
 //   0x1C  D_WC_BASE write  first weight block address
 //   0x20  D_P_EXP   write  the layer's point, SIGNED, low nine bits
-//   0x24  ST_ADDR   write  which store word the next ST_DATA lands in
-//   0x28  ST_DATA   write  one store word, and writing it loads that word
+//   0x24  DESC_IDX  write  bits [3:0] which descriptor entry, bits [5:4] which of its three words
+//   0x28  DESC_DATA write  one word of that entry. These two were the store poke, retired by `axis_block_asm`
 //   0x2C  FIRES     read   how many times the lanes were told to add
 //   0x30  OUT_SEL   write  which accumulator word to read, and writing it asks the engine for it
 //   0x34  OUT0      read   accumulator lane 0, low 32 bits
@@ -154,7 +154,18 @@ module axil_regs
     input  logic [31:0]             done_at,
     output logic                    bw_en,
     output logic [AW-1:0]           bw_addr,
-    output logic signed [ACC_W-1:0] bw_data[LANES]
+    output logic signed [ACC_W-1:0] bw_data[LANES],
+
+    // ---------------------------------------------------------------- the per layer descriptor, section 5.62
+    // THE TABLE IS FILLED THROUGH TWO ADDRESSES THAT WERE ALREADY THERE. The eight bit window is full, so the write
+    // reuses 0x24 and 0x28: `0x28` was the store poke, which `axis_block_asm` retired, and `0x24` was the word it
+    // loaded. Writing 0x24 says which entry and which of the three words, writing 0x28 hands over the thirty two bits.
+    output logic                    model_en,    // CTRL bit 5: walk the whole model instead of one layer
+    output logic                    desc_we,     // one clock wide, the word below is valid
+    output logic [3:0]              desc_layer,  // which entry
+    output logic [1:0]              desc_word,   // which of the three words: 0, 1 or 2
+    output logic [31:0]             desc_data,   // the word itself
+    input  logic [3:0]              mlayer       // the layer now running, for the read back
 );
 
     localparam logic [31:0] ID_VALUE = 32'h4650_4734;   // "FPG4"
@@ -351,6 +362,15 @@ module axil_regs
     assign relu_en  = regs[1][2];                                // CTRL bit 2: activation on. Off is a plain GEMM
     assign enc_en   = regs[1][3];                                // CTRL bit 3: the encoder gathers and encodes
     assign enc_up   = regs[1][4];                                // CTRL bit 4: the scale rule of the encoder, ADR-032
+    assign model_en = regs[1][5];                                // CTRL bit 5: run the whole model, one entry per layer
+
+    // THE DESCRIPTOR WRITE PORT. `regs[9]` is the entry and the word, latched by the write to 0x24. The data is the word
+    // that arrived with the write to 0x28, and `st_pend` is that write, one clock wide. So this costs two comparators
+    // that were already there and no storage of its own.
+    assign desc_layer = regs[9][3:0];
+    assign desc_word  = regs[9][5:4];
+    assign desc_data  = w_data_q;
+    assign desc_we    = st_pend;
 
     assign d_kb      = regs[3][7:0];
     assign d_n       = regs[4][7:0];
@@ -402,7 +422,9 @@ module axil_regs
         // the `[5:2]` cases was a fault, because 0x40 has bits [5:2] equal to zero and hit the identifier branch: the
         // read of lane 3 returned 0x46504734 on silicon. The same would have happened to 0x44.
         if      (ar_addr_q == 8'h40)      s_axil_rdata = out_q[3][31:0];
-        else if (ar_addr_q == 8'h44)      s_axil_rdata = {29'd0, phase_q};
+        // BITS [11:8] ARE THE LAYER NOW RUNNING. A model run is a loop, and without this word the only way to tell
+        // which layer a stall belongs to is to guess.
+        else if (ar_addr_q == 8'h44)      s_axil_rdata = {20'd0, mlayer, 5'd0, phase_q};
         // HOW MANY STORE WORDS THE BRIDGE HAS COUNTED. This is the number that says whether a load arrived at all,
         // and it is the first thing to read when the engine answers zero.
         else if (ar_addr_q == 8'h48)      s_axil_rdata = words_loaded;

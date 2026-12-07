@@ -3653,3 +3653,41 @@ a flip-flop. That path cannot be the critical one.
 | the bias store holds every layer's bias at `bias_base` | the PS writes all three layers before the run, 24 register writes. The descriptor points at each. The store is 1,024 words, so nothing has to move |
 | a layer whose `d_n` is under sixteen | the block is padded. The read out walks `ac_stride << 2` words and the driver ignores the padding |
 | the last layer does not encode | `enc_en` zero on the last entry, so the collector stays in reset and the result stream carries raw accumulators |
+
+### What the implementation found, and it found three things
+
+| # | The fault | How it was caught | The rule it adds |
+| -: | :--- | :--- | :--- |
+| 1 | `run_start = (start \| want) && ready` starts a run TWICE per image. The `start` clock launches one run, the sequencer raises `busy` at that edge, so the next clock `ready` is low and the loop never sees its `ack`. It sits in S_RUN until the run finishes, then launches a second one | reading the handshake back against `forward_seq`'s `start && !running` guard, before any simulator ran | **`ack` must mean TAKEN.** The loop asks, the machine says yes, and the yes is the same wire as the sequencer's `start`. `start` therefore goes to the loop and nowhere else |
+| 2 | `ac_off` and the `img_adv` that steps it are one clock apart, so the first run of image two latched the PREVIOUS window. This is the same fault measured on silicon before the loop existed | tracing the register-to-register hop by hand | **A run is not ready while an offset is still moving.** `img_adv` gates `ready`. One clock per image is the price of not reading the wrong window |
+| 3 | the mux between the descriptor and the single layer registers would have been written twice, once in `fwd_top` and once in the bench | deciding how to test it | **A mux a bench needs is a block.** `engine/run_sel.sv` is instantiated by the design and by the bench, so the mux that ships is the mux that is measured |
+
+### The clock count prediction moves by one per image, and the reason is fault two
+
+The old loop restarted a run one clock after `run_done` with no `img_adv` gate, because `ac_off` was updated by the SAME
+edge that cleared `want_next`. The new loop updates `ac_off` one clock later, so `ready` holds the run for one clock at an
+image boundary. 128 images therefore cost 128 more clocks than build 73's 26,368, which is 0.5 per cent. **The board
+number will differ and it is expected to differ.**
+
+### Status of this section, 2026-12-06
+
+| Item | State |
+| :--- | :--- |
+| `registers/desc_ram.sv` | written, 96 bits per entry, distributed RAM, no block RAM |
+| `engine/layer_seq.sv` | written, four states, saturating stall counter |
+| `engine/run_sel.sv` | written, 12 two way muxes and one derived word count |
+| `tb_desc_ram.sv` | written, sweeps eight entries and every field against hand written numbers |
+| `tb_layer_seq.sv` | written, three layers by two images against a hand written order |
+| `tb_fwd_model.sv` | written, two layers end to end, layer two against `python/model3_vectors.py` |
+| the three edits | `axil_regs`, `fwd_engine`, `fwd_top` |
+| syntax and elaboration | **checked** with a SystemVerilog front end: 40 sources and 32 benches parse, and the only error is `acc48_dsp.sv`, which is excluded from every build on purpose |
+| `board/check_sources.py` | **pass**, 40 files in both build lists |
+| `board/check_instances.py` | **pass**, 41 instances |
+| `rtl/check_ports.py` | **pass**, 0 bad instances |
+| the gate, 22 benches | **NOT RUN.** No machine with Vivado answered |
+| build 74 | **NOT RUN** |
+| the board | **NOT RUN** |
+
+**Nothing below the lint line is proven.** Both Windows machines were unreachable for the whole session and the wake on
+LAN packet drew no answer on ports 9 and 7. A bench that has not run is a bench that has not passed, and this section says
+so rather than implying otherwise.
