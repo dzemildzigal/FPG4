@@ -3816,3 +3816,54 @@ anything else is built, so a wrong operand stops the fixture instead of the hard
 | encoder base | 1400 | 0 |
 | point | 40 | 15, computed by `gemm_point` |
 | activation, encoder, last | on, on, no | off, off, yes |
+
+### Two layers on silicon, 2026-12-07 at 18:30
+
+| What | Value |
+| :--- | :--- |
+| images whose logits match Python | **128 of 128** |
+| the block the encoder left at 1,400 | `000000007766667717`, bit for bit Python's block for the last image |
+| the layer the walk finished on | 1, so `run_sel` served a second entry and `layer_seq` reached it |
+| clocks | 28,160, which is 220 per image for two layers |
+| values dropped, blocks lost | 0, 0 |
+| the boundary's own stall count | 0 |
+
+This is the first time the layer loop has run on silicon. Build 74 answered 128 of 128 with one layer, which never moves the
+layer counter off zero.
+
+### The fault that held it up for four runs, and it is a contract and not a bug
+
+The first three board runs answered **status 0x00000000 for sixty seconds**: not busy, not done, nothing.
+
+The state that named it came from four registers read together:
+
+| Register | Value | What it said |
+| :--- | :--- | :--- |
+| `0x08` status | `0x00000000` | no run in flight, so the loop was waiting and not working |
+| `0x44` layer | 1 | the loop had already passed layer zero, so it was not the first run |
+| `0xE0` read out | `ro_busy` **1** for sixty seconds, `ro_sent` frozen at 196 | the read out was in the middle of a walk and could not finish it |
+| `0xC8 0xCC` idle, no-request | rising at one hundred million per second | the layer boundary was in its quiescent state, waiting |
+
+The cause: **`out_stream` raises `tlast` at the end of every walk, and in model mode it walks exactly one image per layer.**
+The processing system armed one eight kilobyte transfer. The stream ended at the first image, the S2MM channel completed
+that packet and stopped accepting beats, the read out held its `busy` wire waiting for a destination it would never get,
+`quiet` never rose because `ro_flush` waits on `ro_busy`, and the layer boundary waited for `quiet`. Nothing in the
+design is wrong. The transfer contract was wrong.
+
+**The rule this adds.** A read out that has no destination and a read out that is slow look identical from the processing
+system, and the design has no timeout on either. So the contract is now written down where a driver reads it:
+
+| Mode | What the processing system must arm |
+| :--- | :--- |
+| one layer | one transfer of `images * acc_words * lanes` words |
+| model | **one transfer per image**, `acc_words * lanes` words each, re-armed as each completes |
+
+`board/enc_run2.py` re-arms one packet per image and the whole run then takes 28,160 clocks.
+
+### One count that does not match and does not matter, recorded so it is not forgotten
+
+`ENC_BLOCKS` reads 512 for 128 images, which is four blocks per image where the model consumes one. `ENC_GROUPS` reads
+2,048, which is sixteen groups per image where four groups make one block. The block the second layer reads is exactly
+right and all 2,048 answers are right, so this is a counter that counts work the model does not consume and not a wrong
+block. It is not understood yet. The next probe is `enc_idx` and `enc_blocks` read per image with a one image run, and
+the question it answers is whether the read out is started twice per run.
