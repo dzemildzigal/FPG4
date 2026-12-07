@@ -4030,3 +4030,42 @@ the ring share the space below:
 | -: | :--- | :--- | :--- |
 | 11 | every padding line of the store file carried address 0 | the board said `the store file jumps from block 303 to 0` before it wrote anything | **a generated file with a default line must put its own index in that line**, and the loader must refuse a store that is not in address order, which it did |
 | 12 | `encode_blocks` returns three values, not two | the fixture died on unpacking before it wrote a byte | read the signature of a function you have not called from this file before |
+
+### P2 reached: the whole MNIST test set on silicon, 784-64-64-10, 120,000 of 120,000 logits exact
+
+Build 80, `board/acc3.py`, ten thousand runs of one image each, one packet of twelve words armed before every start.
+
+| Measurement | Value |
+| :--- | :--- |
+| logits compared | **120,000 of 120,000 exact, 0 wrong** |
+| classified correctly | **9,689 of 10,000, 96.89 per cent** |
+| the seed 42 record in `docs/experiment_fixp_full_grid.md` | **96.89**, so the fabric equals the integer model and not merely close to it |
+| clocks of arithmetic | 9,130,000, that is 109,529 images per second |
+| wall clock | 52.2 s, and the difference is the processing system feeding one window per image |
+| values dropped, blocks lost, stalls | 0, 0, 0 |
+| bias | 35 words through the strobe, rewritten every image because `clr` resets the bias banks |
+
+**96.96 IS THE MEAN OF THREE SEEDS AND NOT THIS CHECKPOINT.** The record says 96.89 for seed 42, 96.77 for 4242 and 97.22
+for 424242, mean 96.96. The store on disk is `store_mnist_s42.npz`, so 96.89 is the only number this checkpoint can
+reach, and quoting 96.96 as its score was wrong for as long as it was quoted.
+
+### Four faults on the way to it, and the rule each one adds
+
+| # | The fault | The measurement that named it | The rule it adds |
+| -: | :--- | :--- | :--- |
+| 13 | `out_stream` raised its last beat at the end of every image, so the channel closed its transfer every image | `status 0x00005011`, halted with a slave error, twice in nine thousand five hundred transfers; a soft reset then left the channel reporting neither idle nor a completion while the read out blocked for ever | **a per image packet rate of one hundred and nine thousand images a second is a nine microsecond deadline, and no script over a memory map meets it.** A last beat belongs on the last walk of a run, not on every walk |
+| 14 | `run_sel` produced `acc_words` in WORDS while `out_stream` consumes ADDRESSES | `ro_sent` read six thousand one hundred and forty four words for one hundred and twenty eight images of twelve words: exactly four times | **two units, one name, and the four times hides because a transfer completes on its LENGTH.** A packet that completes on its length is not a packet that ended where the design said |
+| 15 | my `last_walk` and address fixes were built and pushed as build 79 | the three layer case stopped completing its transfer at all, `status 0x00000000`, engine `done` set, `ro_sent` correct at fifteen hundred and thirty six | **a change to the read out contract must be re proven by the three layer case before it is called a fix.** Build 79 answered one layer and nothing else, and one layer was never the case that broke |
+| 16 | the batched, paced and per batch readings all tried to make the processing system keep up | three rewritten `acc3.py` and one hand written arming test | **when a deadline cannot be met, remove the deadline and not the speed.** One image per run with the packet armed before the start needs no deadline at all, and it measured 109,529 images per second of arithmetic |
+
+### What is measured now
+
+| Case | Build 80 |
+| :--- | :--- |
+| one layer, 128 images | 128 of 128, 26,368 clocks |
+| one layer, encoded stream | 128 of 128 |
+| two layers, 128 images | 128 of 128, 28,160 clocks |
+| three layers, 128 images, real weights, bias | **128 of 128, four encoder blocks bit exact** |
+| three layers, 10,000 images | **120,000 of 120,000 logits exact, 96.89 per cent** |
+| Block RAM | 31 tiles, 4,096 blocks |
+| worst slack | +0.267 ns |
