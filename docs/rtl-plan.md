@@ -4096,3 +4096,23 @@ THE NEXT EDIT IS THEREFORE THE READY WIRE, NOT THE MASK. `s_axis_tready` may be 
 beat until the ready it saw is high, and the skid buffer already holds one beat. The cost is one clock before a finished
 beat is replaced from the waiting slot, which is the trick that took this block from 5.3 to 8 bytes per clock, so the rate
 must be measured again on silicon after the change and not assumed.
+
+### The ready wire, measured: registering it is NOT free
+
+Build 81 left the ready wire as the worst path. Two registered versions were built and measured against the same bench,
+`tb_axis_block_asm`, forty blocks of seventeen bytes, budget two hundred and forty clocks.
+
+| Ready for the next clock | Clocks for forty blocks | Verdict |
+| :--- | -: | :--- |
+| `~v1 \| beat_done`, combinational (build 81) | **passes the bench** | the ready keeps full rate and pays the worst path |
+| `beat_done \| ~take` | wrong data at block three | **one beat overwritten in `b1`**: refilling the slot in the clock it is freed needs the NEXT state's `beat_done`, which does not exist yet |
+| `~v1_next` where `v1_next = take \| (v1 & ~beat_done)` | **254 clocks against a budget of 240** | correct data, **and the rate is gone**: 2.68 bytes per clock of the eight the width allows |
+
+**So the answer to the question is 5.3 and worse, not free.** Holding the waiting slot closed for a clock after every
+finish puts a bubble in front of every beat, and forty blocks cost two hundred and fifty four clocks where the width
+allows eighty five.
+
+WHAT THIS RULES IN. A registered ready only pays if there is a SECOND waiting slot, so that the beat arriving on the stale
+clock lands in the other slot instead of on top of the first. That is a three slot skid: `b0` in use, `b1` and `b2`
+waiting, ready computed from the tail alone. It costs one more beat register and a shift, and it keeps both the rate and
+the short path. It is the next edit, and it must be measured, not argued, exactly like this one was.
