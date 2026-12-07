@@ -3717,6 +3717,56 @@ collector stays empty, so build 73 could not have shown it. The two layer path m
 
 ### The result, measured on 2026-12-07
 
+
+### Build 74, measured on 2026-12-07 at 18:02
+
+| What | Build 73 | Build 74 | My prediction for build 74 | Verdict |
+| :--- | -: | -: | :--- | :--- |
+| green benches | 22 of 22 | **23 of 23** | 23 | **held** |
+| Slice LUTs | 9,106 | **9,445** | 9,300 to 9,500 | **held** |
+| Slice registers | 9,906 | **9,912** | 9,900 to 9,990 | **held** |
+| Block RAM tiles | 35 | **35** | 35 | **held** |
+| DSP48 | 0 | **0** | 0 | **held** |
+| worst slack, WNS | +1.011 ns | **+0.206 ns** | +0.95 to +1.05 ns | **FALSIFIED, off by 0.75 ns** |
+| images per board run | 128 of 128 | **128 of 128** | 128 of 128 | **held** |
+| clocks for 128 images | 26,368 | **26,368** | 26,496 | **falsified, no clock was lost** |
+| encoder blocks on silicon | 128 | **128** | 128 | **held** |
+| dropped and lost values | 0, 0 | **0, 0** | 0, 0 | **held** |
+
+Two predictions failed and both failures are worth more than the six that held.
+
+**The clock count did not move.** I said the new `img_adv` wait on `ready` costs one clock per image, 128 in total. The board
+answers 26,368 for both builds, which is build 73's number exactly. The wait exists in the RTL and costs nothing in this
+run: `ready` is asked for by the loop and the loop is not asking during the clock the advance is pending, so the wait is
+spent inside a clock the loop was idle in anyway. The cost is real only for a loop that asks on every clock without a gap.
+
+**The worst slack fell by 0.805 ns and the predictor missed the direction.** The new critical path:
+
+```
+u_engine/u_layers/layer_reg[1]/C  ->  u_engine/u_lanes/g_lane[2].u_lane/r4_a_reg[11]
+0.206 ns slack, 10 logic levels, 9.421 ns data path, 6.808 ns of it routing (72 %)
+logic: CARRY4 two, LUT2 one, LUT3 one, LUT5 two, LUT6 three, RAMD32 one
+```
+
+The layer register now drives the address of the block that the lane reads, so the descriptor sits inside the read
+address path, and the distributed read memory `RAMD32` sits behind it. Build 73 had no such path because there was one
+layer and the base address was a constant.
+
+Seven tenths of the delay is routing, not logic. That says the fix is placement and a register, not a rewrite: latch the
+descriptor's base into a register next to the lane array, so the path from `layer_reg` ends at a flip flop instead of at
+the read address.
+
+**What the board case proves and what it does not.** `enc_run.py` sends 128 images through one layer, which is build 73's
+case with the new files in the design. It proves the encoder and the single layer path on silicon. It does **not**
+exercise the layer loop, because one layer means `run_sel` selects the image mode and `layer_seq` never leaves layer
+zero. The two layer chain is proven in `tb_fwd_model` only. A silicon proof of the layer loop needs a two layer
+descriptor and a sixteen wide activation, and that is the next board script.
+
+### The log file named the wrong build
+
+`out/chain74.sh` was copied from `chain73.sh` and kept `LOG=out/chain73.log`, so the first run of build 74 wrote over
+build 73's raw log. The numbers of build 73 survive in section 5.61 of this file and the raw log does not. The line is
+fixed.
 | What | Value |
 | :--- | :--- |
 | `tb_fwd_model` | **PASS, 37 checks, 0 failures** |
