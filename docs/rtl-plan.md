@@ -4116,3 +4116,44 @@ WHAT THIS RULES IN. A registered ready only pays if there is a SECOND waiting sl
 clock lands in the other slot instead of on top of the first. That is a three slot skid: `b0` in use, `b1` and `b2`
 waiting, ready computed from the tail alone. It costs one more beat register and a shift, and it keeps both the rate and
 the short path. It is the next edit, and it must be measured, not argued, exactly like this one was.
+
+### Build 83 and the batch read out: the address contract is right, the answers are not there
+
+Build 83 added `batch_done` in `fwd_engine`, fired on the last image of a batch, and `fwd_top` starts the read out from
+it. `run_done` fires once per LAYER, so build 82 started a walk after every layer of every image: measured, `ro_sent`
+3220 words for a batch of twelve where 144 were due.
+
+| Reading | Build 82, batch 12 | Build 83, batch 12 | Build 83, batch 1 |
+| :--- | -: | -: | -: |
+| `ro_sent` | 3,220 words | **144 words, exactly right** | **12 words, exactly right** |
+| padding columns zero | 8 of 12 | 12 of 12 | 12 of 12 |
+| images matching Python | 1 of 12 | **0 of 12** | **0 of 1** |
+| clocks per image | 143 | **913** | 913 |
+| encoder blocks | 192 | 0 | 0 |
+
+Two of those readings are already conclusions. `ro_sent` 144 says the batch address contract is exact: one packet, one
+start, twelve images of three addresses. 913 clocks per image says the batch adds no work per image. And zero images
+matching on a batch of ONE says the fault is not the batch at all.
+
+### What the read out actually returns, measured four ways
+
+A batch of one, twelve addresses read, with the bias written: twelve small values and zeros after them. With the bias
+zeroed: **every word zero**. So the read out is delivering the BIAS and nothing else, and the accumulator store answers
+zero at read time.
+
+| Probe | Reading | What it says |
+| :--- | :--- | :--- |
+| read out with the real bias | `[-4, -4, -3, 1, 2, 4, -6, 0, 3, 2, 0, 0]` | these are the last layer's bias words, not logits |
+| read out with a zeroed bias | all zero | `acc_rd` is zero, so the accumulator store returned nothing |
+| write count `0x5C` | 33 | the accumulator write fired 33 times, so `acc_we` is not the fault |
+| highest written address `0x64` | 0 | every write landed on address zero |
+
+`accw_max` of zero with thirty three writes is the sharpest fact in this table: the write happens, and it lands on
+address nought every time. `word_off` never moves, so the read out reads addresses that were never written.
+
+### The bench that should have caught this does not exist
+
+`tb_fwd_model` drives `fwd_engine` and checks its outputs. NOTHING drives `fwd_top`'s read out: the `out_stream` start,
+`img_n`, `acc_words` and the accumulator base are joined together only on silicon, and that join has now been wrong
+three times in a row - build 79, build 82, build 83. The rule this adds: **a contract between two modules needs a bench
+at the level where they are joined.** `fwd_top`'s read out path is that level and it has none.

@@ -77,6 +77,7 @@ module fwd_engine
     input  logic                    quiet,       // the way out and the encoder hold nothing. Built in `fwd_top`
     output logic                    run_done,    // one clock per finished run, for the ring
     output logic                    img_done,    // one clock per finished image, for the ring's window release
+    output logic                    batch_done,  // one clock per finished BATCH, the only thing that may start a read out
     output logic [3:0]              mlayer,      // the layer being run, which is also its descriptor index
     output logic [7:0]              stall,       // clocks the layer boundary waited, saturating at 255
     input  logic                    relu_en,     // the run time activation choice
@@ -332,9 +333,14 @@ module fwd_engine
     assign ac_base_eff = r_ac_base + ((mlayer == 4'd0) ? ac_off : {AW{1'b0}});
     assign ac_base_dbg = ac_base_eff;
 
-    // THE STORE IS REUSED LAYER BY LAYER. In model mode every layer writes its answers from word zero, because the read
-    // out empties the store before the next layer starts. In single layer mode the answers of every image must survive
-    // until the processing system reads them, so the offset steps per image exactly as it always did.
+    // EVERY IMAGE KEEPS ITS OWN ANSWERS, IN BOTH MODES. In single layer mode this always stepped, because the answers of
+    // every image had to survive until the processing system read them. Model mode held it at zero, because the read out
+    // ran at the end of every IMAGE and emptied the store before the next one - which is also why model mode could not
+    // batch: a batch of B images would have written all B answers on top of each other.
+    //
+    // With the read out started once per RUN and walking `img_n * acc_words` addresses flat, the two sides now agree:
+    // image i's answers sit at `i * acc_words` and the stream reads address zero upward through the whole batch. The step
+    // is one register and one add, and it happens on the clock the image finishes, so it never sits in an address path.
     always_ff @(posedge clk) begin
         if (clr || start) begin
             win_idx     <= 5'd0;
@@ -343,7 +349,7 @@ module fwd_engine
         end else if (img_adv) begin
             win_idx     <= ((win_idx + 5'd1) == win_n) ? 5'd0 : (win_idx + 5'd1);
             ac_off      <= ((win_idx + 5'd1) == win_n) ? '0 : (ac_off + win_blk);
-            acc_img_off <= model_en ? {AW{1'b0}} : (acc_img_off + r_acc_words);
+            acc_img_off <= acc_img_off + r_acc_words;
         end
     end
 
@@ -353,6 +359,21 @@ module fwd_engine
     logic seq_done, seq_done_d;
     assign run_done = seq_done & ~seq_done_d;
     assign img_done = run_done && (model_en ? r_last : 1'b1);
+
+    // THE BATCH ENDS ON ITS LAST IMAGE, AND THAT IS THE ONLY EVENT THAT MAY START A READ OUT. `run_done` fires once per
+    // LAYER, so wiring it to the read out started a walk after every layer of every image: measured on build 82, twelve
+    // images at one hundred and forty four words produced `ro_sent` 3220 words, twenty two walks of the batch instead of
+    // one, and only image zero matched because the other eleven were read out while their arithmetic was still running.
+    //
+    // `img_cnt` counts finished images inside the run. The rule for a count of zero is the same one the engine uses for
+    // `img_n`: zero means one image, never none.
+    logic [7:0] img_cnt;
+    always_ff @(posedge clk) begin
+        if (clr || start) img_cnt <= 8'd0;
+        else if (img_done) img_cnt <= img_cnt + 8'd1;
+    end
+
+    assign batch_done = img_done && ((img_cnt + 8'd1) >= ((r_img_n == 8'd0) ? 8'd1 : r_img_n));
 
     always_ff @(posedge clk) begin
         if (clr) seq_done_d <= 1'b0;

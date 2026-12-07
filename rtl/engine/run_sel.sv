@@ -81,7 +81,11 @@ module run_sel
     assign e_ac        = model_en ? desc.ac_base   : r_ac;
     assign e_wc        = model_en ? desc.wc_base   : r_wc;
     assign e_bias      = model_en ? desc.bias_base : {AW{1'b0}};
-    assign e_acc_words = model_en ? words_from_stride[AW-1:0] : r_acc_words;
+    // ADDRESSES, NOT WORDS. `out_stream` counts addresses and sends four words for each. This field used to be the stride in
+    // words, so a twelve wide layer asked for forty eight addresses and the stream read three times past the answers. It
+    // hid for as long as every packet completed on its LENGTH instead of on its last beat; with a whole batch in one packet
+    // the length is no longer a lie detector, because the packet now ends on the last beat by design.
+    assign e_acc_words = model_en ? AW'(desc.ac_stride) : r_acc_words;
     assign e_p_exp     = model_en ? desc.p_exp     : r_p_exp;
     assign e_relu      = model_en ? desc.relu_en   : r_relu;
     assign e_enc       = model_en ? desc.enc_en    : r_enc;
