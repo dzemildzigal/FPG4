@@ -3469,3 +3469,187 @@ plain and 373,605 encoded on the same 26,368 clocks. The clock count is the meas
 | Every remote call reads the user and host from `push.sh` or the chain script. Nobody types them again | one wrong letter cost a night |
 | The proof that the compiler read a file is the path in the synthesis log | a file count cannot tell two layouts apart |
 | A fanout copy moves the worst path to the next net with the same fault. Read rank one after the build | rank one was a different net |
+
+## 5.62 THE DESCRIPTOR IS NOT A BRAM. THE PER-LAYER DESCRIPTOR AND THE LAYER WALK. PLAN. 2026-12-06
+
+### What Dzemo decided, in his words
+
+| # | Question | His answer |
+| -: | :--- | :--- |
+| 1 | the descriptor sits in per-layer registers or in a small RAM the PS fills | **a RAM the PS fills**, per-layer config, placed at the head of the whole model config, and the engine needs nothing more after that first load |
+| 2 | reserve the three fields that carry one working value each | **yes** |
+| 3 | layer two first, one engine looping on itself | **yes** |
+| 4 | interleaved memory before or after layer two | **after** |
+| 5 | the rule that governs the cost of this block | **as few BRAM tiles as possible for config, and the rest of the part free for weights, activations and stream windows** |
+
+### The one place I read his words as something specific
+
+He said the configuration data is not needed after the initial configuration. The engine reads one entry
+at every layer boundary and at every image, so the RAM is read during the whole run. What is not needed
+after the initial load is **the processing system**. If he meant the RAM is read once and then dead, that
+cannot work: image two needs layer zero's numbers again.
+
+| Reading | Consequence |
+| :--- | :--- |
+| the PS writes once, then only reads status (this plan) | the entry is read at each layer start, 96 bits, one clock |
+| the entry is consumed and discarded | the second image has no layer zero |
+
+### The entry is 96 bits, three 32 bit words
+
+| Word | Bits | Field | Width | Today's register |
+| -: | :--- | :--- | -: | :--- |
+| 0 | [7:0] | `d_kb`, blocks along the reduction axis | 8 | 0x0C |
+| 0 | [15:8] | `d_n`, outputs | 8 | 0x10 |
+| 0 | [23:16] | `d_m`, rows | 8 | 0x14 |
+| 0 | [24] | `relu_en` | 1 | CTRL bit 2 |
+| 0 | [25] | `enc_en` | 1 | CTRL bit 3 |
+| 0 | [26] | `enc_up` | 1 | CTRL bit 4 |
+| 0 | [27] | `last`, this layer ends the model | 1 | new |
+| 0 | [28] | `wsrc`, 0 weights resident, 1 streamed | 1 | **reserved** |
+| 0 | [30:29] | `ofmt`, 0 raw accumulator, 1 encoded block, 2 byte stream | 2 | **reserved** |
+| 0 | [31] | `order`, 0 K innermost, 1 N innermost | 1 | **reserved** |
+| 1 | [10:0] | `ac_base`, first activation block | 11 | 0x18 |
+| 1 | [21:11] | `wc_base`, first weight block | 11 | 0x1C |
+| 1 | [30:22] | `p_exp`, the layer point, signed | 9 | 0x20 |
+| 1 | [31] | spare | 1 | new |
+| 2 | [10:0] | `enc_base`, where this layer's output lands | 11 | 0xE8 |
+| 2 | [21:11] | `bias_base`, first bias word of this layer | 11 | new |
+| 2 | [31:22] | `ac_stride`, blocks this layer writes per image | 10 | new |
+
+**The three reserved fields cost zero bits.** They sit in word zero's five spare slots and word one's one
+spare slot. A reserved field that costs nothing is worth reserving.
+
+| Derived number | Expression | Why no multiplier |
+| :--- | :--- | :--- |
+| words the read out walks for one layer | `acc_words = ac_stride << 2` | one block is sixteen outputs, one store word is four, so four words per block |
+| the activation base of image `i` for a layer above zero | `ac_base + i x ac_stride`, kept in a running register | stepped at a layer boundary, the same trick `ac_row` already uses |
+
+### Why it takes no BRAM
+
+| Form | Storage | LUT6 | FF | BRAM tile |
+| :--- | -: | -: | -: | -: |
+| block RAM, 1 tile of 18 kbit for 768 bits used | 768 bits | 0 | 0 | **1.0** |
+| distributed RAM, one LUT6 holds one bit of eight entries | 768 bits | **96** | 0 | **0** |
+| registers and an eight way read mux | 768 bits | about 192 | 768 | **0** |
+
+Eight entries at 96 bits is 768 bits. Block RAM is the only form that costs a tile, and it is the only
+form that wastes 99.6 per cent of one. The plan takes distributed RAM. If synthesis refuses it and builds
+registers, the cost is the third row and it still costs no BRAM. **The bitstream report says which form it
+took**: the `LUT as Memory` line and the `Register` line separate the two, so no run is ambiguous.
+
+The entry count is a parameter. Eight layers gives the row above. Four layers is 48 LUT6. Three layers,
+which is what 784-16-16-10 needs, would be 36.
+
+### The address window is full, and that decides how the PS writes
+
+The AXI4-Lite address port is eight bits, so the window is 256 bytes. Every four byte word from 0x00 to
+0xFC already answers something. A new descriptor window does not fit, and widening the port means a change
+to the block design.
+
+Two addresses are free because the path that used them is retired. Writing 0x28 used to load one byte of
+the weight store. `axis_block_asm` retired that path, and all that remains is a counter that counts the
+strobes.
+
+| Address | Old use | New use |
+| :--- | :--- | :--- |
+| 0x24 | `ST_ADDR`, which word the next poke loads | **`DESC_IDX`, bits [3:0] the layer, bits [5:4] which of the three words** |
+| 0x28 | `ST_DATA`, one byte of the store | **`DESC_DATA`, thirty two bits written into the selected word** |
+| 0x04 bit 5 | free | **`model_en`, run the whole model instead of one layer** |
+| 0x44 bits [11:8] | `PHASE`, bits [2:0] used | **the layer now running** |
+
+Twenty four writes fill eight entries. At the measured 4.5 microseconds per register access that is 108
+microseconds once per model, against 890 seconds of training per seed.
+
+### The loop order is image outer and layer inner, and the encoder forces it
+
+`fwd_engine` writes the encoder's block at `enc_base + enc_idx`, and `enc_idx` has no image term. So a
+second image overwrites the first image's encoded layer output. That is not a limitation to route around,
+it is the loop order:
+
+| Loop | Order | Why |
+| :--- | :--- | :--- |
+| outer | image | the intermediate activation of one image is reused, so the buffer holds one image whatever the batch |
+| inner | layer | layer `L+1` reads what layer `L` wrote at `enc_base` |
+
+Under this order the buffer for the intermediate activation is `ac_stride` blocks, which is one block for
+a sixteen output layer, not `images x ac_stride`.
+
+### What the layer walk must wait for
+
+| Condition | Signal | Clocks |
+| :--- | :--- | -: |
+| the walk of this layer has finished | `seq_done` | one pulse |
+| the read out has handed every word to the collector | `!ro_busy` | 4 clocks for 4 words |
+| the encoder holds no unwritten block | `!enc_pend` | about 17 |
+| the collector holds no half block | `!col_full` | 0 when it is drained |
+
+The boundary is a quiescence wait, not a count, so a short block cannot desynchronise the loop. The cost
+is paid once per layer per image.
+
+### Files
+
+| File | Lines now | Action | Job |
+| :--- | -: | :--- | :--- |
+| `rtl/registers/desc_ram.sv` | new | **new**, about 55 | eight entries of 96 bits, one write port from the register file, one read port indexed by the layer |
+| `rtl/engine/layer_seq.sv` | new | **new**, about 90 | the image and layer counters, the boundary wait, the run request, the end of the model |
+| `rtl/registers/axil_regs.sv` | 450 | edit | 0x24 and 0x28, CTRL bit 5, the layer in 0x44, and the run registers take their values from the entry in model mode |
+| `rtl/engine/fwd_engine.sv` | 578 | edit | the layer walk replaces the image loop, `enc_idx` clears at a layer start, the read out is started by the sequencer in model mode |
+| `rtl/top/fwd_top.sv` | 271 | edit | the descriptor and the sequencer are wired, and the result stream is gated to the last layer |
+| `rtl/tb/tb_desc_ram.sv` | new | **new** | eight entries written and read back, plus a write while the layer counter moves |
+| `rtl/tb/tb_layer_seq.sv` | new | **new** | three layers, three images, a boundary stalled on purpose, and the order of the runs checked |
+| `rtl/tb/tb_fwd_engine.sv` | 1 bench | edit | a three layer case: layer two reads what layer one wrote |
+| `python/model3_vectors.py` | new | **new** | the three descriptor entries, the weights, and the expected layer two answers, from the integer model |
+| `rtl/gate.bat` | 20 benches | edit | two new benches, 22 |
+
+### The BRAM budget, which is the point of the exercise
+
+The tile count comes from the declared widths: tile memory 5 copies of 2,048 words of 72 bits is 20 tiles,
+the accumulator store and the bias store are 1,024 words of 48 bits in four banks each, 6 tiles each, and
+the DMA and the interconnect take the rest.
+
+| Configuration | tile memory | accumulators | bias | DMA and IP | **Total** | Free of 140 |
+| :--- | -: | -: | -: | -: | -: | -: |
+| build 73, today | 20 | 6 | 6 | 3 | **35** | 105 |
+| with the descriptor | 20 | 6 | 6 | 3 | **35** | 105 |
+| with the interleaved memory (step 4) | **8** | 6 | 6 | 3 | **23** | **117** |
+| interleaved and 4,096 blocks deep | 16 | 6 | 6 | 3 | **31** | 109 |
+| and both stores sized to one layer | 8 | 2 | 2 | 3 | **15** | **125** |
+
+The last row needs his word. It touches `acc_store`, which is proven on silicon, and the read out must run
+per layer for the depth to be safe. The interleave row is already approved as step four.
+
+### Prediction, on the record before build 74
+
+| Quantity | Prediction | Falsifier |
+| :--- | :--- | :--- |
+| block RAM tiles | **35, unchanged** | any change. The descriptor must not cost a tile |
+| Slice LUTs | 9,300 to 9,500 | above 9,600 |
+| flip flops | 9,900 to 9,990 | above 10,100 |
+| WNS | +0.95 to +1.05 ns | below +0.80 |
+| form the descriptor took | distributed RAM, `LUT as Memory` above zero | a report that reads registers only, which is acceptable but must be stated |
+| clocks for one 3 layer image | 260 to 300 | above 400, which means the boundary is stalling |
+| board check, layer two | 128 of 128 against Python | any mismatch |
+| board check, build 73 case | 128 of 128, unchanged | any change, which means the edit broke a proven path |
+
+The worst new path is the entry read into the run registers: one LUT of distributed RAM, one level, into
+a flip-flop. That path cannot be the critical one.
+
+### Order of work
+
+| Step | Work | Gate |
+| -: | :--- | :--- |
+| 1 | `desc_ram.sv` and its bench | bench green alone |
+| 2 | `layer_seq.sv` and its bench | bench green alone |
+| 3 | the three edits, both new benches added to the gate | 22 benches green, no check lost |
+| 4 | `model3_vectors.py` and the three layer case in `tb_fwd_engine` | the bench compares layer two against Python |
+| 5 | build 74, timing, board | the two board checks above |
+| 6 | interleaved memory, step four of the approved order | separate build |
+
+### Open, and named now so it cannot surprise us later
+
+| Item | State |
+| :--- | :--- |
+| the collector needs exactly sixteen outputs | layer two of 784-16-16-10 is fine. A layer above sixteen outputs writes several blocks and the collector does not know where an image ends |
+| the bias store holds every layer's bias at `bias_base` | the PS writes all three layers before the run, 24 register writes. The descriptor points at each. The store is 1,024 words, so nothing has to move |
+| a layer whose `d_n` is under sixteen | the block is padded. The read out walks `ac_stride << 2` words and the driver ignores the padding |
+| the last layer does not encode | `enc_en` zero on the last entry, so the collector stays in reset and the result stream carries raw accumulators |
