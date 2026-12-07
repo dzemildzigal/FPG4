@@ -190,23 +190,23 @@ module tb_tile_mem_bank4
       read_and_compare(DEPTH - 1 - k, DEPTH - 4, 1'b1, seen);
     end
 
-    // ------------------------------------------------------------------ 5  THE RESTRICTION
-    // A base that is not a multiple of four puts two lanes on the same bank, so one of them reads the other's address.
-    // The bench REQUIRES this to disagree with the five copy memory: if it agreed, the rule would be unnecessary and the
-    // comment in the source would be wrong in the other direction.
-    for (int base = 1; base <= 3; base++) begin
-      rd_a = AW'(base); rd_w0 = AW'(base); rd_w1 = AW'(base + 1); rd_w2 = AW'(base + 2); rd_w3 = AW'(base + 3);
+    // ------------------------------------------------------------------ 5  EVERY BASE, INCLUDING THE UNALIGNED ONES
+    // THE ROTATION HAS TO EARN ITS SIX HUNDRED LOOKUP TABLES. The first version of the memory required a base that is a
+    // multiple of four, and `tb_fwd_engine` reads weights from base six on its first case. So every base, aligned or not,
+    // must answer exactly as the five copy memory answers.
+    for (int base = 0; base + 3 < DEPTH; base++) begin
+      rd_a = AW'((base * 5) % DEPTH);
+      rd_w0 = AW'(base); rd_w1 = AW'(base + 1); rd_w2 = AW'(base + 2); rd_w3 = AW'(base + 3);
       rd_en = 1'b1; @(negedge clk); rd_en = 1'b0; @(negedge clk); @(negedge clk);
-      if (b4_w0 !== b5_w0 || b4_w1 !== b5_w1 || b4_w2 !== b5_w2 || b4_w3 !== b5_w3) mismatched_illegal++;
+      checks++;
+      if (b4_w0 !== b5_w0 || b4_w1 !== b5_w1 || b4_w2 !== b5_w2 || b4_w3 !== b5_w3) begin
+        mismatched_illegal++;
+        if (mismatched_illegal <= 6)
+          $display("FAIL: TILE_MEM_BANK4: base %0d disagrees with the five copy memory", base);
+      end
     end
-    checks++;
-    if (mismatched_illegal == 0) begin
-      fails++;
-      $display("FAIL: TILE_MEM_BANK4: an unaligned base answered the same as the five copy memory, so the alignment rule is not the rule the design obeys and this bench is measuring nothing");
-    end else begin
-      $display("NOTE TILE_MEM_BANK4 unaligned base %0d of 3 disagree with the five copy memory, as the rule says they must",
-               mismatched_illegal);
-    end
+    if (mismatched_illegal != 0) fails++;
+    $display("NOTE TILE_MEM_BANK4 every base from 0 to %0d, aligned and unaligned, %0d of them wrong", DEPTH - 4, mismatched_illegal);
 
     $display("TILE_MEM_BANK4 %s: %0d passes, %0d checks, %0d failures",
              (fails == 0) ? "PASS" : "FAIL", seen, checks, fails);

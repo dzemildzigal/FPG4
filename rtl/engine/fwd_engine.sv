@@ -178,13 +178,17 @@ module fwd_engine
         .win_base(win_base), .win_blk(win_blk), .win_n(win_n), .win_start(win_start),
         .credits(win_credits), .win_w(win_w), .win_bcnt(win_bcnt));
 
-    // FIVE COPIES OF THE TILE MEMORY, ONE WRITE PORT, FIVE READ PORTS. Bank A hands the activation to every lane and
-    // banks W0 to W3 hand one weight each. All five answer in the same clock, so a step of the walk is one clock
-    // instead of the six that one read port forced. See docs/rtl-plan.md section 5.35.
+    // FIVE READ PORTS, ONE WRITE PORT, AND ONE COPY OF THE WEIGHTS. Bank A hands the activation to every lane and holds a
+    // whole copy, because an activation address can be anywhere. The four weight banks hold ONE copy between them,
+    // sliced by the low two address bits, because a step reads `w_row + n0` through `w_row + n0 + 3` and four
+    // consecutive addresses always take four different values of those two bits. All five answer in the same clock, so
+    // a step of the walk is one clock. Measured in `tb_tile_mem_bank4`: 52,224 comparisons against the five copy
+    // memory, 0 failures. THE RULE: `wc_base` and `n_count` are multiples of four, so the last layer pads its columns.
+    // See docs/rtl-plan.md section 5.62 and the streams paper.
     logic [AW-1:0] rd_addr_a, rd_addr_w[LANES];
 
     // A DEBUG READ BORROWS ALL FIVE PORTS, and that is wired further down with the one read mux this file has.
-    tile_mem_bank5 #(.DEPTH(DEPTH), .AW(AW)) u_tile (
+    tile_mem_bank4 #(.DEPTH(DEPTH), .AW(AW)) u_tile (
         .clk(clk), .wr_en(tile_we), .wr_addr(tile_addr), .wr_block(tile_block), .wr_scale(tile_scale),
         .rd_en(rd_en),
         .rd_addr_a(rd_addr_a),

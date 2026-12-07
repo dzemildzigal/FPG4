@@ -130,6 +130,16 @@ def main():
         for n in range(N2):
             W2[k, n] = 200 + ((7 * n + 11 * k) % 23) * 40
 
+    # THE BANK RULE. `tile_mem_bank4` gives lane `i` bank `i`, so a step's four weight addresses must start on a
+    # multiple of four and run up. That needs two facts, and both are asserted here rather than discovered on silicon:
+    # the weight base is a multiple of four, and the number of outputs is a multiple of four. A layer with ten outputs
+    # must therefore be padded with zero columns to twelve, and the two extra lanes answer values nobody reads.
+    for name, base in (("WC1_BASE", WC1_BASE), ("WC2_BASE", WC2_BASE)):
+        if base % 4 != 0:
+            raise SystemExit("%s is %d and the weight banks need a multiple of four" % (name, base))
+    if N2 % 4 != 0:
+        raise SystemExit("layer two has %d outputs and the weight banks need a multiple of four, so pad it" % N2)
+
     w2c, w2s, _ = F.encode_blocks_t(W2, P_W2, "nearest", FMT)
     P_2 = F.gemm_point(es1, w2s, FMT)
     acc2, ovf2, nan2 = block_gemm.block_gemm(e1, es1, w2c, w2s, P_2, FMT)

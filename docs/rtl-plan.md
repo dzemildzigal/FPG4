@@ -3911,3 +3911,39 @@ The second rule is the price. It is paid once in the exporter and once in a fixt
 | the 784-64-64-10 model (3,456 blocks) | **does not fit** | **fits** |
 
 Build 76 is the measurement. Until it exists, the block RAM number in that table is an expectation and not a fact.
+
+### Build 76: the interleaved tile memory, measured
+
+`tile_mem_bank4` replaced `tile_mem_bank5` in `fwd_engine` with one line. Its ports are identical, so nothing else in the
+design changed.
+
+| Build 76 vs 75 | Build 75 | Build 76 | Delta |
+| :--- | -: | -: | :--- |
+| Block RAM tiles | 35 | **23** | **−12, 34 % less** |
+| Slice LUTs | 9,463 | 9,775 | +312, the rotation |
+| Slice registers | 10,000 | 9,974 | −26 |
+| worst slack | +0.785 ns | **+0.509 ns** | −0.276, still met |
+| board, one layer, 128 images | 128 of 128 | **128 of 128**, 128 encoder blocks, 0 drops, 0 lost | holds |
+| board, two layers, 128 images | 128 of 128 | **128 of 128**, the block at 1,400 exact | holds |
+
+**Predicted 14 tiles and measured 23, and the arithmetic says why.** A bank is a quarter of the depth by construction,
+512 blocks of 72 bits. A BRAM18 holds 512 words of 36 bits, so each bank costs two, eight for the four banks. The
+activation keeps a whole copy, 2,048 blocks of 72 bits, sixteen more. Twenty four in theory, twenty three measured,
+because the tool packs one of them.
+
+| Capacity with 140 tiles | blocks |
+| :--- | -: |
+| five copies, build 75 | 2,048 |
+| one copy, build 76 | **about 12,400** |
+| the 784-64-64-10 checkpoint | 3,456, **now fits** |
+
+**The new critical path has zero logic levels.** 9.144 ns, of which 8.626 ns is routing and 0.518 ns is logic, with a logic
+level count of nought. The path is a wire between two block RAMs that placement put far apart. A register cannot fix
+distance. The remaining timing work is placement or a different memory shape, not RTL depth.
+
+### Two faults on the way, both in this session's own work
+
+| # | The fault | The measurement that named it | The rule it adds |
+| -: | :--- | :--- | :--- |
+| 9 | The first `tile_mem_bank4` required `wc_base` to be a multiple of four | `tb_fwd_engine` reads weights from **base six** and answered 8,317 where it wanted 39 | **a rule the existing fixtures break is a rule silicon will break.** The rotation replaced the rule, for about 700 LUT6 |
+| 10 | The rotation had `rot=1` and `rot=3` swapped | exactly the **odd** bases disagreed, 1,022 of 2,045 | **a rotation is two mappings and both must be tested on every value.** The bench now sweeps every base from 0 to 2,044 and requires 0 wrong |
