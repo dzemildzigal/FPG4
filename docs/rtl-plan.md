@@ -3774,3 +3774,45 @@ fixed.
 | the encoder's block | written at 833, scale code 60, codes 2 2 2 3 4 4 5 5 5 5 6 6 7 7 7 7 |
 | layer two | sixteen of sixteen exact, 16 to 16, reading that block |
 | the two layer chain | the first end to end proof that the engine hands its own answer to the next layer |
+
+### The descriptor register, and the three faults it caused before it worked
+
+Build 74 closed at +0.206 ns and the whole path began at the layer counter: `layer_reg` → the distributed descriptor
+read → the activation base adder → the tile address → the lane register. Ten levels, 9.421 ns, and 6.808 ns of it
+routing. The fix is one register: the descriptor's fields are captured every clock and the run uses the captured copy.
+`desc_vld` says the copy belongs to the layer the counter is on, so a run waits one clock when the layer number moves.
+
+Three things went wrong on the way, and each one is a rule.
+
+| # | The fault | The measurement | The rule it adds |
+| -: | :--- | :--- | :--- |
+| 6 | The image count came from the captured copy | a two image start ran **one** image, twelve fires where twenty four were wanted, and the second image's answers were `x` | **a field that a block latches on the clock `start` arrives may not be a registered copy.** `layer_seq` latches `img_n` at `start`, and a driver may set the count and assert `start` in the same clock |
+| 7 | The encoder's base was latched at `run_start` | a hand fed block, which no run starts, landed at the old base and the read at 1,000 answered `x`. The bench had set the base with no run to carry it | **an address that belongs to a block is frozen by the block's own lifetime, not by a run.** The base tracks `enc_base` while `enc_pend` is low and holds while it is high |
+| 8 | The base was latched at `enc_done` from the live descriptor (build 74's shape) | the block took the address of a descriptor that had already moved, which is fault four again | **the layer boundary is not the guard for a block's address.** `enc_pend` covers the whole block, first gathered group to landing write, and the boundary already waits on it |
+
+Fault seven and fault eight are two answers to one question and only the third one is right. Latch too late and the
+descriptor has moved. Latch at the run and a block with no run has no address. **Track while nothing is in flight and
+hold while something is** is the shape that covers both, and it costs one comparator-free register.
+
+| Bench with the register in | Result |
+| :--- | :--- |
+| `tb_fwd_engine` | PASS, 62 checks. Twelve fires for one image, thirty six for three, bases 0 then 1 |
+| `tb_fwd_model` | PASS, 37 checks. The two layer chain still matches the model |
+| `tb_layer_seq` | PASS, 56 checks |
+| `tb_desc_ram` | PASS, 48 checks |
+
+### The two layer board fixture
+
+`python/model2_board.py` writes `board/store2.txt`, `board/want2.txt`, `board/desc2.txt` and `board/block2.txt`, and
+`board/enc_run2.py` runs them. The layer one answer is checked against `stream_want.txt` under the activation before
+anything else is built, so a wrong operand stops the fixture instead of the hardware.
+
+| Field | Layer 0 | Layer 1 |
+| :--- | -: | -: |
+| reduction blocks | 49 | 1 |
+| outputs | 16 | 16 |
+| activation base | 784, the ring | 1400, the encoder's block |
+| weight base | 0 | 1372 |
+| encoder base | 1400 | 0 |
+| point | 40 | 15, computed by `gemm_point` |
+| activation, encoder, last | on, on, no | off, off, yes |

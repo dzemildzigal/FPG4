@@ -283,17 +283,49 @@ module fwd_engine
     logic          img_adv;
     logic          layer_busy;
 
+    // THE DESCRIPTOR IS READ ONE CLOCK AHEAD OF THE RUN, AND A MEASURED PATH IS THE REASON. Build 74 closed at +0.206 ns
+    // and the whole of that path began at the layer counter: `layer_reg` -> the distributed descriptor read -> the
+    // activation base adder -> the tile address -> the lane register, ten levels, 9.421 ns. The layer counter changes
+    // once per layer, so one clock of latency at a layer boundary is the cheapest register in the design. The fields are
+    // captured on every clock and not on an edge the run chooses, so the first run of a start is never delayed: the
+    // descriptor is written by the processing system before `start`, and `run_start` is at least one clock after `start`.
+    logic [7:0]        r_kb, r_n, r_m, r_img_n;
+    logic [AW-1:0]     r_ac_base, r_wc_base, r_acc_words, r_bias_base;
+    logic signed [8:0] r_p_exp;
+    logic              r_last;
+    logic [3:0]        r_layer;
+    logic [AW-1:0]     run_enc_base;   // this run's encoder base, so a landing block cannot read a moved descriptor
+    logic              desc_vld;
+
     // `img_adv` IS PART OF `ready`, AND IT COSTS ONE CLOCK PER IMAGE. The window offset below is a register, and the
     // loop's `img_adv` reaches it one clock after the loop asked for the next image. A run that started on that clock
     // would latch the PREVIOUS window: measured on silicon once already, image three answered from window two. So a run
     // is not ready while the offset is still moving. One clock per image, and only at an image boundary.
-    assign ready     = ((win_n == 5'd0) || (win_credits != 5'd0)) && !seq_busy && !img_adv;
+    // `desc_vld` IS THE PRICE OF THAT REGISTER, AND IT IS ONE CLOCK PER LAYER. The captured fields belong to the layer
+    // address the counter held last clock. When the loop moves to the next layer the fields are one layer behind, so the
+    // run waits one clock for them. Layer zero never pays it, because the counter does not move on the first run.
+    assign desc_vld  = (r_layer == mlayer);
+    assign ready     = ((win_n == 5'd0) || (win_credits != 5'd0)) && !seq_busy && !img_adv && desc_vld;
     assign run_start = want && ready;
+
+    always_ff @(posedge clk) begin
+        r_kb         <= d_kb;
+        r_n          <= d_n;
+        r_m          <= d_m;
+        r_ac_base    <= d_ac_base;
+        r_wc_base    <= d_wc_base;
+        r_p_exp      <= d_p_exp;
+        r_img_n      <= d_img_n;
+        r_acc_words  <= d_acc_words;
+        r_bias_base  <= d_bias_base;
+        r_last       <= desc_last;
+        r_layer      <= mlayer;
+    end
 
     // THE ACTIVATION OF AN IMAGE. Layer zero reads the ring, so its base moves by one window per image. A layer above
     // zero reads what the encoder wrote, which does not move, so its offset is zero and the descriptor's `ac_base` is
     // used as it stands. One rule covers both, and `mlayer` is zero in single layer mode, so nothing changes there.
-    assign ac_base_eff = d_ac_base + ((mlayer == 4'd0) ? ac_off : {AW{1'b0}});
+    assign ac_base_eff = r_ac_base + ((mlayer == 4'd0) ? ac_off : {AW{1'b0}});
     assign ac_base_dbg = ac_base_eff;
 
     // THE STORE IS REUSED LAYER BY LAYER. In model mode every layer writes its answers from word zero, because the read
@@ -307,7 +339,7 @@ module fwd_engine
         end else if (img_adv) begin
             win_idx     <= ((win_idx + 5'd1) == win_n) ? 5'd0 : (win_idx + 5'd1);
             ac_off      <= ((win_idx + 5'd1) == win_n) ? '0 : (ac_off + win_blk);
-            acc_img_off <= model_en ? {AW{1'b0}} : (acc_img_off + d_acc_words);
+            acc_img_off <= model_en ? {AW{1'b0}} : (acc_img_off + r_acc_words);
         end
     end
 
@@ -316,7 +348,7 @@ module fwd_engine
     // two windows that the engine never read.
     logic seq_done, seq_done_d;
     assign run_done = seq_done & ~seq_done_d;
-    assign img_done = run_done && (model_en ? desc_last : 1'b1);
+    assign img_done = run_done && (model_en ? r_last : 1'b1);
 
     always_ff @(posedge clk) begin
         if (clr) seq_done_d <= 1'b0;
@@ -381,14 +413,18 @@ module fwd_engine
     // THE LOOP ITSELF. `done` is set in the decision state of `layer_seq` and cleared by `start`, so it cannot glitch. An
     // earlier version wrote it combinationally and the processing system read half finished accumulators.
     layer_seq #() u_layers (
-        .clk(clk), .clr(clr), .start(start), .model_en(model_en), .img_n(d_img_n), .desc_last(desc_last),
+        // IMAGE COUNT IS THE ONE FIELD THAT MAY NOT BE THE REGISTERED COPY. `layer_seq` latches it on the clock
+        // `start` arrives, and a driver may set the count and assert `start` in the same clock, so the registered copy
+        // would hand the loop the previous count. Measured: a two image start ran one image, twelve fires where
+        // twenty four were wanted. The count is read once per start, so it is on no timing path that matters.
+        .clk(clk), .clr(clr), .start(start), .model_en(model_en), .img_n(d_img_n), .desc_last(r_last),
         .ack(run_start), .run_done(run_done), .quiet(quiet),
         .want(want), .layer(mlayer), .img(), .img_adv(img_adv),
         .busy(layer_busy), .done(done), .stall(stall));
 
     forward_seq #(.LANES(LANES), .AW(AW)) u_seq (
-        .clk(clk), .clr(clr), .start(run_start), .kb_count(d_kb), .n_count(d_n), .m_count(d_m),
-        .ac_base(ac_base_eff), .wc_base(d_wc_base), .rd_en(seq_rd_en),
+        .clk(clk), .clr(clr), .start(run_start), .kb_count(r_kb), .n_count(r_n), .m_count(r_m),
+        .ac_base(ac_base_eff), .wc_base(r_wc_base), .rd_en(seq_rd_en),
         .rd_addr_a(seq_rd_addr_a), .rd_addr_w(seq_rd_addr_w),
         .rd_block_a(rd_block_a), .rd_scale_a(rd_scale_a),
         .rd_block_w(rd_block_w), .rd_scale_w(rd_scale_w),
@@ -399,7 +435,7 @@ module fwd_engine
 
     lane_array #(.FMT(FMT), .LANES(LANES)) u_lanes (
         .clk(clk), .clr(lane_clr), .in_valid(lane_valid), .in_last(lane_last), .ia(ia), .iw(iw),
-        .sc_a(sc_a), .sc_w(sc_w), .p_exp(d_p_exp), .acc(acc), .ovf(ovf), .nan(nan), .acc_valid(acc_valid),
+        .sc_a(sc_a), .sc_w(sc_w), .p_exp(r_p_exp), .acc(acc), .ovf(ovf), .nan(nan), .acc_valid(acc_valid),
         .acc_last(acc_last));
 
     // ------------------------------------------------------------------ the accumulator store and the bias
@@ -415,7 +451,7 @@ module fwd_engine
     // that base, so layer two reads its own four words and not layer one's.
     acc_store #(.AW(AW), .LANES(LANES), .DEPTH(ACC_DEPTH)) u_bias (
         .clk(clk), .wr_en(bw_en), .wr_addr(bw_addr), .wr_data(bw_data), .rd_en(o_req),
-        .rd_addr(o_addr + d_bias_base), .rd_data(bias_rd));
+        .rd_addr(o_addr + r_bias_base), .rd_data(bias_rd));
 
     assign acc_we_seen = acc_we;
 
@@ -468,7 +504,7 @@ module fwd_engine
     logic     enc_clip_now;
 
     enc_block #(.FMT(FMT), .LANES(BLOCK)) u_enc (
-        .clk(clk), .clr(clr), .p_exp(d_p_exp), .start(col_start), .up(enc_up), .v(col_q), .vs(col_qs),
+        .clk(clk), .clr(clr), .p_exp(r_p_exp), .start(col_start), .up(enc_up), .v(col_q), .vs(col_qs),
         .amax(col_amax), .amax_ok(col_amax_ok), .amax_take(enc_amax_take),
         .p(enc_p), .scale(enc_scale_now), .clip(enc_clip_now), .nan(), .done(enc_done));
 
@@ -496,17 +532,28 @@ module fwd_engine
             enc_lost_q   <= 32'd0;
             enc_scale    <= '0;
             enc_addr_q   <= '0;
+            run_enc_base <= '0;
         end else begin
             // EVERY LAYER OF A MODEL WRITES ITS BLOCKS FROM ITS OWN BASE, so the block index restarts at a layer start.
             // It is safe to clear here because a run only starts when the boundary is quiet, and quiet means no finished
             // block is waiting, so no write can be lost to the clear.
+            // THIS RUN'S ENCODER BASE, LATCHED WHEN THE RUN STARTS. The descriptor moves at a layer boundary and a
+            // block lands after the boundary is quiet, so reading the base at landing time works only because of that
+            // gate. Latching it here means the block's address is a fact of the run and not of the clock it lands on.
+            // THE BASE IS TRACKED WHILE THE ENCODER HAS NOTHING IN FLIGHT, AND FROZEN WHILE IT HAS. Fault four was a
+            // block that took its address from a descriptor that had already moved, and the gate that saved it was the
+            // layer boundary. This register makes the address a fact of the block instead: `enc_pend` is high from the
+            // first gathered group to the landing write, so the base cannot move under a block, and the boundary waits
+            // for `enc_pend` to fall, so the base cannot move after one either. Tracking on `!enc_pend` and not on
+            // `run_start` is what keeps a hand fed block, which no run starts, addressed where the driver put it.
+            if (!enc_pend) run_enc_base <= enc_base;
             if (run_start && model_en) enc_idx <= '0;
             if (enc_we) begin
                 enc_pend_q <= 1'b0;
                 enc_idx    <= enc_idx + 1'b1;
             end
             if (enc_done) begin
-                enc_addr_q   <= enc_base + enc_idx;
+                enc_addr_q   <= run_enc_base + enc_idx;
                 // A BLOCK THAT LANDS ON AN UNWRITTEN ONE IS LOST, AND IT IS COUNTED. If the host is streaming into the
                 // same memory the write port can be busy for the whole of the next block, and the new block would
                 // overwrite the old one in `enc_block` with nothing to show for it.
