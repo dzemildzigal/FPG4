@@ -92,12 +92,39 @@ module axis_block_asm
         end
     end
 
-    // HOW MANY OF THE BEAT'S BYTES FIT IN THE BLOCK BEING FILLED. While a finished block is waiting, one byte is held back,
-    // so a second block can never complete on top of the first. That is the whole cost of the second staging area.
-    logic [4:0] room, take;
+    // WHERE THE BLOCK ENDS, NOT HOW MUCH ROOM IS LEFT. Build 80 measured the worst path in the whole design here:
+    // `n` to the clock enable of a staging byte, nine point three nanoseconds over eight levels of logic, because the
+    // enable needed `take`, `take` needed `room`, `room` needed a subtract, and the enable itself was an eight term OR of
+    // comparisons on `n`. Two numbers replace all of it: `endpos` is where the block stops after this beat, and the
+    // positions written are the range from `n` to `endpos`. Both come out of one small add and one clamp.
+    //
+    // While a finished block is waiting, one byte is held back, so a second block can never complete on top of the first.
+    // That is the whole cost of the second staging area.
+    logic [5:0]  nk;
+    logic [4:0]  endpos, take;
+    logic [16:0] wmask;             // the positions written this clock, exactly `take` of them, starting at `n`
+    wire  [4:0]  limit = have ? 5'(BB - 1) : 5'(BB);
     always_comb begin
-        room = (have ? 5'(BB) - 5'd1 : 5'(BB)) - n;
-        take = (5'(k0) <= room) ? 5'(k0) : room;
+        nk     = {1'b0, n} + {1'b0, k0};
+        endpos = (nk >= {1'b0, limit}) ? limit : nk[4:0];
+        take   = endpos - n;
+        // A TERMOMETER, NOT AN OR TREE. Shifting a constant of ones UP by `n` and by `endpos` gives the range between them
+        // in two shifts of a wire, and every staging byte's clock enable becomes `stage_we && wmask[i]`: one level after
+        // the mask instead of eight levels before it. The first version shifted DOWN and the bench named it at once: the
+        // mask came out as the positions ABOVE the block instead of the positions inside it.
+        wmask  = (17'h1FFFF << n) & ~(17'h1FFFF << endpos);
+    end
+
+    // THE BEAT'S BYTES PLACED WHERE THEY LAND. This is the same selection the write used to do in its index, moved out of
+    // the clock enable path and into the data path, where a multiplexer belongs.
+    logic [7:0] bs [BB];
+    always_comb begin
+        for (int p = 0; p < BB; p++) begin
+            bs[p] = '0;
+            for (int i = 0; i < BEAT; i++) begin
+                if (5'(p) == (n + 5'(i))) bs[p] = b0[8*i +: 8];
+            end
+        end
     end
 
     // THE STAGING AREA AS IT WILL BE AFTER THIS CLOCK, because a block that completes here must be copied WHOLE, including
@@ -112,7 +139,7 @@ module axis_block_asm
         end
     end
 
-    wire block_here = (take != 5'd0) && ((n + take) == 5'(BB));
+    wire block_here = (take != 5'd0) && (endpos == 5'(BB));
 
     // THE WRITE ENABLE OF THE STAGING AREA GETS A NAME AND A FANOUT LIMIT. It drives the clock enable of all 136 bits
     // of `stage` and, through `hold`, of every bit of the handover copy. Named, because an expression inside an `if`
@@ -151,15 +178,17 @@ module axis_block_asm
             // 2  TAKE BYTES INTO THE STAGING AREA. This runs whether or not a finished block is waiting: that is the whole
             //    point of the second area. A block that completes here is copied whole into `hold` in this same clock.
             if (stage_we) begin
-                for (int i = 0; i < BEAT; i++) begin
-                    if (5'(i) < take) stage[n + 5'(i)] <= b0[8*i +: 8];
+                // EVERY BYTE'S ENABLE IS THE MASK AND NOTHING ELSE. `stage_we` is one net and `wmask[i]` is one lookup
+                // table away from `n`, which is the whole point of the change above.
+                for (int i = 0; i < BB; i++) begin
+                    if (wmask[i]) stage[i] <= bs[i];
                 end
                 if (block_here) begin
                     for (int i = 0; i < BB; i++) hold[i] <= nxt[i];
                     have <= 1'b1;
                     n    <= 5'd0;
                 end else begin
-                    n <= n + take;
+                    n <= endpos;
                 end
             end
 

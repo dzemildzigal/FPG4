@@ -4069,3 +4069,30 @@ reach, and quoting 96.96 as its score was wrong for as long as it was quoted.
 | three layers, 10,000 images | **120,000 of 120,000 logits exact, 96.89 per cent** |
 | Block RAM | 31 tiles, 4,096 blocks |
 | worst slack | +0.267 ns |
+
+### Build 81: the staging write enable is a mask, and the worst path moved to the ready wire
+
+Build 80's worst path was `u_gearbox/n_reg[3]` to the clock enable of a staging byte: 9.318 ns over 8 levels, because the
+enable needed `take`, `take` needed `room`, `room` needed a subtract, and the enable was an eight term OR of comparisons
+on `n`. Build 81 replaces all of it with `endpos = min(n + k0, limit)` and a write mask that is two shifts of a constant,
+then moves the byte selection out of the enable path and into the data path.
+
+| Build 81 vs 80 | Build 80 | Build 81 | Delta |
+| :--- | -: | -: | :--- |
+| worst slack | +0.267 ns | **+0.654 ns** | **+0.387** |
+| Slice LUTs | 9,810 | 9,623 | **−187**, the OR tree was dearer than the byte mux |
+| Slice registers | 10,013 | 10,011 | −2 |
+| Block RAM | 31 | 31 | unchanged |
+| one layer, 128 images | 128 of 128 | **128 of 128** | holds |
+| encoded stream | 128 of 128 | **128 of 128** | holds |
+| stream benches | 684 / 60 / 1,633 checks | **684 / 60 / 1,633, 0 failures** | holds |
+
+**Predicted +1.2 ns and measured +0.654, so the prediction was wrong and it is the second half that matters: the worst path
+left the clock enable and landed on the ready wire.** The new path is `u_gearbox/n_reg[0]` to the DMA's own
+`ENABLE_AX`, 8.963 ns over 8 levels with 78.6 per cent routing. It runs through `take`, then `beat_done`, then
+`s_axis_tready`, and then into a cone inside the direct memory access block that this design does not own.
+
+THE NEXT EDIT IS THEREFORE THE READY WIRE, NOT THE MASK. `s_axis_tready` may be registered, because a master must hold its
+beat until the ready it saw is high, and the skid buffer already holds one beat. The cost is one clock before a finished
+beat is replaced from the waiting slot, which is the trick that took this block from 5.3 to 8 bytes per clock, so the rate
+must be measured again on silicon after the change and not assumed.
