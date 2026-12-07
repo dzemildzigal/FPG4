@@ -155,6 +155,7 @@ module fwd_engine
     logic [AW-1:0]            enc_idx;
     logic                     tile_we;
     logic [AW-1:0]            tile_addr;
+    logic [AW-1:0]            enc_addr_q;   // where the block now in `enc_block` goes, decided when it was made
     payload_t                 tile_block[BLOCK];
     scale_t                   tile_scale;
     payload_t                 enc_block[BLOCK];
@@ -162,7 +163,11 @@ module fwd_engine
 
     assign enc_we     = enc_pend_q && !wr_en;
     assign tile_we    = wr_en | enc_we;
-    assign tile_addr  = wr_en ? wr_addr : (enc_base + enc_idx);
+    // THE BLOCK'S ADDRESS IS DECIDED WHEN THE BLOCK IS MADE, NOT WHEN IT LANDS. `enc_base` is the CURRENT descriptor's
+    // field, and the descriptor moves on as soon as the layer boundary lets it, so an address computed at the write
+    // would be the NEXT layer's base. Measured: the first layer's block, with the right sixteen codes and the right
+    // scale, landed at address nought, and the second layer read a stale weight block as its activation.
+    assign tile_addr  = wr_en ? wr_addr : enc_addr_q;
     assign tile_block = wr_en ? wr_block : enc_block;
     assign tile_scale = wr_en ? wr_scale : enc_scale;
 
@@ -490,6 +495,7 @@ module fwd_engine
             enc_clips_q  <= 32'd0;
             enc_lost_q   <= 32'd0;
             enc_scale    <= '0;
+            enc_addr_q   <= '0;
         end else begin
             // EVERY LAYER OF A MODEL WRITES ITS BLOCKS FROM ITS OWN BASE, so the block index restarts at a layer start.
             // It is safe to clear here because a run only starts when the boundary is quiet, and quiet means no finished
@@ -500,6 +506,7 @@ module fwd_engine
                 enc_idx    <= enc_idx + 1'b1;
             end
             if (enc_done) begin
+                enc_addr_q   <= enc_base + enc_idx;
                 // A BLOCK THAT LANDS ON AN UNWRITTEN ONE IS LOST, AND IT IS COUNTED. If the host is streaming into the
                 // same memory the write port can be busy for the whole of the next block, and the new block would
                 // overwrite the old one in `enc_block` with nothing to show for it.
@@ -517,7 +524,23 @@ module fwd_engine
     assign enc_clips  = enc_clips_q;
     assign enc_lost   = enc_lost_q;
     assign enc_hold   = col_full;
-    assign enc_pend   = enc_pend_q;
+
+    // THE ENCODER'S OWN WORKING CLOCKS. `col_full` says the collector holds a block and `enc_pend_q` says a finished one
+    // is waiting to be written, and NEITHER is true between the handover and the finished block. That gap is the whole
+    // of `enc_block`'s work: measure the magnitude, snap the scale, quantise sixteen values. The layer loop read the two
+    // counters above and nothing else, so it was free to move the boundary on during precisely those clocks.
+    logic enc_running;
+    always_ff @(posedge clk) begin
+        if (clr)            enc_running <= 1'b0;
+        else if (enc_done)  enc_running <= 1'b0;
+        else if (col_start) enc_running <= 1'b1;
+    end
+    // `ENC_PEND` MEANS "THE ENCODER HAS WORK THAT HAS NOT LANDED", and the collector's half filled block counts. It used
+    // to mean only "a finished block is waiting to be written", which was false in the three clocks between the last
+    // value arriving and the encoder finishing. The layer loop reads this to decide when the boundary is quiet, so that
+    // gap let the boundary move on with a block still in flight. Measured: the block then landed under the next layer's
+    // descriptor, at address nought.
+    assign enc_pend   = enc_pend_q | enc_running | (enc_en & (col_full | (col_groups != 2'd0)));
 
     // THE LANE'S OWN FIRST SUM. The store read back is the accumulator store, which is one stage later. This takes the
     // lane array's output on its first write, so a wrong number here is the lane and a right number here is the store.

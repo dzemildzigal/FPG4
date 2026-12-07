@@ -92,6 +92,17 @@ module tb_fwd_model
   logic [2:0]               phase_dbg;
   logic [31:0]              fires32, busy_cycles, wr_pulses, bridge_bytes;
   logic [31:0]              acc_stats_dbg;
+
+  // THE TWO PROBES. `dbg_word` is one whole store word, scale and sixteen payloads, read straight out of the tile
+  // memory. `raw_acc` is one lane's accumulator before the bias, so a wrong answer names itself as arithmetic or as
+  // the stage after it.
+  // BOTH PROBES MUST START AT ZERO. A `logic` that nothing drives is X in this simulator, and an X on `dbg_req`
+  // makes the engine's read enable X and its read address X for every clock until the first debug read, which is after
+  // the first run. Measured: layer zero's accumulator came back nought and the read out was the bias alone.
+  logic [AW-1:0]           dbg_addr = '0;
+  logic                    dbg_req  = 1'b0;
+  logic [71:0]             dbg_word;
+  logic signed [ACC_W-1:0] raw_acc;
   logic                     acc_we_seen;
 
   desc_ram #(.ENTRIES(DESC_ENTRIES)) u_desc (
@@ -125,13 +136,22 @@ module tb_fwd_model
     .start(start), .busy(busy), .done(done),
     .bw_en(bw_en), .bw_addr(bw_addr), .bw_data(bw_data),
     .o_req(o_req), .o_addr(o_addr), .o_valid(o_valid), .o_addr_out(o_addr_out), .o_data(o_data),
-    .dbg_addr({AW{1'b0}}), .dbg_req(1'b0), .dbg_word(), .raw_acc(), .fires32(fires32),
+    .dbg_addr(dbg_addr), .dbg_req(dbg_req), .dbg_word(dbg_word), .raw_acc(raw_acc), .fires32(fires32),
     .acc_stats(acc_stats_dbg), .busy_cycles(busy_cycles), .wr_pulses(wr_pulses), .first_fire(),
     .bridge_bytes(bridge_bytes), .tick_eng(),
     .win_base({AW{1'b0}}), .win_blk({AW{1'b0}}), .win_n(5'd0), .win_start(img_done),
     .win_credits(), .win_w(), .win_bcnt(), .ac_base_dbg(), .wait_cycles(), .idle_cycles(),
     .noreq_cycles(), .tick32(), .last_run_at(), .done_at(),
     .fires(fires), .phase(phase_dbg), .acc_we_seen(acc_we_seen));
+
+  // EVERY WRITE THE ENCODER MAKES, WITH ITS ADDRESS. A block that lands at the wrong address is invisible in the answer
+  // until the next layer reads a stale one, so the address is printed at the moment it lands.
+  always @(posedge clk) begin
+    if (dut.enc_we)
+      $display("NOTE %s ENC WRITE addr %0d latched %0d enc_base %0d idx %0d mlayer %0d desc_enc %0d scale %0d p0 %0d p15 %0d",
+               NAME, dut.tile_addr, dut.enc_addr_q, dut.enc_base, dut.enc_idx, mlayer, desc_q.enc_base,
+               dut.tile_scale, dut.tile_block[0], dut.tile_block[15]);
+  end
 
   // ------------------------------------------------------------------ what the way out produced, in order
   // ONE BANK OF SIXTEEN VALUES IS ENOUGH: four store words of four lanes, which is the sixteen outputs of one layer.
@@ -187,6 +207,19 @@ module tb_fwd_model
   endtask
 
   // ONE READ OUT WORD. `out_path` answers three clocks after the request, and the capture block above records it.
+  // A DIRECT LOOK INTO THE TILE MEMORY. `dbg_req` borrows the tile read port, which no run owns between two walks, so
+  // this answers what a block REALLY holds instead of what the model hoped it holds. The word is the memory's own
+  // packing: the scale in the low eight bits and sixteen payload codes above it.
+  task automatic dbg_read(input int a, input string why);
+    @(negedge clk);
+    dbg_addr = AW'(a);
+    dbg_req  = 1'b1;
+    @(negedge clk);
+    dbg_req  = 1'b0;
+    @(negedge clk);
+    $display("NOTE %s dbg %s block %0d raw %018h scale %0d", NAME, why, a, dbg_word, dbg_word[7:0]);
+  endtask
+
   task automatic read_word(input int w);
     @(negedge clk);
     o_req  = 1'b1;
@@ -207,6 +240,9 @@ module tb_fwd_model
         $fatal(1, "%s: run_done never arrived", NAME);
       end
     end
+    // THE LANE'S OWN ACCUMULATOR, before the bias and before the way out. A four hundred against an eighteen thousand
+    // here says the arithmetic lost the answer, and the same number on both sides says the loss is downstream of it.
+    $display("NOTE %s run %0d closed with raw_acc %0d", NAME, which, raw_acc);
   endtask
 
   int fd, nrc, guard;
@@ -222,7 +258,7 @@ module tb_fwd_model
     if (fd == 0) $fatal(1, "%s: cannot open %s", NAME, STO);
     begin : load_store
       int a, sc, pv [BLOCK];
-      int nblocks = 0;
+      int nblocks = 0, last_a = -1;
       while (!$feof(fd)) begin
         if (nblocks > 2000) $fatal(1, "%s: the store file ran away", NAME);
         nrc = $fscanf(fd, "%d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d\n",
@@ -230,9 +266,26 @@ module tb_fwd_model
                       pv[8], pv[9], pv[10], pv[11], pv[12], pv[13], pv[14], pv[15]);
         if (nrc == 18) begin
           nblocks++;
-          if (a != nblocks - 1) begin
+          // STRICTLY RISING, AND A GAP IS ALLOWED. Block 833 is the encoder's and the store file skips it, so the file
+          // is one address short of the total at exactly the place the model hands its own answer over.
+          if (nblocks > 1 && a <= last_a) begin
             fail($sformatf("the store file is not in address order at block %0d", nblocks));
           end
+          // THE BRIDGE WRITES SEQUENTIALLY, so it cannot skip. Block 833 belongs to the encoder and the file leaves it
+          // out, so one empty block is written in its place. The encoder overwrites it before layer one reads it, which
+          // is exactly what a real download leaves behind.
+          while (last_a + 1 < a) begin
+            for (int b = 0; b < BLOCK; b++) s_block[b] = '0;
+            s_scale = '0;
+            s_valid = 1'b1;
+            @(negedge clk);
+            while (!s_ready) @(negedge clk);
+            s_valid = 1'b0;
+            repeat (2) @(negedge clk);
+            last_a = last_a + 1;
+            $display("NOTE %s wrote an empty block at %0d, the encoder owns it", NAME, last_a);
+          end
+          last_a = a;
           for (int b = 0; b < BLOCK; b++) s_block[b] = payload_t'(pv[b]);
           s_scale = scale_t'(sc);
           s_valid = 1'b1;
@@ -332,11 +385,18 @@ module tb_fwd_model
         checks++;
         if (cap[i] !== ((L == 0) ? want1[i] : want2[i])) begin
           fails++;
-          if (fails <= 12)
-            $display("FAIL %s: layer %0d element %0d got %0d want %0d", NAME, L, i, cap[i],
-                     (L == 0) ? want1[i] : want2[i]);
+          // EVERY FAILURE IS PRINTED. The first version capped this at twelve and a sixteen element layer hid its last
+          // four answers, so the log showed a partial vector and the shape of the fault was lost.
+          $display("FAIL %s: layer %0d element %0d got %0d want %0d", NAME, L, i, cap[i],
+                   (L == 0) ? want1[i] : want2[i]);
         end
       end
+      if (L == 0) begin
+        dbg_read(833, "the encoder's block, which layer one reads");
+        dbg_read(832, "the last weight block of layer zero");
+        dbg_read(834, "the first weight block of layer one");
+      end
+      if (L == 1) dbg_read(833, "the encoder's block, after layer one has read it");
       ro_drained = 1'b1;
     end
 

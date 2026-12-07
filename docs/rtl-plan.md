@@ -3691,3 +3691,36 @@ number will differ and it is expected to differ.**
 **Nothing below the lint line is proven.** Both Windows machines were unreachable for the whole session and the wake on
 LAN packet drew no answer on ports 9 and 7. A bench that has not run is a bench that has not passed, and this section says
 so rather than implying otherwise.
+
+### What the two layer bench found, and it found two faults in the engine
+
+The bench failed sixteen of its thirty seven checks. The second layer answered with the bias alone. The arithmetic, the
+descriptor and the store were all correct. Two signals lied, and both lies have the same shape: a counter that is low
+while the thing it counts is still running.
+
+| # | The fault | The measurement that named it | The fix |
+| -: | :--- | :--- | :--- |
+| 4 | The encoder's block wrote itself at **address nought**. The write address was computed live from `enc_base + enc_idx`, and `enc_base` comes from the descriptor entry the engine is addressing. The entry had already moved to layer two, whose `enc` field is nought, so the block landed on top of the first activation block | `ENC WRITE addr 0 latched 0 enc_base 0 idx 0 mlayer 1 desc_enc 0 scale 60 p0 2 p15 7`. The sixteen codes and the scale were right and the address was wrong | the address is **decided when the block is made**, in `enc_addr_q`, and the write uses the latched value |
+| 5 | The layer boundary moved on **while the encoder was working**. `quiet` is `ro_flush` and `!enc_pend` and `!enc_hold`. `enc_hold` is the collector's `full`, which drops one clock after the handover, and `enc_pend` is the finished block waiting for the write port. Between those two events lie about twenty clocks of `mag48`, `scale_snap` and `payload_quant`, and **both signals were low for all of them** | a clock by clock trace of the boundary: `full 0 pend 0 quiet 1` for twelve clocks with `enc_running` high. The boundary took that as permission | `enc_pend` now means "the encoder has work that has not landed", and it includes `enc_running` (started, not done) and the collector's partial group count |
+
+Fault five is the one worth reading twice. The single layer path never met it, because `enc_en` is nought there and the
+collector stays empty, so build 73 could not have shown it. The two layer path meets it once per layer.
+
+### The four harness faults, which are separate and are not the design
+
+| # | The fault | Why it mattered |
+| -: | :--- | :--- |
+| 1 | The store file leaves block 833 out because the encoder owns it, and the bridge writes **sequentially**, so the loader compressed the gap and put every weight column one block low | the bench now writes one empty block in the gap and says so |
+| 2 | The bench printed only the first twelve failures, so a sixteen element vector lost its last four answers | every failure is printed |
+| 3 | `dbg_req` was a `logic` with no driver, so it started as X, and an X on the read enable made the engine's read address X until the first debug read. Layer zero's accumulator came back nought | both probes start at zero |
+| 4 | The debug read at block 833 ran before the encoder was allowed to write, so it showed the placeholder and not the block | it now also runs after layer two, and reads `scale 60, payload 2 2 2 3 4 4 5 5 5 5 6 6 7 7 7 7`, which is the model's own block |
+
+### The result, measured on 2026-12-07
+
+| What | Value |
+| :--- | :--- |
+| `tb_fwd_model` | **PASS, 37 checks, 0 failures** |
+| layer one | sixteen of sixteen exact, 784 to 16, encoded |
+| the encoder's block | written at 833, scale code 60, codes 2 2 2 3 4 4 5 5 5 5 6 6 7 7 7 7 |
+| layer two | sixteen of sixteen exact, 16 to 16, reading that block |
+| the two layer chain | the first end to end proof that the engine hands its own answer to the next layer |

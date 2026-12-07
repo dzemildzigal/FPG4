@@ -131,6 +131,12 @@ def main():
             lines.append(f"{addr} {w1s[kb, n]:d} " + " ".join(str(int(c)) for c in w1c[kb * 16:(kb + 1) * 16, n]))
             addr += 1
     assert addr == ENC1_BASE, f"W1 ends at {addr}, expected {ENC1_BASE}"
+    # BLOCK 833 BELONGS TO THE ENCODER. It holds one payload block and one scale, and the encoder writes it at run time,
+    # so the store file must SKIP it. The first version continued straight on and put layer two's first weight column
+    # at 833, which the encoder then overwrote, and the descriptor pointed at 834, so every column of W2 was read one
+    # block too high and the last column read a block that was never written. Measured: sixteen wrong logits, and the
+    # fault was in this file, not in the hardware.
+    addr = WC2_BASE
     for kb in range(K2 // 16):
         for n in range(N2):
             lines.append(f"{addr} {w2s[kb, n]:d} " + " ".join(str(int(c)) for c in w2c[kb * 16:(kb + 1) * 16, n]))
@@ -160,7 +166,7 @@ def main():
     out.append(" ".join(str(int(v)) for v in y2[0]))
     (OUT / "vec_model.txt").write_text("\n".join(out) + "\n")
 
-    print(f"store blocks {addr}, of which the encoder writes one at {ENC1_BASE}")
+    print(f"store blocks {addr}, of which the encoder writes one at {ENC1_BASE}, so the file holds {addr - 1}")
     print(f"layer 1 accumulator range {acc1.min()} .. {acc1.max()}")
     print(f"layer 1 after bias and ReLU {y1.min()} .. {y1.max()}")
     print(f"the encoded block, scale code {int(es1[0,0])}, codes {[int(c) for c in e1[0]]}")

@@ -10,7 +10,8 @@ set SRC=package\fpg4_pkg.sv registers\axil_regs.sv registers\desc_ram.sv top\fwd
 set TBS=%*
 call xvlog.bat --sv %SRC% tb\tb_term_mul.sv tb\tb_lane.sv tb\tb_lane_array.sv tb\tb_fwd_engine.sv tb\tb_desc_ram.sv tb\tb_layer_seq.sv tb\tb_fwd_model.sv tb\tb_dma_bridge.sv tb\tb_axis_gearbox.sv tb\tb_tile_mem.sv tb\tb_axis_block_asm.sv tb\tb_out_stream.sv tb\tb_relu.sv tb\tb_enc_block.sv tb\tb_collector.sv tb\tb_amax16p.sv tb\tb_quant_shift.sv tb\tb_payload_quant.sv
 if errorlevel 1 goto fail
-for %%T in (tb_term_mul tb_lane_ue6m2 tb_lane_ue5m3 tb_lane_array_ue6m2 tb_lane_array_ue5m3 tb_fwd_engine tb_dma_bridge tb_axis_gearbox tb_axis_block_asm tb_out_stream tb_tile_mem tb_relu tb_enc_block_ue6m2 tb_enc_block_ue5m3 tb_collector tb_amax16p tb_qshift_ue6m2 tb_qshift_ue5m3 tb_pquant_ue6m2 tb_pquant_ue5m3 tb_desc_ram tb_layer_seq tb_fwd_model) do (
+if "%TBS%"=="" set TBS=tb_term_mul tb_lane_ue6m2 tb_lane_ue5m3 tb_lane_array_ue6m2 tb_lane_array_ue5m3 tb_fwd_engine tb_dma_bridge tb_axis_gearbox tb_axis_block_asm tb_out_stream tb_tile_mem tb_relu tb_enc_block_ue6m2 tb_enc_block_ue5m3 tb_collector tb_amax16p tb_qshift_ue6m2 tb_qshift_ue5m3 tb_pquant_ue6m2 tb_pquant_ue5m3 tb_desc_ram tb_layer_seq tb_fwd_model
+for %%T in (%TBS%) do (
   call xelab.bat -debug typical %%T -s snap_%%T
   if errorlevel 1 goto fail
   REM XSIM RETURNS ZERO AFTER A $FATAL. Measured: the bridge bench could not open its vector file, printed Fatal,
