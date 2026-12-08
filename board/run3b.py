@@ -195,6 +195,17 @@ print("")
 print("AT COMPLETION: done 0x%08x, blocks %d, groups %d, ro_sent %d, ran %d clocks"
       % (rd(0x08), rd(ENC_BLOCKS), rd(ENC_GROUPS), rd(0xE4), rd(0xA8)))
 print("RO SENT %d words, packet %d" % (rd(0xE4), PACKET_WORDS))
+# WHERE THE CLOCKS GO. 0xA8 is the whole run, and three counters split it.
+# THE WHOLE RUN IN CLOCKS, MEASURED AT THE WALL AND NOT READ FROM A COUNTER. `0xA8` counts ARITHMETIC clocks only, so the
+# difference between this number and `0xA8` is exactly the part a second bank could hide: the read outs and the boundaries.
+_wall = elapsed * Clocks.fclk0_mhz * 1e6 / BATCH
+print("OVERHEAD arithmetic %d, wall %d, not arithmetic %d clocks per image"
+      % (rd(0xA8) // BATCH, int(_wall), int(_wall) - rd(0xA8) // BATCH))
+# THE SPLIT OF THE PART THAT IS NOT ARITHMETIC. `0xC8` counts clocks between two runs and `0xCC` the subset with nothing
+# pending at all, so the difference is a boundary that waited for a real dependency and the second number is a boundary
+# that waited for nothing.
+print("SPLIT idle %d, of which nothing pending %d, walked %d addresses per image"
+      % (rd(0xC8) // BATCH, rd(0xCC) // BATCH, 16 + 16 + 3))
 print("BATCH PASS %d of %d images match Python, %d clocks, waited %d, %.3f s wall"
       % (n_ok, BATCH, cycles, waited, elapsed))
 print("PADDING the two padded columns answer zero on %d of %d images" % (pad_ok, BATCH))
@@ -208,4 +219,12 @@ print("RAW_ACC 0x6C %d 0x70 %d" % (rd(0x6C), rd(0x70)))
 print("ACC STATS 0x74 0x%08x -> max %d, count %d, fires %d" % (rd(0x74), (rd(0x74)>>24)&0xFF, (rd(0x74)>>16)&0xFF, (rd(0x74)>>8)&0xFF))
 print("DBG 5C 0x%08x 60 0x%08x 64 0x%08x 68 0x%08x 44 0x%08x" % (rd(0x5C), rd(0x60), rd(0x64), rd(0x68), rd(0x44)))
 print("ENC_BLOCKS after the run %d, GROUPS %d, WNS regs flags 0x%08x" % (rd(ENC_BLOCKS), rd(ENC_GROUPS), rd(ENC_FLAGS)))
+# WHICH ENCODER BLOCKS ACTUALLY LANDED. A block that never landed leaves the store's previous contents in place, so a dump
+# of the four blocks of each layer says which layer failed instead of leaving it to inference.
+for _a in range(892, 900):
+    wr(0x5C, _a)
+    time.sleep(0.001)
+    # 0x60 IS THE LOW HALF OF THE STORE WORD, 0x64 THE HIGH HALF, 0x68 THE SCALE. 0x5C only latches the address and echoes it.
+    _w0 = rd(0x60); _w1 = rd(0x64); _w2 = rd(0x68)
+    print("LANDED block %d: low %08x high %08x scale %d" % (_a, _w0, _w1, _w2 & 0xFF))
 print("1 BATCH OF TWELVE %s" % ("PASS" if n_ok == BATCH and pad_ok == BATCH else "FAIL"))

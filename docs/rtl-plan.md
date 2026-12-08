@@ -4250,3 +4250,37 @@ The wall time for ten thousand images fell from **52.2 s** to **0.4 s**, and the
 clocks, 913 per image, 109,529 images per second. The difference is that the processing system now arms forty transfers
 instead of ten thousand, and the deadline that made build 80 fragile (nine microseconds to re-arm) is gone because there is
 nothing to re-arm per image.
+
+### Builds 91 and 92: the faster walk cost the model half its encoder blocks
+
+The walk from the accumulator store to the stream took six clocks an address because it asked, waited for the answer, and
+then sent four words. Two clocks of that were the read latency, and a send of four words can cover them, so the pipeline was
+obvious: issue the next address on the clock the answer lands, and the walk costs four clocks an address.
+
+**It broke the model.** Build 91 measured on silicon:
+
+| Reading, three layers, one image | Build 90 and 92 | Build 91 |
+| :--- | -: | -: |
+| `BATCH PASS` | 1 of 1 | **0 of 1** |
+| encoder blocks written | 8 | **4** |
+| blocks with data, dumped at 892 to 899 | all eight | **two per layer** |
+| idle clocks per image | 365 | 172 |
+| `drops`, `lost` | 0, 0 | **0, 0** |
+
+Each encoder layer wrote two of its four blocks, and the collector counted all thirty two groups while reporting no drop and
+no lost block. The walk got faster and the model lost half of its own answers.
+
+**The bench could not see it, and that is the fault worth recording.** `tb_ro_join` proves one encoder block per layer:
+sixteen outputs, four groups, one block. Silicon runs sixty four outputs, sixteen groups, four blocks. The pipeline broke in
+the four block shape, which is the shape no bench covers. Every check in the tree passed on both builds.
+
+The pipeline is out of the tree until a bench covers that shape. `tb_out_stream` gained the check that a faster walk cannot
+cheat: **one request per address**, counted, because a repeated address costs time and a skipped one saves it and a time
+bound alone cannot tell the two apart.
+
+The rule this adds: **a block that changes the rate of a producer must be proved against the consumer's full load, not
+against one item of it.** The collector was written for one group every six clocks and its header says so.
+
+Build 92 restores the build 90 text of `out_stream` exactly. It measures the same numbers: WNS **+0.889 ns**, 9,645 LUT,
+10,050 flip-flops, 31 block RAM, **0 DSP**, eight encoder blocks, 128 of 128 three layer logits exact, twelve of twelve in a
+batch, and the full test set at **120,000 of 120,000 exact, 9,689 of 10,000 right, 96.89 percent, 0.5 s**.
