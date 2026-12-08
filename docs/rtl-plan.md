@@ -5010,6 +5010,7 @@ board. The steps are:
 | Step | Change | Bench prediction, clocks an image in steady state | Falsifier |
 | :--- | :--- | -: | :--- |
 | S1 | the epilogue context, the region stride and the per image encoder regions (the three preconditions below), still one image at a time | **1,135.1, nothing moves** | any clock moves, or any logit changes |
+| | **done, 5.73**: 881.0 arithmetic, 254.1 idle, 254.1 to the clock, region 63, gate green | | |
 | S2 | two sequencer loops share the lane array and one epilogue behind an oldest first arbiter | **945** | above 980 |
 | S3 | three loops | **900** | above 960 |
 | S4 | the board build of S3 | WNS at or above 0 at 100 MHz, 0.092 s, 109,000 images a second, 120,000 of 120,000 exact | WNS below 0, or a run above 0.100 s |
@@ -5390,3 +5391,78 @@ than the 241 clocks the walk and encoder need for one image. A step that hides t
 
 **What this section now gives.** A bench that reproduces the board's idle split to the clock, in 17 seconds for 16 images
 and 47 seconds for 256. Every cycle count from here on comes from it in the gate, and only wall time needs the board.
+
+## 5.73 S1: THE FIELDS BELONG TO THE RUN, AND A REGION HOLDS THE WIDEST LAYER. 2026-12-08
+
+Step S1 of 5.68, and it is the first step that changes RTL for the overlap without changing what the machine does. Three
+changes, none of which moves a clock, and one of them was written wrong first.
+
+**One: the layer's fields are latched when the run starts.** `p_exp`, the activation choice, the encoder's enable and its
+scale rule, the bias base and the activation base all came from registers that follow `mlayer`. During a walk they therefore
+describe whichever layer the loop has reached, which is correct only because the loop waits for the walk to finish. Seven
+registers freeze them: they are written on the run's start and on every clock the boundary is quiet, and they hold in
+between.
+
+`quiet` is the release condition and not a convenience. It is the design's own name for "the walker is idle and the encoder
+holds nothing", so on any clock it is true no walk can be reading those registers. That is why the rule is safe under the
+overlap as well: the window it freezes is exactly the window in which a finished block or a running walk needs the values.
+
+**Two: a region is sixteen addresses, not `acc_words`.** `acc_words` is what the LAST layer walks, twelve here, while layers
+zero and one write sixteen each. Every layer of an image writes from the image's own base, so a region of twelve hands the
+next image addresses the current one is still using. `ACC_RGN = 16` is sixty four outputs, the widest layer this array can
+hold. Four regions wrap, so the highest address any image of a batch writes is `16 * (region + 1) - 1`.
+
+**Three: the encoder's output is per image.** Two encoded layers write four blocks each, so an image's region is eight
+blocks and its offset is `acc_region * 8` added to the layer's own `enc_base`. The multiply is by a constant and synthesis
+builds a shift, not a DSP48.
+
+**The prediction, on the record before the run.** Arithmetic 881.0, idle 254.1, no request 248.1, ring wait 3.0 clocks an
+image, unchanged; the highest written accumulator address 63 rather than 15.
+
+**Outcome. Every number held.**
+
+| Reading | Before S1 | After S1 |
+| :--- | -: | -: |
+| arithmetic, clocks an image | 881.0 | **881.0** |
+| idle | 254.1 | **254.1** |
+| no request | 248.1 | **248.1** |
+| ring wait | 3.0 | **3.0** |
+| highest written accumulator address | 15 | **63** |
+| the gate | 29 benches, 0 failures | **29 benches, 0 failures** |
+
+The reading at two hundred and fifty six images, the board's own batch size, with the board's own store, descriptors, bias
+and activations. `tb_img_batch`'s two hundred and sixty images are still exact, and `tb_fwd_model`'s three layers are still
+exact.
+
+**Fault 46: a register captured on the same edge its consumer samples it is one clock late.** The latch was written at
+`run_start`, and `forward_seq` latches `ac_base` on that same edge. So the first run of a layer read the PREVIOUS run's
+activation base. Measured in `tb_fwd_model`: layer zero answered with every other element nought, because the activation
+block read was half weights and half an address that held nothing.
+
+The fix is one mux: the two fields the arithmetic reads on the starting clock (`ac_base`, `p_exp`) come from the live
+registers while `seq_busy` is low and from the latch while it is high. On the starting edge `seq_busy` is still low, so the
+run gets the live value, and from the next clock it gets the frozen one. **Rule: when a live value is fenced behind a
+register, find every consumer that reads it on the fencing edge and give that clock the live value.** A latch is not free:
+it moves the value by one clock for every reader, not only for the ones you were thinking about.
+
+**Fault 46's second half, and the benches found it too.** Freezing the encoder's enable at the run's start froze a path that
+has no run: `tb_fwd_engine` hand feeds four groups into the collector to test the packing, and a collector held in reset by
+a latch that no run had written accepted nought groups. The `quiet` release above fixes it, and it is the general rule: **a
+gate added for a feature must not exist while that feature is absent.**
+
+**What the benches had to learn, and it is the honest part.** Three bench expectations encoded the old layout and each one
+failed for the right reason:
+
+| Bench | Old expectation | Why it was wrong |
+| :--- | :--- | :--- |
+| `tb_img_batch` | the walk's base steps by `acc_words` | it must step by the widest layer's words, and `acc_words` is the last layer's |
+| `tb_fwd_engine` | the second image's highest address is the first plus eight | it is plus sixteen, the new region |
+| `tb_fwd_engine` | the hand fed block lands at the layer's base | it lands in the image's region; the test is about packing, so it now reads where the block landed and checks that, and the region is checked by the benches that own it |
+
+**One diagnostic that wraps silently, and it is fault 40's twin.** `acc_stats` reports the number of accumulator writes in
+eight bits, so a batch of two hundred and fifty six images, which makes seven hundred and sixty eight writes, reads zero.
+The address field was widened to ten bits after fault 40 and the count beside it was not. It measures nothing anyone acts
+on today and it is written down here so that it is not discovered the way fault 40 was.
+
+**The state after S1.** The three preconditions of 5.68 are met. What is not met is the scheduler: one `mlayer`, one image,
+and a loop that still waits for `quiet`. S2 is that change, predicted at 945 clocks an image from the bench's own numbers.

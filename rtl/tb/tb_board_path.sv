@@ -488,6 +488,21 @@ module tb_board_path
     checks++;
     if (last_beats !== 1) note_fail($sformatf("%0d last beats, want one", last_beats));
 
+    // WHERE THE ANSWERS SIT, WHICH IS THE WHOLE VISIBLE EFFECT OF S1. Every layer of an image writes from the image's own
+    // base, so the base must step by the WIDEST layer's word count (sixteen) and not by what the last layer walks (three).
+    // Four regions wrap, so the highest address any image writes is three regions plus one region, less one word: 63.
+    // Before S1 it was 15, because the base never moved and every image wrote image nought's region.
+    begin
+      logic [31:0] st;
+      int hi, wr;
+      axil_rd(8'h74, st);
+      hi = int'((st >> 22) & 32'h3FF);
+      wr = int'((st >> 14) & 32'hFF);
+      $display("NOTE BOARD_PATH store: highest written address %0d, writes %0d, acc_words %0d", hi, wr, STRIDE);
+      checks++;
+      if (hi !== 63) note_fail($sformatf("the highest accumulator address written is %0d, the region ring says 63", hi));
+    end
+
     if (fails == 0) $display(" PASS: BOARD_PATH %0d images through the whole top, the idle split printed, %0d checks",
                              NIMG, checks);
     else            $display("BOARD_PATH FAIL: %0d checks, %0d failures", checks, fails);

@@ -470,12 +470,15 @@ module tb_fwd_engine
       // AND THE SECOND RUN'S ANSWERS MUST LAND ABOVE THE FIRST RUN'S. Without the offset every image overwrote the one
       // before it, which is why only the last image of a stream could ever be checked.
       checks += 1;
-      $display("NOTE %s accumulator address: highest was %0d after one image, %0d after two with eight words per image",
-               NAME, maxaddr_p3, acc_stats_dbg[31:22]);
-      if (acc_stats_dbg[31:22] !== (maxaddr_p3 + 8)) begin
+      // THE STEP IS `ACC_RGN` AND NOT `acc_words`, and that is S1. `acc_words` is what the LAST layer walks; a region must
+      // hold the words of the WIDEST layer, because every layer of an image writes from the image's base. Sixteen here,
+      // so the second image starts sixteen words above the first (`rtl-plan` 5.68, precondition one).
+      $display("NOTE %s accumulator address: highest was %0d after one image, %0d after two, the step is %0d",
+               NAME, maxaddr_p3, acc_stats_dbg[31:22], 16);
+      if (acc_stats_dbg[31:22] !== (maxaddr_p3 + 16)) begin
         fails++;
         $display("FAIL %s: the second image wrote up to word %0d, want %0d", NAME, acc_stats_dbg[31:22],
-                 maxaddr_p3 + 8);
+                 maxaddr_p3 + 16);
       end
       d_img_n = 16'd1;
     end
@@ -541,9 +544,20 @@ module tb_fwd_engine
       if (enc_groups !== 32'd4) begin fails++; $display("FAIL %s: the collector accepted %0d groups for one block, want 4", NAME, enc_groups); end
       if (enc_lost !== 32'd0)   begin fails++; $display("FAIL %s: %0d blocks were overwritten before they were written", NAME, enc_lost); end
 
-      // and the memory word at the base
+      // AND THE MEMORY WORD WHERE THE BLOCK ACTUALLY LANDED, WHICH IS NOT NECESSARILY THE BASE (S1).
+      // The encoder now writes into the region of the image whose walk produced the values, so a block fed by hand after
+      // two finished images lands one region above `enc_base`. The subject of this test is the PACKING: sixteen answers
+      // become one block laid out the way the memory reads it. The address is the region ring's business and
+      // `tb_img_batch` and `tb_board_path` own it. Hard coding the base here tested the region by accident and would
+      // fail for the right reason on the wrong bench.
       repeat (4) @(negedge clk);
-      dbg_addr = base_try;
+      checks += 2;
+      if (dut.enc_addr_q < base_try) begin
+        fails++;
+        $display("FAIL %s: the block landed at %0d, outside the four regions after %0d", NAME, dut.enc_addr_q, base_try);
+      end
+      $display("NOTE %s encoded block landed at %0d, the layer's base is %0d", NAME, dut.enc_addr_q, base_try);
+      dbg_addr = dut.enc_addr_q;
       dbg_req  = 1'b1;
       @(negedge clk);
       dbg_req  = 1'b0;
@@ -560,7 +574,7 @@ module tb_fwd_engine
       // all produce X, and both sides of the comparison had it.
       if ($isunknown(got_word)) begin
         fails++;
-        $display("FAIL %s: the word at %0d is unknown, so the comparison proves nothing: %018h", NAME, base_try, got_word);
+        $display("FAIL %s: the word at %0d is unknown, so the comparison proves nothing: %018h", NAME, dut.enc_addr_q, got_word);
       end
       if ($isunknown(want_word)) begin
         fails++;

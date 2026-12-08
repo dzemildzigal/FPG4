@@ -201,9 +201,12 @@ module tb_img_batch;
     .clk(clk), .clr(clr),
     .start(ro_start), .img_n(16'd1), .acc_words(e_acc_words), .ends_packet(ro_tlast),
     // THE WALK READS THE REGION THE ENGINE WROTE, and this file is a MODEL MODE join, so the base moves with the image:
-    // it cycles over four regions as `(image mod 4) * acc_words`. It was tied to zero before the region ring existed, and
-    // tied to zero it now reads image nought's words for every image, which this bench reports as image one answering
-    // image nought's value.
+    // it cycles over four regions as `(image mod 4) * 16`. It was tied to zero before the region ring existed, and tied
+    // to zero it now reads image nought's words for every image.
+    //
+    // THE STRIDE IS SIXTEEN AND NOT `acc_words`, and that is S1 (`rtl-plan` 5.68, precondition one). Every layer of an
+    // image writes from the image's own base, and the widest layer here writes sixteen words, while `acc_words` is what
+    // the LAST layer walks. A region of three hands the next image the addresses this one is still writing.
     .base(acc_base_w),
     .stall(enc_hold_w), .stalls(ro_stalls),
     .o_req(ro_req), .o_addr(ro_addr), .o_addr_in(ro_addr_in), .o_valid(o_valid), .o_data(o_data),
@@ -215,16 +218,16 @@ module tb_img_batch;
   int walk_no = 0;   // which walk this is, for the region check
   int base_bad = 0;
 
-  // THE REGION THE ENGINE HANDS THE WALK, CHECKED WALK BY WALK. Four regions of `acc_words`, in order, wrapping: a base
+  // THE REGION THE ENGINE HANDS THE WALK, CHECKED WALK BY WALK. Four regions of sixteen, in order, wrapping: a base
   // that stopped stepping puts every image on image nought's words, and a base that stepped past four writes outside the
   // store. Both look like wrong answers later and like nothing at all here unless it is counted.
   always @(posedge clk) begin
     if (!clr && ro_start) begin
       checks++;
-      if (int'(acc_base_w) !== ((walk_no % 4) * int'(e_acc_words))) begin
+      if (int'(acc_base_w) !== ((walk_no % 4) * 16)) begin
         base_bad++;
         if (base_bad <= 4) $display("FAIL IMG_BATCH: walk %0d started at base %0d, want %0d",
-                                    walk_no, int'(acc_base_w), (walk_no % 4) * int'(e_acc_words));
+                                    walk_no, int'(acc_base_w), (walk_no % 4) * 16);
       end
       walk_no <= walk_no + 1;
     end
