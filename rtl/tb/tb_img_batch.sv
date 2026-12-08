@@ -61,6 +61,8 @@ module tb_img_batch;
   desc_t        desc_q;
 
   logic         model_en = 1'b1;
+  logic [31:0]   ro_clocks_busy;  // the walk's own clocks
+  logic [31:0]   wait_w, idle_w, noreq_w;
   logic [AW-1:0] acc_base_w;   // where the engine says this image's answers are
   logic          acc_over_w;   // sticky: the batch does not fit the accumulator store
   logic [7:0]   e_kb, e_n, e_m;
@@ -148,8 +150,8 @@ module tb_img_batch;
     // THE RING IS OFF, so the engine never waits for a window, and `win_blk` of one makes the activation base step one
     // block per image: image m reads block m, which is what gives every image its own answer.
     .win_base({AW{1'b0}}), .win_blk(AW'(1)), .win_n(5'd0), .win_start(img_done),
-    .win_credits(), .win_w(), .win_bcnt(), .ac_base_dbg(), .wait_cycles(), .idle_cycles(),
-    .noreq_cycles(), .tick32(), .last_run_at(), .done_at(),
+    .win_credits(), .win_w(), .win_bcnt(), .ac_base_dbg(), .wait_cycles(wait_w), .idle_cycles(idle_w),
+    .noreq_cycles(noreq_w), .tick32(), .last_run_at(), .done_at(),
     .fires(fires), .phase(phase_dbg), .acc_we_seen(acc_we_seen));
 
   // ------------------------------------------------------------------ the way out, wired as `fwd_top` wires it
@@ -206,7 +208,7 @@ module tb_img_batch;
     .stall(enc_hold_w), .stalls(ro_stalls),
     .o_req(ro_req), .o_addr(ro_addr), .o_addr_in(ro_addr_in), .o_valid(o_valid), .o_data(o_data),
     .m_valid(m_valid), .m_data(m_data), .m_last(m_last), .m_ready(m_ready),
-    .busy(ro_busy), .sent(ro_sent));
+    .busy(ro_busy), .sent(ro_sent), .clocks_busy(ro_clocks_busy));
 
   // ------------------------------------------------------------------ the checks
   int checks = 0, fails = 0;
@@ -346,6 +348,12 @@ module tb_img_batch;
     // and an eight bit counter cannot hold it.
     // `img_cnt` COUNTS FINISHED IMAGES, so after the last one it holds the count and not the index. `img` in the layer
     // loop is the index of the image being run, and it stops one short of the count.
+    // THE IDLE PER IMAGE, MEASURED HERE SO IT DOES NOT NEED A BUILD. The board reads 253 idle clocks an image and 248 of
+    // them are "nothing in the air". This bench runs the whole pipeline at the consumer's size, so if it reproduces that
+    // number then the 248 can be taken apart in simulation, for free, instead of with counters that cost a bitstream.
+    $display("NOTE IMG_BATCH idle %0.1f clocks per image: of it no request %0.1f, ring wait %0.1f, walk %0.1f, arithmetic %0.1f",
+             real'(idle_w) / real'(IMGS), real'(noreq_w) / real'(IMGS), real'(wait_w) / real'(IMGS),
+             real'(ro_clocks_busy) / real'(IMGS), real'(fires32) / real'(IMGS));
     chk("the engine's image counter", int'(dut.img_cnt), IMGS);
     chk("words the stream sent", int'(ro_sent), int'(IMGS * NOUT));
     chk("images the layer loop ran", int'(dut.u_layers.img), IMGS - 1);

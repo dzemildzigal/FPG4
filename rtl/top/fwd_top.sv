@@ -192,6 +192,7 @@ module fwd_top
     // only the last layer's answers reach the DMA. `quiet` is what the layer loop waits on: it says the read out has
     // drained and the encoder holds no unwritten block.
     logic          ro_start;
+    logic [31:0]   ro_clocks_busy;                // how many clocks the walk itself spent, for the idle split
     logic          ro_tlast;                     // this walk ends the packet
     logic          batch_last_img;               // this walk is the last image of the batch
     logic [1:0]    ro_flush;
@@ -219,7 +220,7 @@ module fwd_top
         .start(start), .relu_en(relu_en), .enc_en(enc_en), .enc_up(enc_up), .enc_base(enc_base),
         .enc_blocks(enc_blocks), .enc_clips(enc_clips), .enc_drops(enc_drops),
         .enc_groups(enc_groups), .enc_lost(enc_lost), .ro_stalls(ro_stalls), .enc_pend_w(enc_pend_w),
-        .acc_over(e_acc_over),
+        .acc_over(e_acc_over), .ro_clocks_busy(ro_clocks_busy),
         .eng_clr(eng_clr), .busy(busy), .done(done), .acc_we_seen(acc_we_seen), .fires(fires), .phase(phase),
         .st_we(st_we), .st_addr(st_addr), .st_data(st_data),
         .o_req(o_req), .o_addr(o_addr), .o_data(o_data), .o_valid(o_valid), .words_loaded(words_loaded),
@@ -345,7 +346,7 @@ module fwd_top
         .o_req(ro_req), .o_addr(ro_addr), .o_addr_in(ro_addr_in), .o_valid(o_valid), .o_data(o_data),
         .m_valid(out_mvalid), .m_data(m_axis_result_tdata), .m_last(m_axis_result_tlast),
         .m_ready(m_axis_result_tready),
-        .busy(ro_busy), .sent(ro_sent));
+        .busy(ro_busy), .sent(ro_sent), .clocks_busy(ro_clocks_busy));
 
     assign m_axis_result_tvalid = out_mvalid && out_ok;
 

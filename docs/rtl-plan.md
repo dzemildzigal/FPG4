@@ -5159,3 +5159,112 @@ prediction is **forty seven**, and the next build measures it.
 | "request 15 asked for address 0, want 15" | the bench's request ordinal counted across two walks, so the second walk was checked against the first's |
 | "word 0 got 30 want 0" | the base is part of the answer's address, and I left it out of the monitor's model |
 | image one answering image nought's value | `tb_img_batch` still tied `base` to zero — **the join bench doing its job**, because the join is exactly what changed |
+
+## 5.71 THE WALK IS ELEVEN ADDRESSES AND NOT THIRTY FIVE. MEASURE THE IDLE BEFORE AIMING AT IT. BUILD 100. 2026-12-08
+
+**This build is an instrument and not a fix.** It changes no behaviour: one counter counts the clocks the walk itself
+spends, one register reports them, and the driver splits the idle into walk, stalls and remainder. The next build spends
+what this one measures.
+
+**Why it exists: my own plan's number does not survive its own descriptor arithmetic.** Since 5.63 the plan has said the
+walk is 175 clocks an image, 15 per cent of the run, and step 3 has been aimed at it. That 175 comes from the shape sweep's
+read-out slope of 5.000 clocks an address, multiplied by thirty five addresses. The descriptors say the addresses per image
+are
+
+| Layer | Outputs | Addresses walked, `N/4` |
+| :--- | -: | -: |
+| zero | 16 | 4 |
+| one | 16 | 4 |
+| two | 10, padded to 12 | 3 |
+| **one image** | | **11** |
+
+Eleven addresses at 5.000 clocks is **55 clocks, plus three walk handshakes at 6.9 is 76**: not 175. Thirty five addresses
+is 3.2 times the descriptor's own count, and I never multiplied that out. Two numbers in this log disagree and one build
+decides which:
+
+    hypothesis A  the walk is 76 clocks an image, so an overlap can win at most 76 clocks, 6.7 per cent
+    hypothesis B  the walk is 175 clocks an image, and the descriptors are not telling me the addresses per walk
+
+**The instrument.**
+
+| Address | Contents |
+| :--- | :--- |
+| `0x98` | clocks the walk was not idle since `clr`, counted inside `out_stream` |
+| `0x90` | already existed: clocks the encoder refused the walk |
+| `0xC8` | already existed: clocks the engine was idle |
+
+The three must add up: `0x98` plus `0x90` should be most of `0xC8`, and whatever is left is the layer boundary's arming and
+the flush. The driver prints the walk per image and its share of the idle.
+
+**Prediction on the record.**
+
+| Reading | Predicted |
+| :--- | -: |
+| walk clocks an image | **61**, which is eleven addresses at 5 clocks plus three armings of 2 |
+| the walk's share of the 261 idle clocks | **23 per cent** |
+| `0xC8` idle per image | unchanged at 261 |
+| everything else | unchanged: 8,810,000 clocks, 0.115 s, 120,000 of 120,000 exact |
+
+**Falsifier: the walk reads above 120 clocks an image**, which would mean hypothesis B, the plan's 175 was right, and the
+descriptors are being read differently by the engine than by me. In that case the overlap is worth 15 per cent and the ladder
+order stands. Below 120 and the ladder changes: the encoder waits and the boundary own the idle, and the overlap is a
+six per cent step rather than a fifteen per cent one.
+
+**Fault 41, which the tool caught while this was written.** The counter was first reset both in its own block and in the
+walk's main `always_ff` block — **the exact fault 38 that `check_drivers.py` was written for, made again in the same session
+by the same person.** `DRIVERS 1` named the two lines before the gate ran. The rule holds and the tool works: one register,
+one `always_ff` block, and the check runs before the push and not after the failure.
+
+## 5.72 THE BENCH THAT REPRODUCES THE BOARD. BUILD 101's INSTRUMENT. 2026-12-08
+
+**Fault 42, restated because this section exists to fix it.** The board reports 253 idle clocks an image and 248 of them are
+"the loop is busy and nothing is in the air". `tb_ro_join` reports 73 and `tb_img_batch` reports 12. Neither bench is
+mistaken: `tb_ro_join` ties the ring off, `tb_img_batch` feeds the engine's block port directly, and neither contains the
+path that turns a byte stream into tile memory. **A bench that ties off the resource which owns a cost measures zero for it,
+and a green gate then says the design is understood while seventeen and a half per cent of the run has never been run.**
+
+**What was built.** `rtl/tb/tb_board_path.sv`: `fwd_top` whole, driven the way `board/acc10k.py` drives the board, reading
+the board's own files at run time. It loads the store over the byte stream, writes the three descriptors, the bias and the
+ring registers, arms a batch, and prints the idle split.
+
+**What it reproduces, which is the point.**
+
+| Per image | Board, 256 images | Bench, 8 images |
+| :--- | -: | -: |
+| arithmetic | 881 | **881.0** |
+| no request | 248 | **248.0** |
+| encoder refusal | 6.0 | **6.0** |
+| ring wait | 3.0 | 21.0 |
+| idle total | 253 | 272.0 |
+
+Three of the five match exactly and the two that do not are the ring's fill being amortised over eight images instead of two
+hundred and fifty six.
+
+**Fault 43, which building it found, and it is a real fault in the design.** Five registers in `axil_regs` were never reset:
+`win_base_r`, `win_blk_r`, `win_n_r`, `img_n_r`, `acc_words_r`. `win_n_r` decides whether the bridge free runs, so
+`dma_bridge`'s `s_ready` is a function of an unreset register. **On silicon a flop powers up to nought, so the store load
+works before the driver writes the ring registers and has done for a year. In simulation those registers are X, `s_ready` is
+X, and the byte assembler deadlocks on its third block.** The design was relying on power-up state. They are in the `clr`
+reset list now. Rule: **a register is reset or it is a simulation trap**; "it works on silicon" is not evidence that it has a
+defined value.
+
+**Four of my own mistakes, each named by the bench within one run.**
+
+| Symptom | Cause |
+| :--- | :--- |
+| the store never loaded, `s_ready` X | the five unreset registers above, so a real design fault and not a bench one |
+| 1,674 clocks of walking, `w_left` X, nought words out | the descriptor index is `(word << 4) \| layer`, not a layer then three data words |
+| the engine ran thirty seven clocks an image and stopped | ring constants guessed instead of read: the base is **304**, `acc_words` is **3**, the encoder base is **892** |
+| ninety six beats demanded, forty eight sent | a beat carries two words since build 98, and the monitor counts beats |
+
+**What is NOT solved, and it is written down rather than hidden.** The bench deadlocks above ten images. At sixteen it stops
+with `layer_seq` in `S_WALK`, `want` low, the boundary quiet and the walk idle: the loop is waiting for `run_done`, and
+`forward_seq` never raises it because its `done` needs the final element's accumulator write, which never arrives. The hang is
+at the twelfth window of a twelve window ring, which is the first window reused after a wrap. **The board runs two hundred and
+fifty six images per batch thirty nine times per run and does not hang**, so either the bench differs from the board in the
+feed or the board is getting away with something the bench cannot. The gate therefore runs this bench at eight images, which
+passes and which is where the numbers above come from, and the deadlock is the next thing to chase.
+
+**The value, stated plainly.** Two hundred and forty eight clocks an image, seventeen and a half per cent of the run, are now
+reproducible in ninety seconds of simulation instead of a build and a board run. That is what makes the next three
+experiments free.

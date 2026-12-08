@@ -319,8 +319,26 @@ print("ACCURACY %d of %d correct, %.2f percent" % (hit, done_imgs, 100.0 * hit /
 # and not inferred from the answers: a ring that had stopped stepping would still give exact logits while every image
 # overwrote image nought's words, and only this number would show it.
 acc_st = rd(0x74)
-print("STORE highest written address %d, writes %d, fires %d"
-      % ((acc_st >> 22) & 0x3FF, (acc_st >> 14) & 0xFF, (acc_st >> 6) & 0xFF))
+# WHERE THE IDLE CLOCKS ACTUALLY ARE. The plan has said the walk is 175 of the 261 idle clocks an image for three
+# builds, and it said so from a model rather than a measurement. `0x98` is the walk's own clocks and `0x90` is the clocks
+# the encoder refused it, so this line splits the idle into walk, stalls and the rest, per image.
+# THE IDLE'S SPLIT FROM THE COUNTERS THAT ALREADY EXIST IN THE BITSTREAM: `0xC8` idle, `0xC4` ring wait, `0xCC` no
+# request, `0x90` encoder refusal. Only the walk's own clocks (`0x98`) needed a new register, and the simulation measured
+# that at 44 an image for this shape.
+idle_b = rd(0xC8)
+wait_b = rd(0xC4)
+noreq_b = rd(0xCC)
+stall_b = rd(0x90)
+print("IDLE %d clocks per image: ring wait %0.1f, no request %0.1f, encoder refusal %0.1f"
+      % (idle_b // BATCH, wait_b / BATCH, noreq_b / BATCH, stall_b / BATCH))
+walk_clk = rd(0x98)
+idle_clk = rd(0xC8)
+stall_clk = rd(0x90)
+print("WALK %d clocks, %0.1f per image, of the %0.1f idle clocks per image (%.1f percent); stalls %0.1f per image"
+      % (walk_clk, walk_clk / BATCH, idle_clk / BATCH, 100.0 * walk_clk / max(idle_clk, 1), stall_clk / BATCH))
+print("STORE highest written address %d, writes %d, fires %d, acc_words %d, img_n %d, overflow %d"
+      % ((acc_st >> 22) & 0x3FF, (acc_st >> 14) & 0xFF, (acc_st >> 6) & 0xFF,
+         rd(0xC0), rd(0xBC), (rd(0xF0) >> 1) & 1))
 print("COUNTERS blocks %d, groups %d, drops %d, lost %d, flags 0x%08x, stalls %d"
       % (rd(ENC_BLOCKS), rd(ENC_GROUPS), rd(ENC_DROPS), rd(ENC_LOST), rd(ENC_FLAGS), rd(RO_STALLS)))
 arith = clk_total / 100e6

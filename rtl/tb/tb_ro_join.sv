@@ -69,6 +69,7 @@ module tb_ro_join
   // HOW MANY IMAGES ONE START RUNS. One here, because this case file is one image. The batch rule that matters to this
   // join - one last beat per batch - is `batch_last_img`, and it is checked by build 83's silicon run reaching exactly one
   // hundred and forty four words for twelve images.
+  localparam int IMG_N_TB = 1;      // images in this bench's run
   logic [15:0]  img_n_tb   = 16'd1;
   logic         quiet;
 
@@ -132,6 +133,11 @@ module tb_ro_join
   assign enc_en     = e_enc;
   assign enc_up     = e_up;
 
+  logic [31:0]   ro_clocks_busy;  // the walk's own clocks
+  // THE IDLE'S OWN SPLIT, all of it measured by the design and none of it by a build. `rtl-plan` 5.71: the walk is 44 of
+  // 261 idle clocks an image, so something else owns 217 and it has never been named.
+  logic [31:0]   wait_cycles_w, idle_cycles_w, noreq_cycles_w;
+  int            walk_no_tb = 0;  // walks asked for, for the walk clock report
   logic [AW-1:0] acc_base_w;   // where the engine says this image's answers are
   logic          acc_over_w;
 
@@ -155,8 +161,8 @@ module tb_ro_join
     .acc_stats(acc_stats_dbg), .busy_cycles(busy_cycles), .wr_pulses(wr_pulses), .first_fire(),
     .bridge_bytes(bridge_bytes), .tick_eng(),
     .win_base({AW{1'b0}}), .win_blk({AW{1'b0}}), .win_n(5'd0), .win_start(img_done),
-    .win_credits(), .win_w(), .win_bcnt(), .ac_base_dbg(), .wait_cycles(), .idle_cycles(),
-    .noreq_cycles(), .tick32(), .last_run_at(), .done_at(),
+    .win_credits(), .win_w(), .win_bcnt(), .ac_base_dbg(), .wait_cycles(wait_cycles_w), .idle_cycles(idle_cycles_w),
+    .noreq_cycles(noreq_cycles_w), .tick32(), .last_run_at(), .done_at(),
     .fires(fires), .phase(phase_dbg), .acc_we_seen(acc_we_seen));
 
   // EVERY WRITE THE ENCODER MAKES, WITH ITS ADDRESS. A block that lands at the wrong address is invisible in the answer
@@ -228,7 +234,8 @@ module tb_ro_join
     .stall(enc_hold_w), .stalls(ro_stalls),
     .o_req(ro_req), .o_addr(ro_addr), .o_addr_in(ro_addr_in), .o_valid(o_valid), .o_data(o_data),
     .m_valid(m_valid), .m_data(m_data), .m_last(m_last), .m_ready(m_ready),
-    .busy(ro_busy), .sent(ro_sent));
+    .busy(ro_busy), .sent(ro_sent), .clocks_busy(ro_clocks_busy));
+  always @(posedge clk) if (!clr && ro_start) walk_no_tb <= walk_no_tb + 1;
 
   // ------------------------------------------------------------------ the reference, read from the case file
   int images;
@@ -499,6 +506,16 @@ module tb_ro_join
     $display("NOTE %s store writes %0d, bridge bytes %0d, busy clocks %0d", NAME, wr_pulses, bridge_bytes, busy_cycles);
 
     $display("");
+    // THE WALK'S OWN CLOCKS, PRINTED WHERE THE WALK LIVES. This bench is the real three layer model at the consumer's
+    // size, so these are the clocks silicon spends, and they cost ninety seconds of simulation instead of a build and a
+    // board run. The plan's "175 clocks an image" came from a single layer sweep times thirty five addresses; this bench
+    // prints `words 4` per layer, so one image walks eleven addresses and the walk cannot be 175 clocks.
+    $display("NOTE %s idle split over %0d images: idle %0d, of which the walk %0d, the ring %0d, no request %0d, encoder refusal %0d, unexplained %0d",
+             NAME, IMG_N_TB, int'(idle_cycles_w), int'(ro_clocks_busy), int'(wait_cycles_w), int'(noreq_cycles_w),
+             int'(ro_stalls), int'(idle_cycles_w) - int'(ro_clocks_busy) - int'(wait_cycles_w));
+    $display("NOTE %s walk spent %0d clocks over %0d walks, %0d words the last one, %0.1f clocks per image",
+             NAME, int'(ro_clocks_busy), walk_no_tb, int'(e_acc_words),
+             real'(ro_clocks_busy) / real'(IMG_N_TB));
     if (fails == 0) $display("%s PASS: %0d checks, 0 failures", NAME, checks);
     else            $display("%s FAIL: %0d checks, %0d failures", NAME, checks, fails);
     if (fails != 0) $fatal(1, "%s gate failed", NAME);
@@ -522,5 +539,6 @@ module tb_ro_join
     $display("%s FAIL: watchdog", NAME);
     $fatal(1, "%s: watchdog", NAME);
   end
+
 
 endmodule

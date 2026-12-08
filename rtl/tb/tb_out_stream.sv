@@ -48,6 +48,12 @@ module tb_out_stream
   logic        m_ready;                  // combinational, driven by the consumer below
 
   logic        busy;
+  logic [31:0] clocks_busy;   // the walk's own clocks, counted by the walker
+  // THE BENCH COUNTS THE SAME THING ITSELF, because a counter that is only compared with itself is not a check. The walker
+  // says how many clocks it was busy and this says how many clocks the bench saw it busy; over one walk with no clear in
+  // the middle they must agree.
+  int busy_seen = 0;
+  always @(posedge clk) if (!clr && busy) busy_seen++;
   logic [31:0] sent;
   logic        stall_in = 1'b0;      // the encoder is busy, so the walk holds its address
   logic [31:0] stalls_w;
@@ -63,7 +69,7 @@ module tb_out_stream
       .ends_packet(1'b1),
       .o_req(o_req), .o_addr(o_addr), .o_valid(o_valid), .o_data(o_data),
       .m_valid(m_valid), .m_data(m_data), .m_last(m_last), .m_ready(m_ready),
-      .busy(busy), .sent(sent));
+      .busy(busy), .sent(sent), .clocks_busy(clocks_busy));
 
   always #5 clk = ~clk;
 
@@ -187,6 +193,7 @@ module tb_out_stream
     int t_start = 0;
     lat = lat_v;
     nwords = 0; nlast = 0; t_last = 0; stall_expect = 0; reqs = 0; ready_mode = ready_v;
+    busy_seen = 0;
     @(negedge clk);
     clr = 1'b1;
     @(negedge clk);
@@ -201,6 +208,12 @@ module tb_out_stream
 
     checks++; if (nwords !== TOTAL) begin fails++; $display("FAIL %s %s: sent %0d words, want %0d", NAME, tag, nwords, TOTAL); end
     checks++; if (sent !== 32'(TOTAL)) begin fails++; $display("FAIL %s %s: the block counted %0d words, want %0d", NAME, tag, sent, TOTAL); end
+    // THE WALK'S OWN CLOCKS. Small enough slack for the arming clocks on each side of the walk.
+    checks++;
+    if (int'(clocks_busy) < busy_seen - 2 || int'(clocks_busy) > busy_seen + 2) begin
+      fails++;
+      $display("FAIL %s %s: the walk counted %0d of its own clocks, the bench saw %0d", NAME, tag, clocks_busy, busy_seen);
+    end
     checks++; if (nlast !== 1) begin fails++; $display("FAIL %s %s: tlast rose %0d times, want 1", NAME, tag, nlast); end
     checks++; if (busy !== 1'b0) begin fails++; $display("FAIL %s %s: the walker is still busy after the last word", NAME, tag); end
     // THE RATE. `budget` is clocks per address, and the bound is TOTAL_ADDR * budget plus ten clocks of arming and tail.

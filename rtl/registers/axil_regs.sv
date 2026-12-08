@@ -97,6 +97,7 @@ module axil_regs
     input  logic [31:0] ro_stalls,
     input  logic        enc_pend_w,  // is a finished block waiting for the write port
     input  logic        acc_over,    // sticky, the batch does not fit the accumulator store: `0xF0` bit 1
+    input  logic [31:0] ro_clocks_busy,  // clocks the read out walk itself spent: `0x98`
     output logic        eng_clr,
     input  logic        busy,
     input  logic        done,
@@ -263,6 +264,16 @@ module axil_regs
             for (int k = 0; k < LANES; k++) bias_d[k] <= '0;
             for (int i = 0; i < 16; i++) regs[i] <= '0;
             enc_base_r <= '0;
+            // FIVE REGISTERS THAT WERE NEVER RESET, and silicon hid it for a year. `win_n_r` decides whether the bridge
+            // free runs, so `s_ready` is a function of it; on silicon a flop powers up to nought and the store load works
+            // before the driver writes the ring registers, which is exactly what `board/acc10k.py` relies on. In
+            // simulation they are X, `s_ready` is X, and the byte assembler deadlocks on the third block. The bench is
+            // right and the design was relying on power-up state: `rtl-plan` 5.72, fault 43.
+            win_base_r  <= '0;
+            win_blk_r   <= '0;
+            win_n_r     <= '0;
+            img_n_r     <= '0;
+            acc_words_r <= '0;
         end else begin
             // BVALID IS HELD UNTIL BREADY. AXI requires it, and pulsing it for one clock drops the response
             // whenever the master is one cycle late. Measured on silicon: two of three hundred and seventy four store
@@ -476,6 +487,10 @@ module axil_regs
         // batch that does not fit its store is exactly the kind of thing that must be readable and not inferred.
         else if (ar_addr_q == 8'hF0)      s_axil_rdata = {8'd0, enc_drops[7:0], enc_clips[7:0], 6'd0, acc_over, enc_pend_w};
         else if (ar_addr_q == 8'h90)      s_axil_rdata = ro_stalls;
+        // THE WALK'S OWN CLOCKS. `0xC8` says how many clocks an image wastes; this says how much of that is the walk. The
+        // plan has said 175 of 261 for three builds on a model, and the descriptors say eleven addresses and not thirty
+        // five. One of the two numbers is wrong and this register decides which.
+        else if (ar_addr_q == 8'h98)      s_axil_rdata = ro_clocks_busy;
         else if (ar_addr_q == 8'hF4)      s_axil_rdata = enc_drops;
         else if (ar_addr_q == 8'hF8)      s_axil_rdata = enc_groups;
         else if (ar_addr_q == 8'hFC)      s_axil_rdata = enc_lost;

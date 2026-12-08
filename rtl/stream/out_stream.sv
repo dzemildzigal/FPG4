@@ -79,7 +79,13 @@ module out_stream
     // it off, and 25 us of that had no cause: no group was refused, so no number in the design could say whether the
     // wait was real or a measurement artefact. This counter is the cause. A stall costs exactly one of these clocks per
     // clock it holds, so `stalls` times 10 ns is the time the encoder took away from the read out, and nothing else.
-    output logic [31:0]             stalls
+    output logic [31:0]             stalls,
+    // THE WALK'S OWN CLOCKS SINCE `clr`. The run measures 261 idle clocks an image, and the plan has been aiming at that
+    // number for three builds on the strength of a model that says the walk is 175 of them. The model was built from a
+    // single layer sweep and applied to a three layer model, and the descriptors say one image walks eleven addresses and
+    // not thirty five. This counter is the measurement that settles it, and the overlap is not worth writing until it
+    // reads: a term that is not the term you are fixing spends a build and moves nothing.
+    output logic [31:0]             clocks_busy
 );
 
     // ------------------------------------------------------------------ the state
@@ -110,6 +116,7 @@ module out_stream
     logic signed [ACC_W-1:0] hold[LANES]; // the answer, held while it is sent
     logic [31:0]        sent_q;
     logic [31:0]        stalls_q;
+    logic [31:0]        busy_q;
     logic               last_packet;      // this walk ends the transfer, latched at `start`
 
     // NO MULTIPLY IN THIS BLOCK. `img_n * acc_words` is two variables, so the synthesiser built a DSP48 for it and the
@@ -163,6 +170,9 @@ module out_stream
             last_packet <= 1'b1;
             sent_q  <= 32'd0;
             stalls_q <= 32'd0;
+            // `busy_q` IS NOT CLEARED HERE. It has its own block below, and a register written by two `always_ff` blocks
+            // is fault 38: the synthesiser refuses it with MDRV-1 after the whole gate has passed. `check_drivers.py`
+            // named this line the first time it ran.
             for (int k = 0; k < LANES; k++) hold[k] <= '0;
         end else begin
             o_req <= 1'b0;                       // it is a one clock pulse, so it is cleared every clock and set below
@@ -280,6 +290,13 @@ module out_stream
 
     assign o_addr_in = req_in;
     assign busy  = (st != IDLE);
+
+    // ONE COUNT PER CLOCK THE WALK IS NOT IDLE, which is exactly the window the overlap can steal back.
+    always_ff @(posedge clk) begin
+        if (clr)                 busy_q <= 32'd0;
+        else if (st != IDLE)     busy_q <= busy_q + 32'd1;
+    end
+    assign clocks_busy = busy_q;
     assign sent   = sent_q;
     assign stalls = stalls_q;
 
