@@ -4855,3 +4855,87 @@ whether the out walker is still running.
 
 Two of those were already in the old message. The other four are the ones the next occurrence needs and the last one did not
 have, and the cost of them is six register reads on a path that only runs when something is already wrong.
+
+## 5.67 THE ENCODER'S PICK IS THE HEAD OF A ROTATING REGISTER. BUILD 97. 2026-12-08
+
+**The measurement this builds a fix for.** Build 96's worst path in the whole design was not arithmetic:
+
+| Reading, build 96, worst path | Value |
+| :--- | -: |
+| source | `u_enc/ci_reg[4]`, the encoder's five bit step counter |
+| destination | `u_enc/sel_reg[1][38]`, one bit of the pick mux's register |
+| delay | 9.533 ns, of which **8.817 ns route (92 per cent)** |
+| logic levels | **1** (a LUT4) |
+
+`pick[k] = val[ci + k]` is a sixteen to one multiplexer of forty eight bits for each quantiser, and `ci` selects it. So one
+five bit counter drove a couple of hundred LUT inputs spread over the die. **Same fault as the clear's fanout in 5.65, in a
+different block, and the same answer: do not make a wide mux chase a counter.**
+
+**The fix.** The values rotate. `val` shifts left by `QUNITS` on every quantising clock, so the values to be quantised are
+always at position nought and one, and the pick is a wire.
+
+    always_ff @(posedge clk) if (pv) for (int i = 0; i < LANES; i++) val[i] <= val[(i + QUNITS) % LANES];
+
+**The shift is by a constant, so it costs no multiplexer at all.** It is a re-wiring of the register's own inputs, and after
+`STEPS` shifts the register is back in its own order, so nothing is lost and nothing has to be restored before the next
+block loads. `ci` stays as the count of steps and no longer reaches any data path, which is why the two hundred loads and
+the path with them disappear.
+
+**The bench did not change, and that is the point.** `tb_enc_block` is the block's own contract: 128 blocks, 2,562 checks,
+both scale formats, including an injected failure that must be caught. It passed **unchanged** on the rotating version. A
+timing change that needs its behaviour bench edited is a behaviour change wearing a costume.
+
+**Fault 38: two `always_ff` blocks wrote one register, and the gate could not see it.** The rotation went into an
+`always_ff` of its own, above the walk's own block, which is where it reads best. Every bit of `val` then had two drivers.
+
+| Stage | Verdict |
+| :--- | :--- |
+| `pyslang` lint | **clean**: the code is legal SystemVerilog |
+| `tb_enc_block`, both formats | **pass**, 2,562 checks each: a bench compares answers and cannot see a driver |
+| `tb_fwd_engine`, `tb_fwd_model` | pass |
+| the full gate, 28 benches | **pass** |
+| synthesis | finished |
+| implementation | **`DRC MDRV-1` on 768 nets**, eleven minutes in, and no bitstream came back |
+
+The language says the last assignment in simulation order wins, so simulation agrees with itself. Synthesis does not agree
+with either of them. **Rule: one signal, one `always_ff` block, and no local tool but a text check can see the difference.**
+
+So the check is now local and it costs a second: `rtl/check_drivers.py` reads every `.sv` in the eight source directories,
+splits each file into its `always_ff` blocks by begin/end depth, collects the name on the left of every `<=`, and reports a
+name that appears in more than one block. It reports **0** on the tree and it reports the fault on a deliberately broken copy
+of `enc_block.sv`, which is the only test that says a checker is worth running.
+
+**The build, and one prediction of mine was wrong.**
+
+| | Build 96 | **Build 97** | Predicted |
+| :--- | -: | -: | :--- |
+| WNS at 100 MHz | +0.370 ns | **+0.808 ns** | +0.900 or better: **missed by 0.09** |
+| LUT6 | 9,884 | **10,357** | down 200 to 400: **FALSIFIED, it went up 473** |
+| flip flops | 10,282 | **10,278** | within 16: held |
+| block RAM, DSP | 31, 0 | **31, 0** | 31, 0 |
+| clocks an image | 881 | **881** | 881 |
+| wall time | 0.115 s | **0.115 s** | 0.115 s |
+| logits exact | 120,000 | **120,000 of 120,000** | 120,000 |
+
+**Why the area went up, stated as arithmetic and not as an excuse.** `val` had **one** source before: `v`, loaded on `start`,
+with the flip flop's own clock enable, which costs no LUT at all. It now has **two** sources: `v` on `start` and the rotated
+value on every quantising clock. Two sources means a 2:1 mux on **all 768 bits**, which is **768 LUT6**, and the 16-to-1 mux
+it replaced was about 480. So the lever traded 473 LUT6 for 0.44 ns.
+
+That is a fair trade on this device — 0.9 per cent of the LUT6 for 4.4 per cent of the period, with 43,000 LUT6 free — but it
+is not the trade I predicted, and the prediction was in writing before the build, which is the only reason it is worth
+anything.
+
+**The worst path is now real arithmetic, and it is the address of the memory.**
+
+| Reading, build 97, worst path | Value |
+| :--- | -: |
+| source | `u_seq/w_row_reg[2]`, the weight row address |
+| destination | `u_tile/u_w3/mem_reg_1/ADDRBWRADDR[14]`, the block RAM's address input |
+| delay | 8.090 ns, 5.311 ns route (66 per cent) |
+| levels | 7 (four carry chains, one LUT5, one LUT3, one LUT2) |
+
+That is the eleven bit add `w_row + n0 + k` arriving at a block RAM's address pin. **It is the shape of path that a faster
+clock pipelines and nothing else fixes**, which changes what step 5 of the ladder is: not a fanout, not a mux, but one
+register between the sequencer's address add and the memory, and the walk has to tolerate the extra clock of latency that
+register costs.

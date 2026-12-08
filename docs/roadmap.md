@@ -210,7 +210,7 @@ costs 0.001 s for the whole run, which is one arm and one poll.
 | 2 | no fill clock: the closing fire presents the next group's first read | **1,142** | **0.115 s** | **86,712** | 121 LUT6, 35 flip-flops, 0.486 ns of slack, measured | **done**: the prediction was 1,139 clocks, and the three that remain are one per layer |
 | 3 | interleave, 4 images in flight | 875 | 0.0885 s | 113,047 | regions and a sequencer change, no new memory | above 1,000 clocks with 4 in flight |
 | 4 | two rows | 438 | 0.0448 s | 223,455 | about 2,600 LUT6, one more read port, a second accumulator set | above 520 clocks |
-| 5 | clock 125 MHz | 438 | 0.036 s | 277,767 | TWO clocks and a crossing on the register interface, and about 1 ns off the tile memory's clock to the lane (5.65) | WNS below 0 at 8.0 ns |
+| 5 | clock 125 MHz | 438 | 0.036 s | 277,767 | two clocks and a crossing on the register interface, and one register between the sequencer's address add and the tile memory (`rtl-plan` 5.67) | WNS below 0 at 8.0 ns |
 | 6 | four rows, encoder 4 values a clock, walk 2 clocks | 219 | 0.0185 s | 539,990 | about 5,200 LUT6 more, the encoder redesign | above 260 clocks |
 
 Step 6 reaches 540,000 images per second at 125 MHz and 437,000 at 100 MHz. I treat 17,500 LUT6 and about 540,000 images per
@@ -236,11 +236,11 @@ a fast walk and a fast encoder. The fixture does not show this, which is why the
 100 MHz is the project setting, and it was Dzemo's decision. 125 MHz needs a period of 8.0 ns, so every routed path above 8.0 ns
 stands in its way, and **build 95 changed which paths those are** (`rtl-plan` 5.65).
 
-| Path, build 95 | Delay | Where it lives |
+| Path, build 97 | Delay | Where it lives |
 | :--- | -: | :--- |
-| AXI read address into the interconnect | 8.805 ns | the interconnect's clock, not the datapath's |
-| tile memory clock to a lane register | 8.995 ns | the datapath |
-| encoder window to its scale | 9.030 ns | the datapath |
+| the weight address add into the tile memory | **8.090 ns** | the datapath, and the one that argues with 125 MHz |
+| the encoder window to its scale | 9.030 ns in build 96 | the datapath |
+| AXI read address into the interconnect | 8.805 ns in build 96 | the interconnect's clock, not the datapath's |
 
 The first one does not need a faster clock at all: it is an address crossing a switch, and the switch can stay at 100 MHz while
 the datapath runs at 125. **So step 5 is two clocks and a small crossing on the register interface, not a pipeline through the
@@ -407,8 +407,9 @@ dependency on training.
 | 1 | shape sweep on build 93 | **done 2026-12-08**: twenty shapes, 1.0000 and 6.0000, residual nought (`rtl-plan` 5.63) | none |
 | 2 | ~~step 1: 16 bit counters, one transfer~~ | **done in build 94: 0.119 s, 84,374 images per second, 120,000 of 120,000 exact** | 94 |
 | 3 | ~~the clear fanout, before anything else~~ | **done in build 95: +0.856 ns, seven more flip-flops, no LUT6, answers unchanged** | 95 |
-| 4 | step 2: no fill clock | chip clocks 1,139, give or take 5 | 96 |
-| 5 | step 3: interleave, bench first at the 4 block size | 1,000 clocks or fewer with 4 images in flight | 97 to 99 |
+| 4 | ~~step 2: no fill clock~~ | **done in build 96: 1,142 chip clocks, 0.115 s, 86,712 images per second** | 96 |
+| 4b | ~~the encoder's pick counter, which was the worst path and sits at the layer boundary~~ | **done in build 97: +0.808 ns, the encoder is out of the worst ten, 473 LUT6 spent, clocks did not move** | 97 |
+| 5 | step 3: interleave, bench first at the 4 block size | 1,000 clocks or fewer with 4 images in flight | 98 and up |
 | 6 | T0 and T1: the encoder with interval 4, the tile encoder | benches, then 4 clocks an address on silicon | 100 and up |
 | 7 | T2 and T3: backward GEMMs, softmax in fabric | `dW`, `dA` and `dZ` bit exact | |
 | 8 | step 4: two rows | 520 clocks or fewer | |

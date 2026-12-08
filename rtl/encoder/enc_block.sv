@@ -99,9 +99,18 @@ module enc_block
     // block's own arithmetic in one clock. Measured on the first version: nine point four five nanoseconds over
     // sixteen levels, worst path `val_reg[7][0]` to `u_quant/r_high_reg/D`, sixty nine failing endpoints. One register
     // in front of the blocks takes the mux out of that path.
-    // THE MUX IS BOUNDED BY A LOOP OVER THE LEGAL POSITIONS. `val[ci + k]` looks the same and is not: synthesis cannot
-    // prove that `ci + k` stays under LANES, so it builds a sixteen to one multiplexer for every quantiser instead of an
-    // eight to one. The same mistake on the maximum units cost 1,120 LUT6 before it was found.
+    //
+    // LEVER ELEVEN: THE PICK IS THE HEAD OF THE REGISTER, NOT A SIXTEEN TO ONE MUX OF IT.
+    //
+    // Build 96 measured `pick` as the worst path in the whole design: `ci_reg[4]` to `sel_reg[1][38]`, 9.533 ns, of which
+    // 8.817 ns was ROUTE, with one LUT as the only logic on it. One five bit counter drove a couple of hundred LUT inputs
+    // spread over the die. That is the same fault as the clear's fanout in section 5.65 and it gets the same answer: do not
+    // make a wide mux chase a counter.
+    //
+    // The values rotate instead. `val` shifts left by `QUNITS` on every quantising clock, so the values to be quantised are
+    // ALWAYS at position nought and one, and the pick is a wire. **The shift is by a constant, so it costs no multiplexer at
+    // all**: it is a re-wiring of the register's own inputs. `ci` stays as the count of steps and no longer reaches any
+    // data path, which is why the fanout that was the worst path disappears with the mux.
     logic signed [ACC_W-1:0] pick[QUNITS];
     logic signed [ACC_W-1:0] sel[QUNITS];
     logic                    picks[QUNITS];
@@ -110,13 +119,8 @@ module enc_block
 
     always_comb begin
         for (int k = 0; k < QUNITS; k++) begin
-            pick[k]  = '0;
-            picks[k] = 1'b0;
-            for (int p = 0; p < STEPS; p++)
-                if (ci == 5'(p * QUNITS)) begin
-                    pick[k]  = val[p * QUNITS + k];
-                    picks[k] = val_s[p * QUNITS + k];
-                end
+            pick[k]  = val[k];
+            picks[k] = val_s[k];
         end
     end
 
@@ -131,6 +135,7 @@ module enc_block
             pv_d <= pv;
         end
     end
+
 
     // ------------------------------------------------------------------ the steps, each an existing block
     scale_snap #(.FMT(FMT)) u_snap (
@@ -187,6 +192,19 @@ module enc_block
                 for (int k = 0; k < QUNITS; k++) p_q[co + k] <= pq[k];
                 co <= co + 5'(QUNITS);
                 for (int k = 0; k < QUNITS; k++) if (pclip[k]) clip_q <= 1'b1;
+            end
+
+            // THE ROTATION. A shift by a constant is wiring, and after `STEPS` of them the register is back in its own
+            // order, so nothing is lost and nothing has to be restored before the next block loads.
+            //
+            // IT LIVES IN THIS BLOCK AND NOT IN ONE OF ITS OWN. Written as a second `always_ff` it gave every bit of `val`
+            // two drivers, and simulation resolved that one way while synthesis refused it: build 97 died in
+            // implementation with `DRC MDRV-1` on 768 nets after passing the gate, because `tb_enc_block` compares
+            // answers and cannot see a second driver. The two assignments cannot collide: `pv` is only true in QUANT and
+            // `start` only in IDLE.
+            if (pv) for (int i = 0; i < LANES; i++) begin
+                val[i]   <= val[(i + QUNITS) % LANES];
+                val_s[i] <= val_s[(i + QUNITS) % LANES];
             end
 
             case (st)
