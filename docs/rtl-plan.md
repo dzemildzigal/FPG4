@@ -5515,3 +5515,56 @@ a pending walk is never more than one image old and its region cannot be written
 **Measured cost of the failed attempt.** No build. The bench caught all three faults, which are 47 (a gate that makes the
 thing safe also removes the thing), 48 (with N contexts the pointers step by N), and 49 (a loop that acts before it is
 told to start). The RTL was reverted to `4e73d5d` and the gate re-run green at 29 benches before this section was written.
+
+### 5.75 S2a: what it cost, what it found, and where it stopped
+
+I built S2a twice and took it out twice. The tree is at S1 (`4e73d5d`), verified green, and this section records the
+faults so that the next attempt starts from facts.
+
+**What S2a was meant to be.** Two contexts in the layer loop, the seven run fields held per context, the pointers inside
+the engine stepping per image, and the schedule still serial. The proof that it is right: every number identical to S1.
+That proof is what made it worth building: a structure change with no behaviour change has one failure signature, and it
+is impossible to argue with.
+
+**What it reached.** In the last attempt the whole gate passed except `tb_board_path`: 260 images exact, every walk base
+correct, every region correct, `tb_layer_seq`, `tb_fwd_engine`, `tb_fwd_model` green. `tb_board_path` deadlocked at
+twenty one thousand clocks with one image written of sixteen.
+
+**The faults, in the order the bench found them.**
+
+| # | What I did | What it did | The rule it adds |
+| :-- | :-- | :-- | :-- |
+| 47 | put `quiet` into the run's ready test | removed the overlap it was protecting: arithmetic and the walk took turns | a gate that makes a thing safe can also remove the thing |
+| 48 | stepped a context's image by one, then by the next unissued image | a pair ran one image twice and skipped another | with N contexts in rotation the step is N |
+| 49 | filled the contexts on the clock `clr` released | image nought issued before any start | a loop must not act before it is told to start |
+| 50 | tied `quiet` high in `tb_layer_seq` | the bench took a run on the walk's last clock, before the owning context drained | a bench that models a boundary must model the drain |
+| 51 | did not model `seq_busy` in the bench | the bench sampled an offer while a walk was in flight | the bench must model every term of the handshake |
+| 52 | baked the rotation step in as two | correct for a batch, wrong for a one image start: image two's answers landed in image three's region | a step that depends on the batch is not a constant |
+| 53 | wrote `AW'(region + step)` | the cast widened the sum, so the wrap at four regions vanished and the base ran to sixty four | a cast widens the expression it wraps: wrap first, widen after |
+| 54 | changed the ring wrap test from `==` to `>=` | with `win_n` zero, which means the ring is off, the test fired every image and every image read image nought's activations | a wrap test must ask first whether the ring exists |
+| 55 | left `r_last` following the descriptor address | with two contexts the address moves while a run is in flight, so a last layer reported as a middle one, `img_done` never rose, and the ring stopped returning windows | a field the machine acts on at the end of a run is latched at the start of that run |
+| 56 | printed an unpacked array with `%0d` | the formatter dropped the whole line, so the stall snapshot printed one line of five and the four that name the cause vanished | a diagnostic must be run at least once, because a bad formatter removes the line silently |
+
+**Where it stopped, named precisely.** After fault 55 the deadlock moved and did not go away. The last state the snapshot
+printed: context zero in the walk state waiting for `run_done`, context one offering its last layer, `ready` low because
+the sequencer still says busy, twelve ring credits free, and the sequencer neither running nor writing, waiting for its
+last accumulator write. One run of image two starts and its sequencer never closes. `tb_board_path` is the only bench that
+catches it, because it is the only one that drives the whole path with the real ring, the real store and the real
+descriptor table.
+
+**Why I took it out instead of leaving it in.** The tree must stay at a state that is verified. S2a is not verified, and
+a half built scheduler in the tree would poison every later measurement, including a board build.
+
+**What the next attempt needs.** The four rules of 5.74 stand. Two things are now known to be missing from them:
+
+1. **The sequencer's closing condition is where the remaining deadlock lives.** `forward_seq` clears `running` when the
+   last element is reached and clears `busy` only when the last accumulator write lands. A run that never reaches a
+   closing element leaves `busy` high forever, and `ready` then blocks every other context. Before S2c, the sequencer
+   needs a counter or a flag that says how many closings it expects, so a missing one is a named fault and not a hang.
+   `rtl-plan` 5.74 rule one says a watchdog counts clocks; the sequencer needs the same idea inside itself.
+2. **`acc_base` inside `forward_seq` is a live wire and not a latched value.** `addr_c` adds it on the clock of the
+   closing fire, so a run whose activation base moves while it is in flight writes to a moving address. With one context
+   the base could not move during a run. With two it can, and this must be latched at the start like the seven fields.
+
+**The cost.** No build. Eleven faults with their rules, four of which were in the benches and not in the RTL, and a
+verified tree at the end of it.
