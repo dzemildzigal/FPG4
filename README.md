@@ -84,7 +84,7 @@ One seed takes about 5,400 s on MNIST-1D and about 890 s on MNIST, measured on t
 RTL. The simulation and the build need Vivado 2024.1 on Windows. From `rtl/`:
 
 ```
-gate.bat                                  # compiles every source and runs the 25 benches. Prints GATES DONE or GATES FAILED
+gate.bat                                  # compiles every source and runs the 26 benches. Prints GATES DONE or GATES FAILED
 vivado -mode batch -source bd_top.tcl     # builds fwd.bit and fwd.hwh
 ```
 

@@ -4284,3 +4284,48 @@ against one item of it.** The collector was written for one group every six cloc
 Build 92 restores the build 90 text of `out_stream` exactly. It measures the same numbers: WNS **+0.889 ns**, 9,645 LUT,
 10,050 flip-flops, 31 block RAM, **0 DSP**, eight encoder blocks, 128 of 128 three layer logits exact, twelve of twelve in a
 batch, and the full test set at **120,000 of 120,000 exact, 9,689 of 10,000 right, 96.89 percent, 0.5 s**.
+
+### The read out walk at five clocks an address, and the bench that had to come first
+
+The walk from the accumulator store to the AXI-Stream took six clocks an address: ask, wait for the answer, send four
+words. The ask state cost a whole clock doing nothing, so build 93 issues the next request on the clock the last word of
+the previous address leaves. That is one clock, not two: a deeper pipeline asks for the next address while the previous
+words are still going out, and its group arrives inside the window where the collector is sealed for the encoder.
+
+| Reading, one image, three layers | Build 92 | Build 93 |
+| :--- | -: | -: |
+| clocks per address, bench | 9.00 | **5.27** |
+| idle clocks per image, silicon | 365 | **261** |
+| of which nothing was pending | 360 | **256** |
+| arithmetic clocks per image | 913 | 913 |
+| three layer logits | 128 of 128 | **128 of 128** |
+| encoder blocks, groups | 8, 32 | **8, 32** |
+| whole test set | 120,000 of 120,000 | **120,000 of 120,000**, 96.89 percent, 0.4 s |
+| WNS, LUT, flip-flops | +0.889, 9,645, 10,050 | +0.756, 9,730, 10,191 |
+
+**THE BENCH CAME FIRST AND IT EARNED ITS KEEP.** `tb_ro_join` could not see the fault that made build 91 wrong, so before a
+single second was spent on a build, the join bench was given a case with a layer of sixty four outputs: sixteen groups, four
+encoder blocks, and a third layer that reads all four. That case found two faults in the first hour, and both would have cost
+a twelve minute build each:
+
+**Fault 25, the bias wore its neighbour's address.** Once a request is in the air while the previous address is still being
+sent, the address whose words are on the wire and the address whose answer is arriving are different. `o_addr_in` feeds the
+bias adder and it followed the words, so every answer of the sixty four output layer was biased with the next address's
+bias. The narrow bench printed `17907` where the model says `17963`, and every one of the sixteen logits was off by a few
+counts. **A value a walk writes through is latched for that walk** (paid for three times already) and this is its fourth
+outing in a new dress: the address that belongs to an answer must be the address of the REQUEST, and the block therefore
+carries `req_in`, its own register, advanced when the request goes out.
+
+**Fault 26, the walk waited for an answer nobody had asked for.** When the encoder refused the early request, the walk left
+the send state with nothing in the air and waited forever. The wide bench stopped half way through the sixteen address
+layer: `ro_sent 32`, `ro_addr 3`, not busy, not quiet. The send state now has three exits and not two: an answer in hand
+carries on, a request in the air waits for it, and neither means the ask state.
+
+**AND THE BENCH STATES THE LIMIT.** At four clocks an address the group lands two clocks after the request, inside the
+window where the collector is sealed for the encoder, and the collector refuses it. Four values are gone and no counter
+mentions the loss, because the collector counts a refusal and the walk never made one. Reaching four clocks needs a holding
+slot in the collector. The walk stays at five until that slot exists, and `python/model3_wide.py` is the case that will prove
+it.
+
+**The second output bank is not worth building.** It buys eighteen clocks an image, one and a half per cent. The walk bought
+a hundred and four, eight per cent, and cost no memory at all.

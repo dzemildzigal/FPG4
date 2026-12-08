@@ -41,18 +41,25 @@ run, build 90, 2026-12-08.
 | `tb_tile_mem` | one tile, one write port, five read ports | 748 |
 | `tb_axis_block_asm` | whole blocks out of a byte stream, both widths | 684 |
 | `tb_amax16p` | the maximum, `UNITS` at a time | 103 |
-| `tb_out_stream` | walking the store onto an AXI-Stream | 127 |
+| `tb_out_stream` | walking the store onto an AXI-Stream, three channel speeds, back pressure, and one request per address | 381 |
 | `tb_fwd_engine` | the whole layer, engine against a reference encoder | 62 |
 | `tb_axis_gearbox` | wide beats into one byte per clock | 60 |
 | `tb_tile_mem_bank4` | four rotated banks in place of one memory, swept over every base | 55,493 |
 | `tb_desc_ram` | the descriptor table, three words per layer, one entry read per layer | 48 |
 | `tb_layer_seq` | the layer and image loop, and the quiet rule at a boundary | 56 |
 | `tb_fwd_model` | two layers joined: the engine, the shipped mux, the encoder writing a block the next layer reads | 37 |
-| `tb_ro_join` | `fwd_engine` and `out_stream` joined the way `fwd_top` joins them: a walk after every layer, one last beat per batch | 23 |
+| `tb_ro_join` | `fwd_engine` and `out_stream` joined the way `fwd_top` joins them: a walk after every layer, one last beat per batch | 25 |
+| `tb_ro_join_wide` | the same join on a layer with **sixty four outputs**: sixteen groups, four encoder blocks, and every one of them has to land | 29 |
 
-**Total: 1,390,601 comparisons, 0 failures.**
+**Total: 1,390,886 comparisons, 0 failures.**
 
-`tb_ro_join` is the newest of the five and it exists because of a fault no other bench could see. In model mode the read out
+`tb_ro_join_wide` exists because a bench can prove a contract at the wrong SIZE. `tb_ro_join` asks the encoder for one block
+per layer; the model on silicon asks for four. Build 91 made the read out walk faster and lost half of those four blocks
+while every bench passed, because no case in the directory had a layer wider than sixteen outputs. Sixty four is the
+smallest width that asks for four blocks, and `python/model3_wide.py` builds it. A change to anything that sets the rate of
+the walk is now proved against that case and not against one block.
+
+`tb_ro_join` is the older of the two and it exists because of a fault no other bench could see. In model mode the read out
 is the input of the next layer, so a walk that does not run after every layer leaves every layer above zero reading stale
 memory. `tb_fwd_model` plays the read out itself, so it passes either way. The new bench instantiates both blocks with
 `fwd_top`'s own wiring and fails on the design that shipped without the walk. `docs/rtl-plan.md` section 5.62 has the

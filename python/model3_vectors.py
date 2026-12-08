@@ -4,6 +4,15 @@ model3_vectors.py: the vectors for a two layer model, where layer two reads what
 Run from python/:  uv run python model3_vectors.py
 Writes ../rtl/tb/vec_model_store.txt and ../rtl/tb/vec_model.txt
 
+Run from python/:  uv run python model3_vectors.py --n2 64 --out vec_model64
+Writes ../rtl/tb/vec_model64_store.txt and ../rtl/tb/vec_model64.txt
+
+WHY THERE IS A SECOND WIDTH. The encoder turns sixteen answers into one block, so a layer with sixteen outputs gives the
+collector ONE block. The model on silicon gives it four, sixty four answers at sixteen groups, and the build that made the
+read out walk faster lost half of those four without a single counter noticing. A bench whose case file only ever asks for
+one block cannot see that. Sixty four outputs is the smallest width that asks for four blocks, so it is the width the join
+bench runs as its second case.
+
 WHY THIS FILE EXISTS. `fwd_vectors.py` proves one layer. One layer cannot show whether the engine hands its own answer
 to the next layer, which is the whole point of the encoder and of the per layer descriptor. Here layer one writes sixteen
 answers, the encoder turns them into one block, layer two reads that block, and the expected logits are computed by the
@@ -25,6 +34,7 @@ of activations has a different maximum, so a scale read from the wrong block cha
 by two to the power n, so the sixteen outputs do not look alike.
 """
 import pathlib
+import sys
 
 import numpy as np
 
@@ -36,7 +46,16 @@ FMT = F.FMT
 
 # THE SHAPE. 784 = 49 blocks of sixteen, which is one MNIST image and the narrow model's first layer.
 K1, N1 = 784, 16
-K2, N2 = 16, 16
+# THE SECOND LAYER'S WIDTH IS THE ONE KNOB, and sixteen is the width the first case file was proved at. Sixty four is four
+# encoder blocks, which is what the model on silicon asks for.
+N2 = 16
+OUT_NAME = "vec_model"
+for _i, _a in enumerate(sys.argv):
+    if _a == "--n2" and _i + 1 < len(sys.argv):
+        N2 = int(sys.argv[_i + 1])
+    if _a == "--out" and _i + 1 < len(sys.argv):
+        OUT_NAME = sys.argv[_i + 1]
+K2 = 16
 IMAGES = 1
 
 # THE POINTS OF THE TWO ENCODINGS. These are fixed by the input data, exactly as the training loop fixes them.
@@ -52,7 +71,11 @@ P_W2  = 40          # the weights of layer 2
 AC1_BASE  = 0
 WC1_BASE  = AC1_BASE + K1 // 16                        # 49
 ENC1_BASE = WC1_BASE + (K1 // 16) * N1                 # 833
-WC2_BASE  = ENC1_BASE + 1                              # 834
+# WHERE LAYER TWO'S WEIGHTS GO. The sixteen output case keeps the address the proven case file already uses, because two
+# benches were measured against it. The wide case reserves the WHOLE accumulator span first, so that no weight block sits
+# under a live accumulator write: sixty four answers are sixteen addresses, and sixteen weight blocks starting one address
+# after the accumulator base would be read and overwritten in the same stretch of the run.
+WC2_BASE  = ENC1_BASE + (1 if N2 == 16 else N2 // 4)
 # LAYER 2 READS WHAT LAYER 1 WROTE, so its activation base IS the encoder's base.
 AC2_BASE  = ENC1_BASE
 
@@ -141,7 +164,8 @@ def main():
         for n in range(N2):
             lines.append(f"{addr} {w2s[kb, n]:d} " + " ".join(str(int(c)) for c in w2c[kb * 16:(kb + 1) * 16, n]))
             addr += 1
-    (OUT / "vec_model_store.txt").write_text("\n".join(lines) + "\n")
+    store_blocks = addr
+    (OUT / f"{OUT_NAME}_store.txt").write_text("\n".join(lines) + "\n")
 
     # ------------------------------------------------------------------ the case file
     # ONE FIELD PER COLUMN AND NO PUNCTUATION, because `$fscanf` reads bare numbers on this flow.
@@ -150,8 +174,11 @@ def main():
     #   word bias0 bias1 bias2 bias3                                   one line per bias word
     #   the expected logits, sixteen of them, one line
     out = [f"{IMAGES}"]
-    out.append(f"{K1//16} {N1} {IMAGES} {AC1_BASE} {WC1_BASE} {ENC1_BASE} {BIAS1_BASE} 1 {P_1} 1 1 0 0")
-    out.append(f"{K2//16} {N2} {IMAGES} {AC2_BASE} {WC2_BASE} 0 {BIAS2_BASE} 1 {P_2} 0 0 0 1")
+    # THE STRIDE FIELD IS ADDRESSES, FOUR ANSWERS TO AN ADDRESS, and the descriptor word below carries the same number. It
+    # said one here and four in the word, and nothing read this line until the join bench started counting its own
+    # expectations from it. Measured: the bench asked for one group where the design owed four.
+    out.append(f"{K1//16} {N1} {IMAGES} {AC1_BASE} {WC1_BASE} {ENC1_BASE} {BIAS1_BASE} {N1//4} {P_1} 1 1 0 0")
+    out.append(f"{K2//16} {N2} {IMAGES} {AC2_BASE} {WC2_BASE} 0 {BIAS2_BASE} {N2//4} {P_2} 0 0 0 1")
     # THE SAME TWO ENTRIES PACKED INTO THE THREE WORDS THE HARDWARE STORES. The bench writes exactly these, so a wrong
     # field position in `desc_t` fails here and not in a build.
     # THE STRIDE IS IN ADDRESSES, FOUR ANSWERS TO AN ADDRESS. It was written as one, and one address per image is what
@@ -167,13 +194,17 @@ def main():
     # the encoder was fed what the model says it was fed.
     out.append(" ".join(str(int(v)) for v in y1[0]))
     out.append(" ".join(str(int(v)) for v in y2[0]))
-    (OUT / "vec_model.txt").write_text("\n".join(out) + "\n")
+    # THE LAST LINE IS THE SIZE OF THE STORE, so the bench that loads the file can check what it loaded without a constant
+    # that has to be kept in step with this file by hand.
+    out.append(f"{store_blocks}")
+    (OUT / f"{OUT_NAME}.txt").write_text("\n".join(out) + "\n")
 
-    print(f"store blocks {addr}, of which the encoder writes one at {ENC1_BASE}, so the file holds {addr - 1}")
+    print(f"store blocks {store_blocks}, of which the encoder writes {N2 // 4} at {ENC1_BASE}, so the file holds {store_blocks - N2 // 4}")
     print(f"layer 1 accumulator range {acc1.min()} .. {acc1.max()}")
     print(f"layer 1 after bias and ReLU {y1.min()} .. {y1.max()}")
     print(f"the encoded block, scale code {int(es1[0,0])}, codes {[int(c) for c in e1[0]]}")
     print(f"layer 2 logits {[int(v) for v in y2[0]]}")
+    print(f"encoder blocks {N2 // 16}, groups {N2 // 4}: layer one writes one block of sixteen answers, layer two writes {N2 // 16}")
 
 
 def desc_words(kb, n, m, ac, wc, enc, bias, stride, pe, relu, enc_en, enc_up, last):

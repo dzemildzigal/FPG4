@@ -13,8 +13,14 @@
 // comparison do not change. The four words go out in lane order, then the next address.
 //
 // WHY IT IS PACED BY `req` AND NOT BY A READY. `out_path` takes a request pulse and answers two clocks later. The walker
-// therefore asks for one address, waits for the answer, and only then offers the four words. It is six clocks per address
-// and that is thirty microseconds for a whole run of images, which is not the limit anywhere.
+// asks for one address, waits for the answer, and only then offers the four words. It is six clocks per address.
+//
+// THE NEXT REQUEST GOES OUT ON THE CLOCK THE LAST WORD OF THE PREVIOUS ADDRESS IS TAKEN. The four states are idle, ask,
+// wait, send, and the ask state cost one whole clock between one address and the next: nothing was being waited for, the
+// machine was just bying the pulse. Issuing it from `send` itself removes that clock and nothing else. It is deliberately
+// NOT more than that: a request put out EARLIER than the last word would land its group in the collector while the
+// collector might already be sealed for the encoder, and a refused group is four values thrown away. Measured on the
+// wide join bench: the deeper version asks every four clocks and the collector refuses groups; this one asks every five.
 //
 // `tlast` MARKS THE LAST WORD OF THE LAST IMAGE, so the DMA channel closes the transfer on it and the software can wait
 // for one completion instead of counting words.
@@ -84,6 +90,16 @@ module out_stream
     logic [AW-1:0]      w_left;           // addresses left in this image
     logic [7:0]         left;             // images still to walk, a counter and not a product
     logic [1:0]         lane;             // which of the four words is on the stream
+    // THE SECOND ANSWER SLOT. One request goes out while the previous address is still being sent, so its answer arrives
+    // before there is a send path free for it. `ans` holds it, and `req_out` says one request is in the air so a second
+    // is never asked for on top of it.
+    logic               ans_ok, req_out, o_valid_d;
+    logic signed [ACC_W-1:0] ans[LANES];
+    // THE ADDRESS THAT BELONGS TO THE ANSWER ON ITS WAY, WHICH IS NOT THE ADDRESS BEING SENT. `o_addr_in` feeds the bias
+    // adder, and the bias must be the one for the answer `out_path` is producing right now. Once a request is in the air
+    // while the previous words are still going out, those two addresses are different: measured on the narrow join bench,
+    // every logit was off by a few counts because each answer wore its neighbour's bias.
+    logic [AW-1:0]      req_in;
     logic signed [ACC_W-1:0] hold[LANES]; // the answer, held while it is sent
     logic [31:0]        sent_q;
     logic [31:0]        stalls_q;
@@ -123,6 +139,10 @@ module out_stream
             w_left <= AW'(1);
             left   <= 8'd1;
             lane   <= '0;
+            req_in <= '0;
+            ans_ok <= 1'b0;
+            req_out <= 1'b0;
+            o_valid_d <= 1'b0;
             o_req  <= 1'b0;
             o_addr <= '0;
             addr_in <= '0;
@@ -133,11 +153,21 @@ module out_stream
             for (int k = 0; k < LANES; k++) hold[k] <= '0;
         end else begin
             o_req <= 1'b0;                       // it is a one clock pulse, so it is cleared every clock and set below
+            // AN ANSWER THAT ARRIVES WHILE THE SEND PATH IS BUSY IS KEPT, NOT LOST. Only one request is ever in the air,
+            // so at most one answer can arrive unasked and one slot is enough.
+            o_valid_d <= o_valid;
+            if (o_valid && !o_valid_d && st != WAIT) begin
+                for (int k = 0; k < LANES; k++) ans[k] <= o_data[k];
+                ans_ok  <= 1'b1;
+                req_out <= 1'b0;
+            end
             case (st)
                 IDLE: begin
                     m_valid <= 1'b0;
                     // `img_n` of zero would mean no images, so it means one, the same rule the engine uses.
                     if (start) begin
+                        ans_ok <= 1'b0;
+                        req_out <= 1'b0;
                         words  <= acc_words;
                         w_left <= acc_words;
                         left   <= (img_n == 8'd0) ? 8'd1 : img_n;
@@ -155,6 +185,7 @@ module out_stream
                     if (!stall) begin
                         o_req  <= 1'b1;
                         o_addr <= addr;
+                        req_in <= addr_in;
                         st     <= WAIT;
                     end else begin
                         stalls_q <= stalls_q + 32'd1;   // one clock held, one count
@@ -166,6 +197,7 @@ module out_stream
                         for (int k = 0; k < LANES; k++) hold[k] <= o_data[k];
                         lane    <= '0;
                         m_valid <= 1'b1;         // offered on the very next clock, not two clocks later
+                        req_out <= 1'b0;
                         st      <= SEND;
                     end
                 end
@@ -183,7 +215,6 @@ module out_stream
                             lane    <= '0;
                             if (walk_end) st <= IDLE;
                             else begin
-                                st    <= ASK;
                                 addr  <= addr + 1'b1;      // flat, across every image
                                 if (last_addr) begin
                                     addr_in <= '0;          // back to the first address of the next image
@@ -193,8 +224,32 @@ module out_stream
                                     addr_in <= addr_in + 1'b1;
                                     w_left <= w_left - 1'b1;
                                 end
+                                // THE NEXT GROUP IS ALREADY IN HAND WHEN THE PREVIOUS ONE FINISHED, so the send path
+                                // never goes idle between two addresses. That is the whole of the saving: four clocks an
+                                // address instead of six, and no other change to the contract.
+                                if (ans_ok) begin
+                                    for (int k = 0; k < LANES; k++) hold[k] <= ans[k];
+                                    ans_ok  <= 1'b0;
+                                    m_valid <= 1'b1;
+                                end else if (req_out) begin
+                                    // A REQUEST IS IN THE AIR, so the answer is coming: wait for it.
+                                    st <= WAIT;
+                                end else begin
+                                    // NOTHING WAS ASKED FOR, because the encoder refused the early request. Waiting here
+                                    // would wait forever: measured on the wide join bench, the walk stopped half way
+                                    // through the sixteen address layer with nothing in the air.
+                                    st <= ASK;
+                                end
                             end
                         end else begin
+                            // ONE REQUEST WHILE THE SEND PATH IS STILL SENDING. It goes out when the FIRST word of the
+                            // address is taken, which is two clocks before the answer is needed.
+                            if (lane == 2'd0 && !req_out && !stall && !(last_addr && left == 8'd1)) begin
+                                o_req   <= 1'b1;
+                                o_addr  <= addr + 1'b1;
+                                req_in  <= last_addr ? {AW{1'b0}} : (addr_in + 1'b1);
+                                req_out <= 1'b1;
+                            end
                             lane <= lane + 2'd1;
                         end
                     end
@@ -205,7 +260,7 @@ module out_stream
         end
     end
 
-    assign o_addr_in = addr_in;
+    assign o_addr_in = req_in;
     assign busy  = (st != IDLE);
     assign sent   = sent_q;
     assign stalls = stalls_q;

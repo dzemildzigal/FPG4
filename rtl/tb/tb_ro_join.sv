@@ -27,7 +27,7 @@
 module tb_ro_join
   import fpg4_pkg::*;
 #(parameter string VEC = "tb/vec_model.txt", parameter string STO = "tb/vec_model_store.txt",
-  parameter string NAME = "RO_JOIN");
+  parameter string NAME = "RO_JOIN", parameter int NLAY = 2);
 
   localparam int unsigned AW    = 11;      // the store the vectors need: 849 blocks
   localparam int unsigned DEPTH = 1024;
@@ -70,8 +70,6 @@ module tb_ro_join
   // join - one last beat per batch - is `batch_last_img`, and it is checked by build 83's silicon run reaching exactly one
   // hundred and forty four words for twelve images.
   logic [7:0]   img_n_tb   = 8'd1;
-  // SIXTEEN OUTPUTS IN EVERY LAYER OF THIS CASE, four lanes to an address, so four addresses and four bias words.
-  localparam int N_OUT_TB = 16;
   logic         quiet;
 
   logic         bw_en = 1'b0;
@@ -175,7 +173,7 @@ module tb_ro_join
   logic out_ok;
   assign out_ok = e_last;
 
-  logic signed [31:0] cap[0:63];
+  logic signed [31:0] cap[0:255];
   int cap_cnt;
   int tlast_cnt;
   int tlast_at;
@@ -225,11 +223,19 @@ module tb_ro_join
 
   // ------------------------------------------------------------------ the reference, read from the case file
   int images;
-  int kb[2], n_out[2], m_row[2], ac_b[2], wc_b[2], enc_b[2], bias_b[2], stride[2], pe_l[2];
-  int rl[2], ce[2], cu[2], lst[2];
-  logic [31:0] dword[2][3];
-  logic signed [ACC_W-1:0] want1[0:15];
-  logic signed [ACC_W-1:0] want2[0:15];
+  int kb[4], n_out[4], m_row[4], ac_b[4], wc_b[4], enc_b[4], bias_b[4], stride[4], pe_l[4];
+  int rl[4], ce[4], cu[4], lst[4];
+  logic [31:0] dword[4][3];
+  // EVERY LAYER'S OWN ANSWER, because a layer with sixty four outputs has sixty four of them and the width of the case is
+  // the whole reason this file grew a second case.
+  logic signed [ACC_W-1:0] want[4][0:127];
+  // WHAT THE ENCODER OWES, counted from the case file and not from a constant: one group per address walked on a layer
+  // that has its encoder raised, and four groups to a block.
+  int grp_want, blk_want, nbias;
+  // HOW MANY BLOCKS THE STORE HAS, taken from the last line of the case file so no constant has to be kept in step.
+  int store_blocks_read = 0;
+  int store_gaps = 0;
+  int store_lines = 0;
 
   int checks = 0, fails = 0;
 
@@ -328,6 +334,7 @@ module tb_ro_join
             s_valid = 1'b0;
             repeat (2) @(negedge clk);
             last_a = last_a + 1;
+            store_gaps++;
             $display("NOTE %s wrote an empty block at %0d, the encoder owns it", NAME, last_a);
           end
           last_a = a;
@@ -342,8 +349,8 @@ module tb_ro_join
           break;
         end
       end
+      store_lines = nblocks;
       $display("NOTE %s loaded %0d blocks, the bridge counted %0d", NAME, nblocks, words_loaded);
-      if (nblocks != 849) fail($sformatf("the store has %0d blocks and the vectors say 849", nblocks));
     end
     $fclose(fd);
     repeat (4) @(negedge clk);
@@ -353,7 +360,7 @@ module tb_ro_join
     if (fd == 0) $fatal(1, "%s: cannot open %s", NAME, VEC);
     nrc = $fscanf(fd, "%d\n", images);
     if (nrc != 1) $fatal(1, "%s: the image count did not parse", NAME);
-    for (int L = 0; L < 2; L++) begin
+    for (int L = 0; L < NLAY; L++) begin
       nrc = $fscanf(fd, "%d %d %d %d %d %d %d %d %d %d %d %d %d\n",
                     kb[L], n_out[L], m_row[L], ac_b[L], wc_b[L], enc_b[L], bias_b[L], stride[L],
                     pe_l[L], rl[L], ce[L], cu[L], lst[L]);
@@ -362,13 +369,16 @@ module tb_ro_join
                NAME, L, kb[L], n_out[L], m_row[L], ac_b[L], wc_b[L], enc_b[L], bias_b[L], stride[L],
                pe_l[L], rl[L], ce[L], cu[L], lst[L]);
     end
-    for (int L = 0; L < 2; L++) begin
+    for (int L = 0; L < NLAY; L++) begin
       nrc = $fscanf(fd, "%h %h %h\n", dword[L][0], dword[L][1], dword[L][2]);
       if (nrc != 3) $fatal(1, "%s: layer %0d's words did not parse", NAME, L);
       $display("NOTE %s layer %0d words %08h %08h %08h", NAME, L, dword[L][0], dword[L][1], dword[L][2]);
     end
-    // the bias of both layers, each at its own base
-    for (int w = 0; w < 8; w++) begin
+    // the bias of every layer, each at its own base. One word holds four outputs, so the number of words a layer owes is
+    // its stride, and the total is what the file carries.
+    nbias = 0;
+    for (int L = 0; L < NLAY; L++) nbias += stride[L];
+    for (int w = 0; w < nbias; w++) begin
       int ba, bv [LANES];
       nrc = $fscanf(fd, "%d %d %d %d %d\n", ba, bv[0], bv[1], bv[2], bv[3]);
       if (nrc != 5) $fatal(1, "%s: a bias line did not parse", NAME);
@@ -378,23 +388,34 @@ module tb_ro_join
       @(negedge clk);
     end
     bw_en = 1'b0;
-    // the two expected lines
-    for (int i = 0; i < 16; i++) begin
-      nrc = $fscanf(fd, "%d", m_i);
-      if (nrc != 1) $fatal(1, "%s: layer one's expected line is short at %0d", NAME, i);
-      want1[i] = ACC_W'(m_i);
+    // the expected answer of every layer, in layer order
+    for (int L = 0; L < NLAY; L++) begin
+      for (int i = 0; i < n_out[L]; i++) begin
+        nrc = $fscanf(fd, "%d", m_i);
+        if (nrc != 1) $fatal(1, "%s: layer %0d's expected line is short at %0d", NAME, L, i);
+        want[L][i] = ACC_W'(m_i);
+      end
     end
-    for (int i = 0; i < 16; i++) begin
-      nrc = $fscanf(fd, "%d", m_i);
-      if (nrc != 1) $fatal(1, "%s: layer two's expected line is short at %0d", NAME, i);
-      want2[i] = ACC_W'(m_i);
-    end
+    // THE SIZE OF THE STORE, which the case file prints so this bench can check what it loaded instead of trusting a
+    // number written here by hand.
+    nrc = $fscanf(fd, "%d\n", store_blocks_read);
+    if (nrc != 1) $fatal(1, "%s: the store size did not parse", NAME);
     $fclose(fd);
+
+    // A GROUP IS ONE ADDRESS WALKED, AND FOUR GROUPS ARE ONE BLOCK, so what the encoder owes follows from the case file.
+    grp_want = 0;
+    blk_want = 0;
+    for (int L = 0; L < NLAY; L++) begin
+      if (ce[L] == 1) begin
+        grp_want += stride[L];
+        blk_want += stride[L] / 4;
+      end
+    end
+    $display("NOTE %s owes the encoder %0d groups and %0d blocks", NAME, grp_want, blk_want);
     repeat (3) @(negedge clk);
 
     // ------------------------------------------------------------------ 3 the descriptor, written the way the PS does
-    write_entry(0, dword[0][0], dword[0][1], dword[0][2]);
-    write_entry(1, dword[1][0], dword[1][1], dword[1][2]);
+    for (int L = 0; L < NLAY; L++) write_entry(L, dword[L][0], dword[L][1], dword[L][2]);
     repeat (2) @(negedge clk);
 
     // ------------------------------------------------------------------ 4 one start, the whole model
@@ -420,27 +441,47 @@ module tb_ro_join
     // 1  A WALK AFTER EVERY LAYER, SO ONE BLOCK PER LAYER REACHES THE ENCODER. This is the number the silicon run printed
     // as zero, and the number build 80 printed as four for a full three layer image. Sixteen answers are four groups of
     // four lanes, and four groups make one block.
-    chk("encoder blocks", int'(enc_blocks), 1);
-    chk("encoder groups", int'(enc_groups), 4);
+    chk("encoder blocks", int'(enc_blocks), blk_want);
+    chk("encoder groups", int'(enc_groups), grp_want);
     chk("encoder drops", int'(enc_drops), 0);
     chk("encoder lost blocks", int'(enc_lost), 0);
+    // THE CLIP COUNT IS PRINTED AND NOT CHECKED. One value of the sixteen output case saturates the payload grid and the
+    // model's own encoder saturates it the same way, so the answer is still right; the case file carries no expected count
+    // and a bound invented here would be a guess.
 
-    // 2  ONLY THE TOP LAYER REACHES THE STREAM, SIXTEEN WORDS OF IT, AND EXACTLY ONE LAST BEAT ON THE LAST WORD.
-    chk("words on the result stream", cap_cnt, N_OUT_TB);
+    // 2  ONLY THE TOP LAYER REACHES THE STREAM, AND EXACTLY ONE LAST BEAT ON ITS LAST WORD.
+    chk("words on the result stream", cap_cnt, n_out[NLAY-1]);
     chk("last beats", tlast_cnt, 1);
-    chk("last beat placed on the final word", tlast_at, N_OUT_TB - 1);
+    chk("last beat placed on the final word", tlast_at, n_out[NLAY-1] - 1);
+    // AND THE STORE REALLY HOLDS WHAT THE CASE FILE SAYS: the lines it carried plus one empty block for every address the
+    // file leaves out, which are the blocks the encoder owns.
+    chk("store blocks", store_lines + store_gaps, store_blocks_read);
 
     // 3  AND THE WORDS ARE PYTHON'S. Layer one's answers are checked through the encoder block below, because in model mode
     // they never reach the stream: `out_ok` gates every layer but the last.
-    for (int i = 0; i < N_OUT_TB; i++) begin
+    for (int i = 0; i < n_out[NLAY-1]; i++) begin
       checks++;
-      if (cap[i] !== 32'(want2[i])) begin
+      if (cap[i] !== 32'(want[NLAY-1][i])) begin
         fails++;
-        $display("FAIL %s: element %0d got %0d want %0d", NAME, i, cap[i], want2[i]);
+        $display("FAIL %s: element %0d got %0d want %0d", NAME, i, cap[i], want[NLAY-1][i]);
       end
     end
 
-    dbg_read(833, "the encoder's block, which layer one reads");
+    // 4  EVERY BLOCK THE ENCODER OWES IS IN THE MEMORY AND IS NOT EMPTY. This is the check the silicon fault of build 91
+    // needed: each layer wrote half of its blocks, the counters said nothing was lost, and the next layer read a block of
+    // zeros. A block that never landed still holds what the store put there, so a block of zeros is the symptom.
+    for (int L = 0; L < NLAY; L++) begin
+      if (ce[L] == 1) begin
+        for (int j = 0; j < stride[L] / 4; j++) begin
+          dbg_read(enc_b[L] + j, $sformatf("layer %0d block %0d", L, j));
+          checks++;
+          if (dbg_word == 72'd0) begin
+            fails++;
+            $display("FAIL %s: layer %0d's encoder block %0d at address %0d is empty", NAME, L, j, enc_b[L] + j);
+          end
+        end
+      end
+    end
     repeat (2) @(negedge clk);
 
     // ------------------------------------------------------------------ 6 what the run cost, on the record
