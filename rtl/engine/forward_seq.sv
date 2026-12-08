@@ -109,6 +109,16 @@ module forward_seq
     // the old width was not a live fault. Sixteen bits remove the trap for free and cost nothing measurable.
     logic [15:0]           row_off;
 
+    // THE ELEMENT OF THE FIRE, WHICH IS NOT THE ELEMENT OF THE READ. The read runs one clock ahead of the fire, so at the
+    // boundary of two output elements the block on the wires belongs to the element that is finishing. These four
+    // registers travel with the block: its index along the reduction axis, the two counters of its element, and the word
+    // its answer lands in. `ans_v` says the memory handed a block over last clock.
+    logic [7:0]            f_kb;
+    logic [7:0]            f_n0;
+    logic [7:0]            f_m;
+    logic [15:0]           f_off;
+    logic                  ans_v;
+
     // THE STORE WRITE MUST COINCIDE WITH THE VALID, NOT TRAIL IT. The lanes hold their accumulators only while their
     // valid is high: one clock later they have cleared. A registered enable therefore wrote ZERO into every word of the
     // store, and the whole bench read back the bias and nothing else. `acc_we` is combinational and one clock wide.
@@ -118,24 +128,28 @@ module forward_seq
     // store write happens in the background: measured, 224 clocks per image became 201.
     assign acc_we = acc_last;
 
-    // THE THREE SIGNALS OF ONE STEP, and there is no phase counter any more.
-    wire first_block = (kb == 8'd0);
-    wire step        = running;                               // this clock advances the walk
-    wire fire        = step && !first_block;                  // the lanes add the block the memory handed over
-    // THE CLOSING FIRE IS AT `kb == kb_count`. The step at index `kb_count` reads nothing, and it fires with the block
-    // that the step before it read, which is the LAST block there is. So the tile's final accumulation happens at
-    // `kb == kb_count` and that is where the accumulator address must be latched.
-    wire closing     = fire && (kb == kb_count);
+    // THE THREE SIGNALS OF ONE STEP, AND THE FIRE IS ONE CLOCK BEHIND THE READ.
+    //
+    // LEVER TEN. The walk used to visit `kb` from nought to `kb_count` and read on every index below `kb_count`, so the
+    // closing clock of an output element had nothing to fire and the first clock of the next element had nothing to fire
+    // either. That is one dead clock per output group, which is the `1.0000` per group that `docs/rtl-plan.md` 5.63
+    // measured at twenty shapes and named the read fill clock: thirty five clocks an image on the three layer model.
+    //
+    // The read now runs on every clock and `kb` wraps at `kb_count - 1`, so the blocks arrive one a clock with no gap.
+    // The fire follows the read by one clock, and at a boundary it belongs to the element that is FINISHING while the
+    // read already belongs to the element that is STARTING. That is why the element travels in `f_*` beside the block.
+    wire step        = running;                               // this clock advances the walk and presents a read
+    wire fire        = ans_v;                                 // the memory handed this block over last clock
+    wire closing     = fire && (f_kb == (kb_count - 8'd1));    // the fired block is the last of its element
 
     assign phase = {last_pend[AW], running, 1'b0};
 
     // THE LANE IS TOLD TO ADD ON THE FIRE CLOCK AND TO FINISH ON THE CLOSING ONE.
     assign lane_last = closing;
 
-    // A read is presented every step except the last one, whose block index is past the end of the reduction axis. The
-    // memory answers next clock, so the fire at step `kb` uses the block read at step `kb - 1`, and the fire at the
-    // final step uses the last block there is.
-    assign rd_en     = step && (kb < kb_count);
+    // A READ IS PRESENTED ON EVERY STEP, and the memory answers next clock. The fire at a clock therefore uses the block
+    // read at the clock before, which is what `ans_v` carries.
+    assign rd_en     = step;
     assign rd_addr_a = ac_row + AW'(kb);
 
     always_comb begin
@@ -149,7 +163,7 @@ module forward_seq
     // exactly once per tile and the block latched at that clock is the one fired at the next.
     always_comb begin
         lane_valid = fire;
-        // THE LANE CLEARS ITSELF ON THE MARKER, so this is only the run's own reset. The old value, `step && first_block`,
+        // THE LANE CLEARS ITSELF ON THE MARKER, so this is only the run's own reset. The old value, `step && (kb == 0)`,
         // cleared the accumulator six clocks BEFORE the previous element's sum had arrived, which is why the walk had to
         // stand still until the pipeline drained.
         lane_clr   = clr;
@@ -174,12 +188,28 @@ module forward_seq
             busy      <= 1'b0;
             done      <= 1'b0;
             fires     <= 8'd0;
+            ans_v     <= 1'b0;
+            f_kb      <= 8'd0;
+            f_n0      <= 8'd0;
+            f_m       <= 8'd0;
+            f_off     <= '0;
             // `acc_addr` IS NOT RESET HERE. It has its own block below, and a second reset in this block made it a
             // signal with two drivers. Simulation resolved that one way and synthesis the other: measured on silicon,
             // six accumulator writes all landed on address zero, so the store held the last tile in word zero and
             // every other word read zero. The same class of fault as `acc_we`.
         end else begin
             if (fire) fires <= fires + 8'd1;
+
+            // THE ANSWER FLAG AND THE ELEMENT OF THE ANSWER. A read presented on this clock is answered on the next one,
+            // so both travel one clock behind the walk and both HOLD while the walk is stopped, which is what lets the
+            // last fire happen after `running` has gone low.
+            ans_v <= step;
+            if (step) begin
+                f_kb  <= kb;
+                f_n0  <= n0;
+                f_m   <= m;
+                f_off <= row_off + 16'(n0);
+            end
 
             // A START WHILE AN ANSWER IS STILL IN FLIGHT IS IGNORED, because that answer needs its own address.
             if (start && !running && !last_pend[AW]) begin
@@ -193,9 +223,10 @@ module forward_seq
                 w_row     <= wc_base;
                 row_off   <= '0;
             end else if (running) begin
-                // THE WALK NEVER WAITS. Every step takes one clock, and the step at `kb == kb_count` is the closing
-                // fire of one output element: it fires the last block read, so the next clock begins the next element.
-                if (kb < kb_count) begin
+                // THE WALK NEVER WAITS AND NEVER LEAVES A GAP. `kb` visits nought to `kb_count - 1` and the read runs on
+                // every one of them, so the memory hands over one block per clock from the first to the last. The loop
+                // used to wrap one index later, which is the clock this lever removes.
+                if ((kb + 8'd1) < kb_count) begin
                     kb    <= kb + 8'd1;
                     w_row <= w_row + AW'(n_count);
                 end else begin
@@ -245,15 +276,15 @@ module forward_seq
     logic [AW:0]   addr_c;
     logic [AW:0]   addr_pipe[LAST_DLY];
 
-    // THE ELEMENT INDEX, THEN THE WORD IT LANDS IN. `n0` is the lane column offset and `row_off` is the whole rows
-    // below it. The shift by two is wiring, so the only arithmetic left is one sixteen bit add for `elem_off` and one
-    // eleven bit add for `acc_base`.
-    wire  [15:0]   elem_off = row_off + 16'(n0);
-    wire  [AW-1:0] word_off = elem_off >> 2;
+    // THE ELEMENT INDEX, THEN THE WORD IT LANDS IN. `f_n0` is the lane column offset of the element the answer belongs
+    // to and `f_off` is that element's whole index, so the two are sampled together at the read and cannot drift apart at
+    // an element boundary. The shift by two is wiring, so the only arithmetic left is one eleven bit add for `acc_base`.
+    wire  [AW-1:0] word_off = f_off >> 2;
 
     // THE TOP BIT SAYS "THIS WAS THE LAST ELEMENT OF THE RUN". The flag rides with the address through the same pipe, so
-    // the write, its address and its "am I last" answer always belong to the same element.
-    wire closing_last = closing && ((n0 + 8'(LANES)) >= n_count) && ((m + 8'd1) >= m_count);
+    // the write, its address and its "am I last" answer always belong to the same element. It is read from the element of
+    // the FIRE and not from the walk, which is one block ahead at the boundary.
+    wire closing_last = closing && ((f_n0 + 8'(LANES)) >= n_count) && ((f_m + 8'd1) >= m_count);
 
     assign addr_c   = { closing_last, acc_base + word_off };
     assign acc_addr = addr_pipe[LAST_DLY-1][AW-1:0];

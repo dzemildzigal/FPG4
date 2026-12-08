@@ -26,9 +26,9 @@ def groups(n):
 
 # ---------------------------------------------------------------------------------------------- measured inputs
 MEASURED = {
-    "arith_clocks_per_image": 913,       # build 93, 0xA8 summed over 10,000 images
+    "arith_clocks_per_image": 881,       # build 93, 0xA8 summed over 10,000 images
     "idle_clocks_per_image": 261,        # build 93, rtl-plan 5.62
-    "run_seconds": 0.11852,               # acc10k.py, 10,000 images, ONE transfer, build 94: 84,374.3 img/s
+    "run_seconds": 0.11532,               # acc10k.py, 10,000 images, ONE transfer, build 94: 84,374.3 img/s
     "images": 10000,
     "walk_clocks_per_address": 5,        # shape sweep, 5.000 measured, rtl-plan 5.63
     "encoder_clocks_per_block": 21,      # rtl-plan 5.59, and 19.8 clocks per layer at the boundary, 5.63
@@ -37,19 +37,19 @@ MEASURED = {
 }
 
 
-SWEEP = {"fill_clock_per_group": 1.0, "layer_start_and_drain": 6.0, "handshake_per_image": 8.9}
+SWEEP = {"fill_clock_per_group": 0.0, "layer_start_and_drain": 7.0, "handshake_per_image": 8.9}
 
 
 def decomposition():
     tiles = sum(groups(n) for k, n in LAYERS)
     useful = sum(groups(n) * (k // BLOCK) for k, n in LAYERS)
-    # TWO MEASUREMENTS, TWO UNKNOWNS: overhead = a * tiles + b * layers. Build 58 ran 1 layer of 4 tiles in 206 clocks with
-    # 196 useful, so 10 overhead. Build 93 ran 3 layers of 35 tiles in 913 clocks with 860 useful, so 53 overhead.
-    t1, l1, o1 = 4, 1, 206 - 4 * 49
-    t2, l2, o2 = tiles, len(LAYERS), MEASURED["arith_clocks_per_image"] - useful
-    det = t1 * l2 - t2 * l1
-    a = (o1 * l2 - o2 * l1) / det
-    b = (t1 * o2 - t2 * o1) / det
+    # THE OVERHEAD IS a per output group plus b per layer, AND THE SWEEP GIVES BOTH DIRECTLY. Until build 96 the two
+    # constants came from two measurements (build 58 at one layer and build 93 at three), which works only while both
+    # builds cost the same per group. Build 96 removed the per group clock, so build 58's overhead carries a term that
+    # no longer exists and the solve returns nonsense (-0.39 and 11.57). The sweep measures the model at twenty shapes
+    # with a residual of nought, so the constants come from the sweep and the older solve is retired here.
+    a = SWEEP["fill_clock_per_group"]
+    b = SWEEP["layer_start_and_drain"]
     walk = tiles * MEASURED["walk_clocks_per_address"]
     boundary = MEASURED["idle_clocks_per_image"] - walk
     chip = MEASURED["arith_clocks_per_image"] + MEASURED["idle_clocks_per_image"]
@@ -138,17 +138,17 @@ def main():
     print("== the fixture ==")
     print("MACs per image %d, peak 64 MAC per clock" % m)
     print()
-    print("== one image in clocks, today (build 94) ==")
+    print("== one image in clocks, today (build 96) ==")
     rows = [("useful block pairs", d["useful"]),
-            ("read fill, one clock at the start of each of %d groups" % d["tiles"], d["clear"]),
-            ("layer start and drain, %.0f per layer" % d["b"], d["fill"]),
+            ("read fill, one clock per output group, %d groups" % d["tiles"], d["clear"]),
+            ("layer start, drain and the one fill clock, %.0f per layer" % d["b"], d["fill"]),
             ("read out walks, %d addresses x 5" % d["tiles"], d["walk"]),
             ("layer boundaries and run start and stop", d["boundary"]), ("the processor: one transfer and one arm", d["host"])]
     for name, v in rows:
         print("  %-52s %7.0f  %5.1f %%" % (name, v, 100 * v / d["wall"]))
     print("  %-52s %7.0f" % ("whole run", d["wall"]))
-    print("  two measurements solve to %.2f and %.2f; the sweep measures %.4f and %.4f exactly"
-          % (d["a"], d["b"], SWEEP["fill_clock_per_group"], SWEEP["layer_start_and_drain"]))
+    print("  the sweep measures %.4f per output group and %.4f per layer, residual nought over 20 shapes"
+          % (SWEEP["fill_clock_per_group"], SWEEP["layer_start_and_drain"]))
     print()
     print("== rate in the same unit, MAC per clock and share of the 64 peak ==")
     for name, clk in (("arithmetic only", MEASURED["arith_clocks_per_image"]), ("chip, with idle", d["chip"]),

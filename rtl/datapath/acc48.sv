@@ -40,15 +40,28 @@ module acc48
 
     logic signed [ACC_W-1:0] sum;
     logic        [ACC_W-1:0] rail;
+    logic        [ACC_W-1:0] d_in;
 
     assign sum  = acc + a;
     assign ovf  = (acc[ACC_W-1] == a[ACC_W-1]) && (sum[ACC_W-1] != a[ACC_W-1]);
     assign rail = a[ACC_W-1] ? {1'b1, {(ACC_W-1){1'b0}}} :   // the most negative value
                                {1'b0, {(ACC_W-1){1'b1}}};   // the largest positive value
 
+    // A CLEAR AND A TERM ON THE SAME CLOCK MEANS "THROW AWAY THE SUM AND KEEP THE TERM". Until build 96 that could not
+    // happen: the walk left one dead clock between the last block of an output element and the first block of the next,
+    // so the clear always had a clock of its own. Removing that clock puts the next element's first block on the very
+    // clock the register clears, and a clear that wins throws that block away: measured on silicon's own benches, every
+    // output element after the first came out one block short, which is why element nought was right and all the rest
+    // were low.
+    //
+    // The fix costs no LUT and no depth. `ovf ? rail : sum` was one LUT per bit; `clear ? a : (ovf ? rail : sum)` has six
+    // inputs (a, rail, sum, ovf, clr, en) so it is still ONE LUT6 per bit, and the clear that arrives on its own still
+    // drives the flip flop's own reset, which costs nothing at all.
+    assign d_in = (clr && en) ? a : (ovf ? rail : sum);
+
     always_ff @(posedge clk) begin
-        if (clr)     acc <= '0;
-        else if (en) acc <= ovf ? rail : sum;
+        if (clr && !en)   acc <= '0;
+        else if (en)      acc <= d_in;
     end
 
 endmodule

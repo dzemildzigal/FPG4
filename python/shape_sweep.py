@@ -7,7 +7,7 @@ Writes ../out/sweep/<tag>.{store.txt,desc.txt,bias.txt,act.bin,want.txt} and ../
 WHY THIS FILE EXISTS. `docs/roadmap.md` section 3 says one output group costs one clear clock plus one clock per block
 pair, and one layer costs six more clocks at its start and its drain:
 
-    clocks of one layer = (N / 4) * (K / 16 + 1) + 6
+    clocks of one layer = (N / 4) * (K / 16) + 7
 
 Those two constants came from TWO measurements, build 57 (one layer, 206 clocks) and build 93 (three layers, 913
 clocks), solved as two equations in two unknowns. Two equations fit any two numbers. The sweep is the third, fourth and
@@ -185,7 +185,7 @@ def build(K, N, ripple=0):
     shift_hi = int((F.scale_exponents(a_scale, FMT)[:, :, None] + F.scale_exponents(w_scale, FMT)[None, ...]).max()) - pe
     desc = desc_words(kb, N, 1, ac, wc, 0, 0, pe, grp, 0, 0, 0, 1)
     meta = {"K": K, "N": N, "kb": kb, "grp": grp, "batch": BATCH, "pe": int(pe), "ring": ac,
-            "wc": wc, "blocks": blocks, "pred": grp * (kb + 1) + 6, "ripple": ripple,
+            "wc": wc, "blocks": blocks, "pred": grp * kb + 7, "ripple": ripple,
             "eshift": "%d..%d" % (shift_lo, shift_hi),
             "accmax": int(np.abs(acc).max())}
     return meta, lines, bytes(raw), bias_lines, want, desc
@@ -215,7 +215,7 @@ def main():
     print("")
     print("SHAPE_SWEEP cases %d, batch %d, store %d blocks, activation %d bytes at most"
           % (len(index), BATCH, DEPTH, max(c["kb"] for c in index) * 17 * BATCH))
-    print("SHAPE_SWEEP prediction clocks per image = (N/4) * (K/16 + 1) + 6")
+    print("SHAPE_SWEEP prediction clocks per image = (N/4) * (K/16) + 7")
     return 0
 
 

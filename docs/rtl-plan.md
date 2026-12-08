@@ -4697,3 +4697,146 @@ moves a control net's fanout cannot move arithmetic, and it did not.**
 **The rule this section adds.** A high fanout control signal needs **a tree, and a tree needs a register at every level**.
 Copying a register is not a tree; it is one level of a tree, and a tree with one level and seventy five leaves still has one
 long trunk. The way to check a tree is to ask what the longest net carries, not what the largest fanout is.
+
+## 5.66 THE WALK NEVER LEAVES A GAP BETWEEN TWO OUTPUT ELEMENTS. BUILD 96. 2026-12-08
+
+**The measurement this builds a fix for.** The shape sweep (5.63) measured one layer at twenty shapes on silicon and got
+
+    clocks = 1.0000 x (N/4) x (K/16) + 1.0000 x (N/4) + 6.0000,  residual nought.
+
+The middle term is **one clock per output group**, and 5.63 proved it is not a lane clear: it is the memory's one clock of
+read latency. The walk visited `kb` from nought to `kb_count` and read only below `kb_count`, so **the closing clock of an
+output element had nothing to fire and the first clock of the next element had nothing to fire either.** Thirty five output
+groups in the three layer model, thirty five clocks, 3.8 per cent of the run.
+
+**The fix, and why it is more than moving one comparison.** The read now runs on every clock and `kb` wraps at
+`kb_count - 1`, so blocks arrive one a clock with no gap. The fire follows the read by one clock, and **at a boundary it
+belongs to the element that is FINISHING while the read already belongs to the element that is STARTING.** So the element
+travels beside the block in four registers (`f_kb`, `f_n0`, `f_m`, `f_off`), and the closing fire and the store's word
+address read those and not the walk's counters.
+
+**The bench came first, and it is the only bench in the tree that measures the walk's speed.** `tb_forward_seq` joins
+`forward_seq` to a memory model with one clock of read latency, and it checks the number of fires, the order of the
+activations and the weights, the marker on the last block of each element, the accumulator word each element writes, and
+**the clock count**.
+
+| Design | 16 blocks, 4 elements | The bench |
+| :--- | -: | :--- |
+| build 95, the walk that stops reading on the closing clock | **26 clocks** | **fails**: 54 of 55 checks pass and the cost fails |
+| build 96, the walk that never leaves a gap | **23 clocks** | passes, 55 checks |
+
+23 is sixteen reads, one clock of fill and six clocks of lane.
+
+**Fault 34: the accumulator's clear ate the next element's first block.** The gate then failed `tb_fwd_engine` and
+`tb_fwd_model` from the first output element onward, with every element low by about one block. The lane's own comment gave
+the fault away:
+
+> Clearing here is safe because the next output element's first block is still in the pipeline: it is read on the first step
+> of the next element and fired on the step after that, so it reaches the accumulator **two** clocks later.
+
+That was true while the walk had a dead clock. With the dead clock gone the block arrives **one** clock later, which is the
+clock the accumulator spends clearing, and the clear won. So element nought was right (no marker before it) and every later
+element was short by its first block.
+
+The fix costs no LUT and no depth. The overflow clamp was one LUT per bit for `ovf ? rail : sum`; `clear ? term : (ovf ? rail
+: sum)` has six inputs, so it is still **one LUT6 per bit**, and a clear that arrives on its own still drives the flip flop's
+own reset, which costs nothing. The rule: **a clear and a term on the same clock means "throw away the sum and keep the
+term"**, and a design that has never seen that case will not contain that rule.
+
+**Fault 24 again, and this time it was my own bench.** The first version of `tb_forward_seq` passed one shape, four elements
+of four blocks through two rows, while the engine failed at two blocks through three rows. **A bench that passes where its
+consumer fails is at the wrong size** — which is fault 24 in its exact form, six months after 24 was written. The bench now
+walks five shapes in one simulation, from the smallest the engine runs to the first layer of the fixture, and each shape
+checks the order, the markers, the words and the cost:
+
+| Shape `kb, n, m` | Elements | Blocks | Clocks | Predicted |
+| :--- | -: | -: | -: | -: |
+| 2, 8, 3 | 6 | 12 | 19 | 12 + 7 |
+| 4, 8, 2 | 4 | 16 | 23 | 16 + 7 |
+| 4, 64, 1 | 16 | 64 | 71 | 64 + 7 |
+| 49, 8, 1 | 2 | 98 | 105 | 98 + 7 |
+| 49, 64, 1 | 16 | 784 | 791 | 784 + 7 |
+
+**Fault 35: a bench's summary line must match the gate's pattern.** The new bench printed `PASS: FORWARD_SEQ ...` with no
+leading space, and `gate.bat` proves a bench reached its summary by searching for the string `" PASS: "`. The simulation
+passed and the gate said `GATES FAILED`. **Rule: the summary line matches the house pattern exactly, leading space included.
+A bench that passes and a gate that fails is a bench that lied about its own name.**
+
+**The build.**
+
+| | Build 95 | **Build 96** |
+| :--- | -: | -: |
+| WNS at 100 MHz | +0.856 ns | **+0.370 ns** |
+| levels on the worst path | 7 | **1** |
+| LUT6 | 9,763 | **9,884** |
+| flip flops | 10,247 | **10,282** |
+| block RAM, DSP | 31, 0 | **31, 0** |
+| benches, checks | 27, 1,391,935 | **28, 1,394,916** |
+
+**What the clock change costs, stated as a price and not as a surprise.** The fill clock is worth 32 clocks an image and it
+costs **121 LUT6, 35 flip flops and 0.486 ns of slack**. The slack is the `clear ? term : (ovf ? rail : sum)` LUT now sitting
+in the accumulator's own feedback path: one LUT6 instead of one LUT2 per bit is the same count, but the path it sits on is
+longer because the clear has to arrive at the same time as the term.
+
+**The worst path is the encoder now, and it is the same disease as 5.65.**
+
+| Reading, build 96, worst path | Value |
+| :--- | -: |
+| source | `u_enc/ci_reg[4]`, the encoder's five bit pick counter |
+| destination | `u_enc/sel_reg[1][38]`, one bit of the sixteen to one pick mux |
+| delay | 9.533 ns, **8.817 ns route (92 per cent)**, **one level** |
+
+`ci` selects a sixteen to one mux for every quantiser in the encoder, so a five bit counter drives a couple of hundred LUT
+inputs spread over the die. **The encoder is also the layer boundary** (5.63: 19.8 clocks a layer waiting for `enc_block`,
+which takes 21 clocks a block), so the next slack job and the next speed job are the same block. That is not this build.
+
+**When the two faults of the walk are subtracted from the walk, the board says:**
+
+| Reading | Build 95 | **Build 96** | Predicted |
+| :--- | -: | -: | -: |
+| clocks of arithmetic | 9,130,000 | **8,810,000** | 8,810,000 |
+| clocks an image | 913 | **881** | 881 |
+| wall time | 0.119 s | **0.115 s** | 0.115 s |
+| images per second | 84,285 | **86,712** | about 87,000 |
+| arithmetic share of the run | 0.091 s | **0.088 s** | |
+| logits exact | 120,000 | **120,000 of 120,000** | 120,000 |
+| classified correctly | 9,689 | **9,689, 96.89 per cent** | 9,689 |
+| blocks, groups, drops, lost, stalls | 80,000, 320,000, 0, 0, 0 | **same** | same |
+
+Every line of the prediction held, including the one that could have gone either way: **the constant of the fit did not grow
+to absorb the change.** 881 = 860 block pairs + 3 fill clocks, one per layer boundary, + 18 clocks of layer start and drain.
+
+**Fault 36: a chain stage that could not fail.** Stage 6b of `out/chain96.sh` printed the full run's log and moved on. The
+run died after six kilobytes with a DMA internal error, and the chain reached `CHAIN96 DONE` anyway, then measured a design
+that had never run. **Rule: a stage that can fail is checked for its own success line, and a traceback is a failure.**
+
+**Fault 37: a cost measurement that did not name the design it measured.** `board/sweep.py` keyed its results on the digest
+of the *fixture*, not of the bitstream. Build 96's sweep skipped all twenty cases as already answered, re-fitted build 94's
+clocks, and printed `FIT HOLDS` with the fill term still 1.0000. **Rule: a result belongs to the fixture AND the bitstream,
+because a cost model is a property of the design; the key now carries the md5 of `fwd.bit`.**
+
+**An observation that is not explained yet.** The first full run after the smoke run failed with `S2MM_DMASR 0x5011`:
+halted, internal error, completion IRQ and error IRQ, with `ro_sent` 1540 words of the 120,000 the packet asked for and the
+engine's `done` never raised. A second invocation, which reloads the bitstream, ran the same ten thousand images with
+120,000 of 120,000 exact. So the bridge stopped on the first packet of a fresh load, which is the same shape as fault 28 and
+is not that fault, because this load was fresh. What is known: it is intermittent, it is a bridge state and not an engine
+state, and two invocations in a row is the cheapest test that distinguishes them.
+
+**The sweep, run again against this bitstream, and the fit is exact.**
+
+The first attempt at this measurement lied: `board/sweep.py` keyed its results on the fixture and not on the bitstream, so it
+skipped twenty cases as already answered and re-fitted build 94 (fault 37). With the bitstream in the key, all twenty cases
+were set aside and measured again:
+
+| | Build 94 model | **Build 96 model** |
+| :--- | -: | -: |
+| per block pair | 1.0000 | **1.0000** |
+| per output group | **1.0000** | **0.0000** |
+| per layer | 6.0000 | **7.0000** |
+| residual, largest | 0.00 | **0.00** |
+| images exact | 160 of 160 | **160 of 160** |
+
+**One clock per block pair, no clock per output group, seven per layer.** The seven is the six of layer start and drain plus
+the one fill clock a layer still needs for its first block. The family at K 64 across N now costs **4.000 clocks an output
+group** where it cost 5.000, which is four blocks and no fill. The read out did not move: 5.000 clocks per address and 8.9
+clocks of handshake per image.

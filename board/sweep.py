@@ -18,6 +18,7 @@
 # after the second clear because a clear resets the bias banks.
 import json
 import mmap
+import hashlib
 import os
 import struct
 import sys
@@ -54,11 +55,24 @@ MM2S_DMASR = 0x04
 HERE = os.path.dirname(os.path.abspath(__file__))
 CASE_DIR = os.path.join(HERE, "sweep")
 RESULTS = os.path.join(HERE, "sweep", "results.jsonl")
-# THE FIXTURE HAS A NAME, AND A RESULT BELONGS TO THE FIXTURE THAT PRODUCED IT. `run.json` carries the digest of the
-# package this script was shipped in, so results from an older package are set aside instead of being skipped as already
-# answered. Without that, changing one case would leave the run reporting the previous fixture's clocks.
-RUN = json.load(open(os.path.join(CASE_DIR, "run.json")))["id"] if os.path.exists(
-    os.path.join(CASE_DIR, "run.json")) else "unnamed"
+# THE FIXTURE HAS A NAME, AND A RESULT BELONGS TO THE FIXTURE AND THE BITSTREAM THAT PRODUCED IT. `run.json` carries the
+# digest of the package this script was shipped in, so results from an older package are set aside instead of being
+# skipped as already answered. Without that, changing one case would leave the run reporting the previous fixture's clocks.
+#
+# THE BITSTREAM IS IN THE KEY NOW, AND IT WAS NOT BEFORE. Build 96 removed one clock per output group from the walk. The
+# sweep ran, skipped all twenty cases as already answered, re-fitted the BUILD 94 numbers, and printed `FIT HOLDS` with the
+# fill term still 1.0000, because the fixture had not changed and the design had. A cost measurement that does not name the
+# design it measured is not a measurement, it is a memory.
+def _digest(path, n=8):
+    try:
+        with open(path, "rb") as f:
+            return hashlib.md5(f.read()).hexdigest()[:n]
+    except OSError:
+        return "nobit"
+
+
+RUN = (json.load(open(os.path.join(CASE_DIR, "run.json")))["id"] if os.path.exists(
+    os.path.join(CASE_DIR, "run.json")) else "unnamed") + "+" + _digest(os.path.join(HERE, "fwd.bit"))
 
 
 def load_store(path):
@@ -240,7 +254,7 @@ def main():
                 drop += 1
         if drop:
             open(RESULTS, "w").writelines(keep)
-            print("%d results from another fixture set aside" % drop)
+            print("%d results from another fixture or another bitstream set aside" % drop)
     only = sys.argv[1] if len(sys.argv) > 1 else ""
     if only:
         index = [c for c in index if c["tag"] == only]
