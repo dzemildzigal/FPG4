@@ -350,9 +350,34 @@ module fwd_engine
         end else if (img_adv) begin
             win_idx     <= ((win_idx + 5'd1) == win_n) ? 5'd0 : (win_idx + 5'd1);
             ac_off      <= ((win_idx + 5'd1) == win_n) ? '0 : (ac_off + win_blk);
+            // THE COUNTER MOVES HERE AND ONLY HERE, and nothing that writes reads it live: `acc_write_base` took its copy
+            // at the start of the walk. A batch needs the step, a single layer always had it, and neither wants it under
+            // a write that is still in flight.
             acc_img_off <= acc_img_off + r_acc_words;
         end
     end
+
+    // THE IMAGES FINISHED INSIDE THIS RUN, counted where the answer slot needs it.
+    logic [7:0] img_cnt;
+
+    // THE ANSWER BASE IS LATCHED WHEN THE WALK THAT WRITES IT STARTS, NOT READ LIVE WHILE IT WRITES.
+    //
+    // `acc_img_off` USED TO BE FORCED TO ZERO IN MODEL MODE, and that is why the three layer run was bit identical to
+    // Python: with one image per run the base could not move, so every image wrote and read addresses nought to two. The
+    // moment a batch needed the base to move, it became a live value on the write path, and `img_adv` - which moves the
+    // base at the image boundary - fires one clock BEFORE the last accumulator writes of that image commit. Measured:
+    // image zero's answers landed one slot late, every read out after that saw empty addresses, and the only number that
+    // showed it was `acc_stats`, whose highest write address stayed at layer zero's fifteen.
+    //
+    // SO THE WRITE PATH GETS ITS OWN REGISTER, TAKEN AT THE START OF THE LAST LAYER'S WALK. Everything the walk writes
+    // uses one value that cannot move under it, and the live counter is free to step whenever it likes.
+    logic [AW-1:0] acc_write_base;
+
+    always_ff @(posedge clk) begin
+        if (clr || start)                              acc_write_base <= '0;
+        else if (run_start && (model_en ? r_last : 1'b1)) acc_write_base <= acc_img_off;
+    end
+
 
     // ONE CLOCK PER FINISHED RUN, AND ONE PER FINISHED IMAGE. The ring releases a window per IMAGE and not per run: a
     // three layer model runs three walks against one window, so releasing on every finished walk would hand the bridge
@@ -368,7 +393,6 @@ module fwd_engine
     //
     // `img_cnt` counts finished images inside the run. The rule for a count of zero is the same one the engine uses for
     // `img_n`: zero means one image, never none.
-    logic [7:0] img_cnt;
     always_ff @(posedge clk) begin
         if (clr || start) img_cnt <= 8'd0;
         else if (img_done) img_cnt <= img_cnt + 8'd1;
@@ -456,7 +480,7 @@ module fwd_engine
         .rd_block_w(rd_block_w), .rd_scale_w(rd_scale_w),
         .lane_clr(lane_clr), .lane_valid(lane_valid), .lane_last(lane_last),
         .ia(ia), .iw(iw), .sc_a(sc_a), .sc_w(sc_w), .acc_last(acc_last),
-        .acc_we(acc_we), .acc_addr(acc_addr), .acc_base(acc_img_off),
+        .acc_we(acc_we), .acc_addr(acc_addr), .acc_base(acc_write_base),
         .busy(busy), .done(seq_done), .fires(fires), .phase(phase));
 
     lane_array #(.FMT(FMT), .LANES(LANES)) u_lanes (

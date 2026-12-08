@@ -4177,3 +4177,21 @@ same `o_req`: same store shape, same clock, same enable. `u_acc` answers zero at
 them is the address expression and nothing else, which leaves the read address or the read enable reaching the wrong bank.
 
 Build 85 numbers: worst slack **+0.734 ns**, 9,647 LUT, 31 Block RAM, 0 DSP, one layer 128 of 128, encoded 128 of 128.
+
+### Builds 86 and 87: the answer base stops being a live value under a walk that writes
+
+The three layer run was bit identical to Python on build 80 for a reason worth writing down: `acc_img_off` was **forced to
+zero in model mode**, so every image wrote its answers to addresses nought to two and the read out read nought to two. It
+was correct because the base could not move, not because the base was computed.
+
+A batch needs it to move. That turned a constant into a live value on the write path, and both obvious timings are wrong:
+
+| Timing tried | Build | What broke |
+| :--- | -: | :--- |
+| step on `img_adv`, the image boundary | 83 to 85 | one clock BEFORE the last accumulator writes of that image commit, so image zero's answers landed one slot late. Highest write address stayed at layer zero's fifteen while the read out asked for addresses that were empty |
+| step on the next image's first `run_start` | 86 | one image too late: `PLAIN PASS` fell from 128 of 128 to **0 of 128**, because single layer reads address zero every run |
+| **latch the base into its own register at the start of the last layer's walk** | **87** | the fix: `acc_write_base` cannot move under a walk. `acc_img_off` stays a live counter that only the latch reads |
+
+The rule this adds: **a value that a walk writes through is latched for that walk, never read live.** The counter may step
+whenever it likes, because nothing that writes reads it. This is the same rule that made the descriptor fields `r_*` and
+the encoder base `run_enc_base` before it, and it has now been paid for three times in three different blocks.

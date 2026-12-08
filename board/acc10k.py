@@ -111,11 +111,12 @@ print("FCLK0 %.2f MHz, %d images, %d batches of %d" % (Clocks.fclk0_mhz, N_IMG, 
 PACKET_WORDS = BATCH * N2
 res_buf = allocate(shape=(N_IMG * N2,), dtype=np.uint32)
 res_phys = res_buf.physical_address
-act_buf = allocate(shape=(len(acts),), dtype=np.uint8)
-act_buf[:] = np.frombuffer(acts, np.uint8)
-act_buf.flush()
+# ONE BUFFER FOR THE BATCH BEING FED. A slice of the eight megabyte buffer would also work on this PYNQ version, but the
+# transfer's physical address is the one thing that must not be guessed, so each batch is copied into a buffer of exactly
+# its own size. Two hundred kilobytes of copy is nothing next to one arm of a two hundred and fifty image batch.
+act_buf = allocate(shape=(BATCH * per_img,), dtype=np.uint8)
 print("MEMORY window buffer %d bytes at 0x%08x, result buffer %d bytes at 0x%08x"
-      % (len(acts), act_buf.physical_address, res_buf.nbytes, res_phys))
+      % (act_buf.nbytes, act_buf.physical_address, res_buf.nbytes, res_phys))
 
 dwr(S2MM_DMACR, 0x4)
 for _ in range(1000):
@@ -157,7 +158,9 @@ for start in range(0, N_IMG, BATCH):
     wr(0x18, WIN_BASE)
     # THE WINDOWS ARE ALREADY IN MEMORY, IN ORDER, FLUSHED ONCE. A batch is a slice of one buffer that was written once,
     # which is the whole point: the processing system touches eight megabytes and then only arms transfers.
-    chunk = act_buf[start * per_img:(start + b) * per_img]
+    chunk = act_buf[:b * per_img]
+    chunk[:] = np.frombuffer(acts[start * per_img:(start + b) * per_img], np.uint8)
+    chunk.flush()
     dwr(S2MM_DMASR, 0x1000)
     dwr(S2MM_DA, res_phys + start * N2 * 4)
     dwr(S2MM_LENGTH, b * N2 * 4)
@@ -177,8 +180,9 @@ for start in range(0, N_IMG, BATCH):
     ol.dma.sendchannel.wait()
     clk_total += rd(0xA8)
     done_imgs += b
-    print("BATCH images %d to %d done in %.3f s, ro_sent %d, clocks %d"
-          % (start, start + b - 1, time.time() - t0, rd(0xE4), rd(0xA8)))
+    stats = rd(0x74)
+    print("BATCH images %d to %d done in %.3f s, ro_sent %d, write max %d count %d, clocks %d"
+          % (start, start + b - 1, time.time() - t0, rd(0xE4), (stats >> 24) & 0xFF, (stats >> 16) & 0xFF, rd(0xA8)))
 
 res_buf.invalidate()
 raw = np.asarray(res_buf).astype(np.int64)
