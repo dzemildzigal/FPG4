@@ -218,9 +218,9 @@ A layer takes `K` inputs and produces `N` outputs. The reduction axis holds `K` 
 | Work | Clocks | Comes from |
 | :--- | :--- | :--- |
 | the arithmetic of one output group | `K / 16 + 1` | one clock per block pair, and one clock of fill before the first block: step 0 asks the memory and fires nothing, because the memory is registered. Measured at exactly one per group |
-| the read out of one output group | `5` | the walk sends the four answers of one address in four clocks and spends one more on the request. Measured at 5.000 |
+| the read out of one output group | `5` | an address has four words and its answer needs about four clocks from the request, so the walk costs `max(beats, latency) + 1`. Measured at 5.000 with four beats and still 5.000 with two (build 98, `rtl-plan` 5.69) |
 | the start and drain of one layer | `6` | measured at 6.000, see below |
-| the handshake at one layer boundary | about `9` | the read out flush and the step to the next image, measured at 8.9 per image |
+| the handshake at one layer boundary | about `7` | the read out flush and the step to the next image, measured at 6.9 per image after the stream became sixty four bits |
 | the wait at one layer boundary | about `20` | the encoder writes its last block, 21 clocks a block. Measured at 19.8 per layer |
 
 Today the walk runs after the arithmetic of the same layer and the next layer waits for it. So the share of a layer that does

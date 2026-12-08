@@ -49,8 +49,8 @@ eleven. Build 96 removed the clock that the walk used to waste between two outpu
 | block pairs, 49 x 16 + 4 x 16 + 4 x 3 | 860 | 74.6 % | formula |
 | fill clock, ONE per layer and not one per group | 3 | 0.3 % | measured, `rtl-plan` 5.66 |
 | layer start and drain, 6 per layer | 18 | 1.6 % | measured, `rtl-plan` 5.63 |
-| read out walks, 35 addresses at 5 clocks | 175 | 15.2 % | measured, `rtl-plan` 5.63 |
-| layer boundaries: 3 handshakes at 8.9, and 59 waiting for the encoder | 86 | 7.5 % | measured idle 261 minus 175 |
+| read out walks, 35 addresses at 5 clocks | 175 | 15.2 % | measured, `rtl-plan` 5.63. Build 98 halved the beats and this did not move: the cost is `max(beats, latency) + 1`, the latency is four, and the beats fitted inside it (`rtl-plan` 5.69) |
+| layer boundaries: 3 handshakes at 6.9, and 59 waiting for the encoder | 86 | 7.5 % | measured idle 261 minus 175 |
 | the processor: one transfer, one arm, one poll | 11 | 0.9 % | 0.001 s measured, which is ten register clocks, plus the arm |
 
 **The shape sweep measured the first four rows on 2026-12-08.** Twenty shapes of one layer, from 16 by 16 to 2048 by 16,
@@ -409,6 +409,7 @@ dependency on training.
 | 3 | ~~the clear fanout, before anything else~~ | **done in build 95: +0.856 ns, seven more flip-flops, no LUT6, answers unchanged** | 95 |
 | 4 | ~~step 2: no fill clock~~ | **done in build 96: 1,142 chip clocks, 0.115 s, 86,712 images per second** | 96 |
 | 4b | ~~the encoder's pick counter, which was the worst path and sits at the layer boundary~~ | **done in build 97: +0.808 ns, the encoder is out of the worst ten, 473 LUT6 spent, clocks did not move** | 97 |
+| 4c | ~~the result stream, sixty four bits and two words a beat~~ | **done in build 98: FALSIFIED. The walk still costs 5.000 clocks an address, because `max(beats, latency) + 1` and the latency is four. 87,234 images per second against 86,702. Kept for the stream's occupancy, not for the speed** | 98 |
 | 5 | step 3: interleave, bench first at the 4 block size | 1,000 clocks or fewer with 4 images in flight | 98 and up |
 | 6 | T0 and T1: the encoder with interval 4, the tile encoder | benches, then 4 clocks an address on silicon | 100 and up |
 | 7 | T2 and T3: backward GEMMs, softmax in fabric | `dW`, `dA` and `dZ` bit exact | |

@@ -4995,3 +4995,94 @@ still fit its model, because the sweep is the only check that the cost model did
 **And the thing I will not do.** I will not overlap by letting two images share one region and hoping the walk finishes first.
 That is a race whose symptom is a wrong answer on one image in a thousand, which is the worst class of fault this project
 has, and it would pass every bench.
+
+## 5.69 THE RESULT STREAM IS SIXTY FOUR BITS, AND THE WALK DID NOT GET FASTER. BUILD 98. 2026-12-08
+
+**The measurement this builds a fix for.** The shape sweep measures the read out at 5.000 clocks per address walked,
+35 addresses an image, so 175 clocks of the 1,142 an image takes: fifteen per cent of the run. One address holds four
+words, and the result stream was thirty two bits, so the port carried one word a clock.
+
+**The decomposition I believed, and never measured.**
+
+| My model, build 97 | Clocks |
+| :--- | -: |
+| four beats, one word a beat | 4 |
+| one clock waiting for the answer | 1 |
+| per address | **5** |
+
+That model says a wider port removes the beats and leaves the wait: four beats become two, five clocks become three, and the
+run drops from 0.115 s to 0.107 s. Every publication of the plan from 5.63 onwards carries that number.
+
+**The change, in three places, and the build stops if they disagree.**
+
+| File | Change |
+| :--- | :--- |
+| `rtl/bd_s2mm.tcl` | `c_s_axis_s2mm_tdata_width` 32 to 64, and the header that documents it |
+| `rtl/fwd.bd` | the same three numbers in the artefact the generator produced: the DMA's stream width, the module reference's `TDATA_NUM_BYTES`, and its `TDATA` port `left` |
+| `rtl/stream/out_stream.sv` | `m_data` is sixty four bits, `{hold[lane + 1], hold[lane]}`, `sent` counts words, the lane steps by two |
+| `rtl/top/fwd_top.sv`, `fwd_top_bd.v` | the port, which the block design's module reference is rebuilt from |
+
+**The bytes in memory do not move.** A little endian sixty four bit beat puts the low word at the lower address, which is
+exactly where the thirty two bit channel put it, so `acc10k.py` reads the same numbers out of the same places. That is why
+the answers can be compared directly and why this change needs no driver change at all.
+
+**Three bugs of mine, all caught by a bench before any build, and two of them are the interesting kind.**
+
+| Fault | Symptom the bench printed | Cause |
+| :--- | :--- | :--- |
+| the lane advance | words shifted by one, 52 sent where 60 were due | I put `lane <= 2` on the first beat, and the existing `else` branch already advanced the lane *and* issued the early request. The advance belonged there. |
+| `walk_end` | `tlast` never rose, the walker stayed busy, 16 requests for 15 addresses | `walk_end` tested `lane == LANES - 1`, which is beat four. An address is two beats now, so the walk never ended. |
+| the bench's `tlast` check | "tlast rose 2 times, want 1" | `tlast` marks a **beat**, and the bench checked it per word, so it demanded the mark on one half of the final beat and not the other. |
+
+The third one is fault 35's class again: **a check whose unit is wrong fails for a reason that has nothing to do with the
+design.** The second is its own lesson: `LANES` is a *width*, and every place that used it as a *count of beats* had to be
+found by hand, because the compiler cannot see the difference between four lanes and four clocks.
+
+**The measurement, and the prediction it falsifies.**
+
+| Reading | Build 97 | Predicted 98 | **Build 98** |
+| :--- | -: | -: | -: |
+| clocks of arithmetic `0xA8` | 8,810,000 | 8,810,000 | **8,810,000** |
+| waiting beyond arithmetic | 0.026 s | 0.019 s | **0.025 s** |
+| wall, ten thousand images | 0.115 s | 0.107 s | **0.115 s** |
+| images per second | 86,702 | 93,300 | **87,234** |
+| the sweep's read out | 5.000 clocks per address | 3.000 | **5.000** |
+| the sweep's handshake | 8.9 clocks an image | 8.9 | **6.9** |
+| logits exact | 120,000 of 120,000 | 120,000 | **120,000 of 120,000** |
+| worst slack | +0.808 ns | positive | **+0.637 ns** |
+| LUT6 / FF / BRAM / DSP | 10,357 / 10,278 / 31 / 0 |  | **10,394 / 10,348 / 31 / 0** |
+
+**The falsifier was "a slope the sweep still measures as 5", and the sweep measures 5.000.** The change bought 0.001 s,
+about ten clocks an image: 0.3 clocks an address, not two. The arithmetic clocks were right, so the change did what it said
+it did — it halved the beats — and the walk did not care.
+
+**Why, and this is the part the model missed.** An address's *answer* needs about four clocks from its request: the
+accumulator store's read, the output path's two stages, and the one clock that the `o_valid` rising edge detect costs. The
+request for the next address leaves on the address's **first** beat. So the walk's cost per address is
+
+    address clocks = max(beats, answer latency) + 1
+
+Four beats: `max(4, 4) + 1 = 5`. Two beats: `max(2, 4) + 1 = 5`. **The port width was never the limiter.** The five clocks
+were a latency floor with a send that fitted inside it, and the send is half as long now and still fits inside it.
+
+**Fault 39, and the rule it adds.** The sweep measured the *total* — 5.000 clocks an address — correctly, and I decomposed
+that total by reading the code instead of by measuring the parts. A decomposition is a claim, and an unmeasured claim about
+where a cost sits sends the next build after the wrong term. **Rule: when a cost has two candidate sources, measure the
+parts before choosing one.** The bench to write is one that holds the beat count fixed and varies the answer latency, or the
+reverse; `tb_out_stream` cannot see the difference today because its own responder has a fixed latency.
+
+**The second thing the sweep now tells us.** The handshake fell from 8.9 clocks an image to 6.9 and the read out did not
+move, so the per address cost is independent of the stream width in both directions. That rules out the whole family of
+"make the port wider" fixes and leaves two:
+
+1. **Two requests in flight**, which removes the floor instead of shrinking the beats. Build 91 tried exactly this and was
+   reverted, and `out_stream`'s own header records why: the next address's group lands in the collector while the collector
+   may be sealed. So this fix belongs in `acc_store` — the collector must be able to accept a request during its seal clock —
+   and not in `out_stream`. It would take the walk from 175 clocks to about 70.
+2. **Hide it.** Four images in flight, each image's walk running under the other three images' arithmetic. 5.68 is the
+   design note, and this build does not change it.
+
+**What this build is worth, stated plainly.** 87,234 images per second against 86,702, one tenth of a per cent, for 37 LUTs
+and 70 registers, and 0.171 ns of the worst slack. It is kept because it is cheaper on the stream, not because it is the
+fix: the beat count halved, which halves the stream's occupancy and leaves more of the DMA's bandwidth for the four image
+interleave that 5.68 plans. **The walk's five clocks are latency, and step 3 hides them rather than shaving them.**
