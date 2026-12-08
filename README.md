@@ -43,12 +43,13 @@ is now 58 percent of a batched run and the software around it is the other 42 pe
 
 ## What comes next
 
+`docs/roadmap.md` has the full plan, with a prediction and a falsifier for each step.
+
 | Step | Goal |
 |-|-|
-| sixteen bit image count | one transfer carries the whole test set, which deletes 0.038 s of the 0.157 s |
-| overlapping the walk with arithmetic | the answers of image i leave while image i+1 accumulates. Worth 0.011 s here and much more on a model with thin layers |
-| P3 | loss and accuracy in the fabric |
-| P4 | training in the fabric, one block at a time |
+| speed ladder, 6 steps | the same model from 63,694 to about 540,000 images per second on this chip: one transfer for the set, no clear clock, images interleaved across layers, two and four rows, 125 MHz |
+| training in the fabric (P3, P4) | loss, backward GEMMs and the optimizer, one block at a time, before any new architecture |
+| inference blocks | convolution, recurrent cells and attention on the same lane array, each with its own backward pass |
 
 The clock stays at 100 MHz. `docs/vision.md` holds the full target and the end condition of each phase.
 

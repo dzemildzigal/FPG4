@@ -208,58 +208,53 @@ as a trade, not as a win.
 ## 8. What one layer costs, in clocks, for any model
 
 The numbers below hold for every model the engine runs, because they come from the shape of one layer and not from MNIST.
-THEY ARE THE REASON THE ENGINE IS BUILT THIS WAY AND NOT ONE MODEL AT A TIME.
+`python/roadmap_numbers.py` prints every number in this section.
 
 A layer takes `K` inputs and produces `N` outputs. The reduction axis holds `K` values in blocks of sixteen, so the layer has
-`K / 16` blocks along it, and the four lanes make four outputs at a time, so it has `N / 4` groups across it.
+`K / 16` blocks along it. The four lanes make four outputs at a time, so the layer has `N / 4` output groups.
 
 | Work | Clocks | Comes from |
 | :--- | :--- | :--- |
-| the arithmetic | `(K / 16) * (N / 4)` | one clock per block pair per lane group, which is 64 products a clock |
-| the read out | `(N / 4) * 5` | one clock per block pair, and four clocks to send the four answers of one address |
-| **arithmetic share of a layer** | **`K / (K + 80)`** | the second line divided by the first |
+| the arithmetic of one output group | `K / 16 + 1` | one clock per block pair, and one clear clock before the first block (`forward_seq`, step 0) |
+| the read out of one output group | `5` | the walk sends the four answers of one address in four clocks and spends one more on the request |
+| the lane fill and drain of one layer | `6` | inferred, see below |
+| the wait at one layer boundary | about `29` | the encoder writes its last block, inferred, see below |
+
+Today the walk runs after the arithmetic of the same layer and the next layer waits for it. So the share of a layer that does
+arithmetic is `(K / 16) / (K / 16 + 1 + 5)`, which is `K / (K + 96)`.
 
 | Reduction depth `K` | Arithmetic share | Which layers look like this |
 | -: | -: | :--- |
-| 64 | 44 % | a thin layer, the head of a small classifier, one attention projection |
-| 128 | 62 % | |
-| 784 | 91 % | the first layer of an MNIST sized image model |
-| 768 | 91 % | one attention block of a small transformer |
+| 64 | 40 % | a thin layer, the head of a small classifier, one attention projection |
+| 128 | 57 % | |
+| 784 | 89 % | the first layer of an MNIST sized image model |
+| 768 | 89 % | one attention block of a small transformer |
 | 4096 | 98 % | a wide feed forward layer |
 
-**The read out is the tax on a thin layer and nothing on a wide one**, and that is the single most useful number for deciding
-what to build next. It also says what adding lanes does: eight lanes halve the arithmetic and leave the read out the same per
-output, so the share would fall to `K / (K + 160)`. Widening the datapath without first taking the read out off the critical
-path would make a thin layer slower in share, not faster.
+The read out and the clear clock are a tax on a thin layer and close to nothing on a wide one. The speed ladder in `docs/roadmap.md`
+(section 6) holds what removes each of them.
 
-The measured engine agrees with the table. One MNIST image is 913 clocks: layer zero is 785 of arithmetic and 80 of read out,
-layer one is 64 and 80, layer two is 16 and 15. The arithmetic totals 865 and the read out 175, so the share is 83 per cent and
-the run costs 1,174 clocks before the software is counted at all.
+### What the 913 and the 261 clocks are made of
 
+The measured engine takes 913 clocks of arithmetic and 261 idle clocks for one image of the 784-64-64-10 model.
 
-### Where the seconds of one run actually go, build 93
+| Part | Clocks | How I know |
+| :--- | -: | :--- |
+| block pairs: 49 x 16 + 4 x 16 + 4 x 3 | 860 | the formula |
+| clear clock, one per output group, 35 groups | 35 | inferred |
+| lane fill and drain, 6 per layer | 18 | inferred |
+| arithmetic, the sum | 913 | measured, `0xA8` |
+| read out walks, 35 addresses at 5 clocks | 175 | formula, with the bench at 5.27 clocks an address |
+| layer boundaries and run start and stop | 86 | 261 minus 175 |
+| idle, the sum | 261 | measured, `0xC8` |
 
-Ten thousand MNIST images take **0.157 s** from the start of the first batch to the last completion. Four parts, and each has
-exactly one fix:
+Two measurements give the two inferred rows. Build 58 ran one layer of 784 by 16 in 206 clocks, which is 4 output groups and
+10 clocks over the 196 block pairs. Build 93 ran three layers of 35 output groups in 913 clocks, which is 53 over the 860 block
+pairs. The equations `4a + b = 10` and `35a + 3b = 53` have the answer `a = 1` and `b = 6`. A counter per layer would confirm
+it. I did not measure it.
 
-| Part | Seconds | Share | What removes it |
-| :--- | -: | -: | :--- |
-| arithmetic on the lanes | 0.091 | 58 % | more lanes, or a higher clock. Nothing else |
-| the engine idle between layers: read out, encoder drain, boundary | 0.026 | 17 % | the read out moved off the critical path |
-| the processor setting up each of 41 batches | 0.038 | 24 % | a wider image count, so fewer batches |
-| the arm and the poll of the feed | 0.002 | 1 % | the same |
-
-The engine spends 913 clocks of arithmetic and 261 idle clocks on an image, and 1,174 clocks is 11.74 microseconds, so the
-arithmetic share of the run is 78 per cent and the software's 41 batch setups are the other 22.
-
-Read against the table in section 8, the two measurements say the same thing in different units: **the read out is 17 per cent
-of a run here, and on a layer with a reduction depth of sixty four it is 56 per cent of that layer.** Fixing it is worth 0.026 s
-on this model and worth more than twice that on a model built from thin layers.
-
-**The order of work follows from the table, and it is not the order of the shares.** The largest software part is the easiest
-to delete: one transfer carrying the whole test set turns 41 setups into one, which leaves about 0.119 s, or 84,000 images per
-second. Off the critical path, the read out leaves about 0.095 s, or 105,000. Eight lanes then halve the arithmetic, and the
-read out must already be hidden or the thin layers would gain nothing from them.
+An earlier version of this section listed layer zero as 785 clocks of arithmetic and 80 of read out, and stated a share of 83
+percent. Those numbers did not add up to 913 or to 1,174. `docs/rtl-plan.md` records the correction.
 
 ## 9. How this document relates to the others
 

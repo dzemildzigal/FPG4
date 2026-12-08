@@ -1,0 +1,394 @@
+# Roadmap: from one MLP to a general inference and training engine
+
+Status on 2026-12-08, hardware build 93. `python/roadmap_numbers.py` prints every number in this document. The rest come from
+`docs/rtl-plan.md`. Each prediction names the measurement that proves it wrong. Where I infer a number and did not
+measure it, the text says so.
+
+## 1 The short version
+
+The arithmetic core works at 94 percent of its peak. The whole run works at 55 percent. Four things take the other 45 percent:
+the processor between batches (25 points), the read out walks (11), the layer boundaries (5), and one clear clock per output
+group (2). Lane fill takes 1.
+
+Six steps take the same 784-64-64-10 model from 63,694 to about 540,000 images per second on this chip. Each step has a
+prediction, a cost and a falsifier. Every step also speeds up every later model, because none of them touches anything that is
+specific to MNIST.
+
+Training in the fabric comes before convolution, recurrent cells and attention. The training step is the first workload that
+needs a tensor blocked along a second axis. That decision sets the memory layout of every later block, so I recommend taking it once,
+with the smallest model that needs it.
+
+## 2 Words used here
+
+| Word | Meaning |
+| :--- | :--- |
+| output group | four outputs that the four lanes make together. `forward_seq` calls it a tile |
+| clear clock | the one clock at the start of each output group that clears the lanes before the first block pair |
+| fill | the clocks the lane pipeline needs before its first answer and after its last block |
+| walk | the pass that reads the accumulators, adds the bias, and feeds the next layer through the encoder or sends the answers out |
+| boundary | the wait between the end of one layer's walk and the start of the next layer |
+| in flight | an image that has started its first layer and has not finished its last walk |
+| row | one activation block that uses the weight block that is being read. Today the engine has one row |
+| epilogue | everything that happens to an accumulator after the last block pair: bias, activation, residual add, pooling, encoding |
+| tile | in chapter 9: a 16 by 16 square of values that shares one scale. Not the `forward_seq` tile of the first row |
+| `K`, `N` | the inputs and the outputs of one layer. `K` is the reduction axis |
+
+## 3 Where the time goes
+
+One image takes 1,570 clocks of 10 ns in the 0.157 s run.
+
+| Part | Clocks | Share | How I know |
+| :--- | -: | -: | :--- |
+| block pairs, 49 x 16 + 4 x 16 + 4 x 3 | 860 | 54.8 % | formula |
+| clear clock, one per output group, 35 groups | 35 | 2.2 % | inferred |
+| lane fill and drain, 6 per layer | 18 | 1.1 % | inferred |
+| read out walks, 35 addresses at 5 clocks | 175 | 11.1 % | formula, bench says 5.27 |
+| layer boundaries and run start and stop | 86 | 5.5 % | measured idle 261 minus 175 |
+| host: 41 batches, arm and poll | 396 | 25.2 % | measured 0.0396 s |
+
+The two inferred rows come from two measurements. Builds 57 and 58 ran one layer of 784 by 16 in 206 clocks: 4 output groups and 10
+clocks over the 196 block pairs. Build 93 ran three layers of 35 output groups in 913 clocks: 53 over the 860 block pairs. The
+equations `4a + b = 10` and `35a + 3b = 53` give exactly `a = 1` and `b = 6`. A counter per layer settles it. The shape
+sweep in section 5.6 tests it without a new build.
+
+Images per second does not compare across models, so I use MAC per clock. A MAC is one multiply and one add. The peak is 64
+a clock: 4 lanes times 16 products.
+
+| Measurement | Clocks per image | MAC per clock | Share of peak | GMAC per second |
+| :--- | -: | -: | -: | -: |
+| arithmetic only, 784-64-64-10 | 913 | 60.1 | 94.0 % | 6.01 |
+| the chip with its idle clocks | 1,174 | 46.8 | 73.1 % | 4.68 |
+| the whole run | 1,570 | 35.0 | 54.6 % | 3.50 |
+| builds 57 and 58, one layer 784 x 16, end to end | 290 | 43.2 | 67.5 % | 4.32 |
+
+The 344,590 images per second of build 57 (`rtl-plan.md` section 5.44) and the 63,694 of today measure different jobs. The three layer model has 4.38 times
+the MACs of the one layer model and takes 5.39 times as long per image. The per MAC cost grew by 23 percent. The 109,529 images
+per second that I quoted earlier is the arithmetic ceiling of the three layer model, with the clear clock and the fill inside it.
+
+## 4 Corrections to my earlier proposal
+
+I checked the proposal against the log. Five numbers failed. `docs/rtl-plan.md` records them with the rule that follows.
+
+| What I proposed | Verdict | Reason |
+| :--- | :--- | :--- |
+| 16 bit image count, one transfer, 0.157 s to 0.119 s | stands | 0.0396 s is measured. The change needs every image counter to be 16 bits: `img_n`, `img_cnt`, `n_img` in `layer_seq`, `left` in `out_stream` |
+| a second accumulator bank takes the idle from 0.026 s to 0.003 s | wrong | a second bank hides only the last layer's walk, about 18 clocks an image. The walks of layers 0 and 1 feed the next layer of the same image |
+| `milestone_batch.md`: the bank hides 111 clocks | wrong | same reason. Corrected in the file |
+| a 64 bit result stream cuts the walk to 2.5 clocks | wrong target | only the last layer leaves on the stream, 12 of 140 words an image. The other walks end in the collector, and the encoder needs 21 clocks a block |
+| eight lanes halve the arithmetic | stands, with a better form | rows do it without more weight bandwidth. Section 5.2 |
+| packing outputs below 16 saves 37 percent of the head | withdrawn | the last layer is never encoded, so nothing packs |
+| 125 MHz saves 20 percent | stands, and it is not a setting | the worst routed path is 8.6 to 9.3 ns. 125 MHz needs 8.0 |
+| about 105,000 images per second after the overlap | right number, wrong mechanism | interleaving images gives 909 clocks an image in the model, which is 110,000 |
+| `engine.md` section 8 split layer 0 into 785 and 80 clocks | wrong | the parts did not sum to 913. Replaced by the table in section 3 |
+
+## 5 What I add
+
+### 5.1 The idle clocks sit on a dependency chain, and only other images can fill them
+
+Inside one image, layer 1 needs the walk of layer 0, and layer 2 needs the walk of layer 1. The 261 idle clocks sit on that
+chain. No bank and no faster walk removes the wait. Work from other images fills it. While image j walks layer 0, the lanes
+compute layer 0 of image j + 1.
+
+The model in `python/roadmap_numbers.py` schedules the jobs greedily. For today's order it gives 1,145 clocks an image against
+1,174 measured. It misses the 29 clocks of the end of image wait. With images in flight:
+
+| Images in flight | Clocks an image, clear clock kept | Clear clock removed |
+| -: | -: | -: |
+| 1, today | 1,145 | 1,110 |
+| 2 | 996 | 972 |
+| 3 | 909 | 882 |
+| 4 | 909 | 875 |
+
+Three images in flight reach the arithmetic bound. The change needs three things. Each image in flight needs its own
+accumulator region: `acc_write_base` already exists and model mode resets it to 0. The encoder write address `enc_idx` needs an
+image term: it has none today. The layer sequencer must start the arithmetic of the next image while a walk runs. The bench
+comes first, at the size the consumer runs, because fault 24 happened when a bench proved one block and silicon ran four.
+
+### 5.2 Scale with rows, not with lanes
+
+A lane makes one more output. A row makes the same outputs for one more image, with the weight block that is already being
+read. The weight blocks are the scarce part: four lanes read 36 bytes of weights a clock, which is 3.6 GB/s at 100 MHz. A row
+adds one activation read and no weight read. Two rows do the work of eight lanes with the weight traffic of four.
+
+Rows also avoid padding. The 10 output head pads to 12 outputs on four lanes and to 16 on eight. With rows it stays at 12.
+Four rows need three more copies of the lane array, 2,583 LUT6 each as measured out of context. That brings the design to about
+17,500 LUT6, a third of the chip. That figure is an estimate.
+
+### 5.3 The clear clock decision was right for one layer and is wrong for a general engine
+
+`forward_seq` spends step 0 of every output group clearing the lanes. It costs 35 clocks an image, 3.8 percent of the
+arithmetic here. On a layer with `K = 64` the group takes 5 clocks for 4 clocks of work. Section 5.8 of `rtl-plan.md` measured
+the fix: a `first` flag that loads instead of clearing. It costs 30 LUT6 a lane, 738 against 768. For four lanes that is 120
+LUT6, 0.2 percent of the chip. I kept the clear clock in 2026-11-29 because the only layer then had 49 blocks and the cost was
+2 percent. I recommend flipping the decision.
+
+### 5.4 The encoder rate limits thin layers and sets the speed of training
+
+The encoder makes one block of 16 values in 21 clocks, which is 0.76 values a clock. A wide layer hides that. Two cases do not.
+
+A thin layer produces a block every `K / (4R)` clocks when the clear clock is gone. For `K = 64` and one row that is 16, so the
+encoder at 21 is the limit. With four rows it is 4.
+
+One training step of the fixture at batch 128 encodes 195,200 values: the activation tiles for the weight gradient, the
+gradient tiles, the weight tiles for the gradient down, and the store projection of every weight. At 0.76 values a clock that
+takes 256,200 clocks, which is more than the 232,704 clocks of arithmetic in the step. At 4 values a clock it takes 48,800,
+21 percent. The encoder must accept a block every 4 clocks before training can run at the speed of the lanes.
+`rtl-plan.md` section 5.50 measured the shapes of the current encoder. None of them is pipelined. A new encoder with an
+initiation interval of 4 is a new design, not a faster state machine.
+
+### 5.5 The DDR rule
+
+One weight block is 9 bytes: 64 bits of payload and 8 bits of scale. Four lanes read 36 bytes a clock. The DDR3 of the board
+gives 2.1 GB/s at peak (ADR-041), which is 21 bytes a clock at 100 MHz. So every weight block fetched from DDR must serve 1.7
+rows at peak and 2.4 rows at 70 percent of peak. Plan for four. The current model never meets this, because all 54,912 weights
+sit in block RAM. The store holds 4,096 blocks, which is 65,536 weights. Everything above that streams from DDR and obeys the
+rule. Interleaving images and adding rows both raise the number of rows that share a fetch.
+
+### 5.6 A second ruler
+
+ADR-001 calls the 784-64-64-10 model a test fixture and a ruler. The speed work above now optimises against that one ruler. I
+propose a second one: a shape sweep. Run one layer for each `(K, N)` that fits in 4,096 blocks, for example `K` in 16, 64,
+256, 784 and `N` in 16, 64. Report clocks, MAC per clock and the share of peak. The formulas predict every cell. The sweep needs
+no hardware change and no build. It tests the inferred `a = 1` and `b = 6` of section 3, and it shows where the engine loses
+on the shapes that convolutions, recurrent cells and attention will produce.
+
+Prediction: arithmetic clocks of one layer are `(N/4) x (K/16 + 1) + 6`. Falsifier: any cell off by more than 3 clocks.
+
+### 5.7 Zero block skipping is data dependent
+
+`engine.md` section 5 measured that 41.5 percent of the input blocks of the first layer on MNIST are all zero, because the border of
+every image is blank. Skipping them cuts layer 0 from 784 to about 460 clocks. That number belongs to MNIST, so I keep it
+out of every headline figure. The skip is general in two places: the zero padding of convolutions and the masks of attention.
+Build it when convolution needs it, and measure the skip rate on each workload first.
+
+### 5.8 A model compiler
+
+Every fixture so far has a hand made memory map in `model3_board.py`: the weights at 960, the ring at 304, the encoder blocks
+at 892 and 896. Faults 11, 14, 19 and 23 are wrong addresses, wrong units or wrong strides in this kind of code. A general
+engine needs a program that takes a list of layers and produces the weight image, the descriptors, the bias image, the
+expected outputs and a check that no regions overlap. The descriptor list is the architecture (ADR-042), so the program that
+writes it is part of the product. I recommend writing it before convolution, because convolution multiplies the number of regions.
+
+## 6 The speed ladder
+
+Chip clocks come from the model of section 5.1 and the rows model of section 5.2. A run is 10,000 images. After step 1 the host
+costs about 0.001 s.
+
+| Step | Change | Chip clocks an image | Run | Images per second | Cost | Falsifier |
+| -: | :--- | -: | -: | -: | :--- | :--- |
+| 0 | now | 1,174 | 0.157 s | 63,694 | | |
+| 1 | 16 bit image counters, one transfer for the set | 1,174 | 0.118 s | 84,459 | about 32 flip-flops | run above 0.125 s |
+| 2 | `first` flag, no clear clock | 1,139 | 0.115 s | 87,032 | about 120 LUT6 | gain below 30 or above 40 clocks |
+| 3 | interleave, 4 images in flight | 875 | 0.0885 s | 113,047 | regions and a sequencer change, no new memory | above 1,000 clocks with 4 in flight |
+| 4 | two rows | 438 | 0.0448 s | 223,455 | about 2,600 LUT6, one more read port, a second accumulator set | above 520 clocks |
+| 5 | clock 125 MHz | 438 | 0.036 s | 277,767 | pipeline work, about 1.3 ns off the routed paths | WNS below 0 at 8.0 ns |
+| 6 | four rows, encoder 4 values a clock, walk 2 clocks | 219 | 0.0185 s | 539,990 | about 5,200 LUT6 more, the encoder redesign | above 260 clocks |
+
+Step 6 reaches 540,000 images per second at 125 MHz and 437,000 at 100 MHz. I treat 17,500 LUT6 and about 540,000 images per
+second as the ceiling of this chip for this model. Each step is a separate build with its own measurement before the next
+starts.
+
+### Where the walk speed matters
+
+After step 3 the walk speed does not matter for this model. It matters when the arithmetic of a layer is shorter than its walk.
+
+| Clocks an image | walk 5 | walk 2 | walk 1 |
+| :--- | -: | -: | -: |
+| the fixture, 1 row | 875 | 876 | 876 |
+| the fixture, 4 rows | 219 | 219 | 219 |
+| four layers of 64 x 64, 1 row | 319 | 280 | 280 |
+| four layers of 64 x 64, 4 rows | 319 | 128 | 70 |
+
+The arithmetic of the four thin layers alone is 256 clocks at one row and 64 at four rows. A thin network on a wide array needs
+a fast walk and a fast encoder. The fixture does not show this, which is why the second ruler in section 5.6 matters.
+
+### The clock
+
+100 MHz is the project setting, and it was Dzemo's decision. The worst routed path is 8.6 to 9.3 ns, 81 percent of it wire, 7 levels (`rtl-plan.md` sections 5.61
+and 5.77). 125 MHz needs 8.0 ns. Builds 63 to 73 took about 1.3 ns off the worst path with ten levers, and another 1.3 ns is
+about ten more levers of that kind. It pays 25 percent for every model. I recommend doing it last, because every RTL change in steps
+1 to 4 moves the paths again.
+
+## 7 Four balance rules
+
+These rules say when a part of the engine stays hidden behind the arithmetic. Each one is a formula that the board can check.
+
+| Rule | Formula | Today |
+| :--- | :--- | :--- |
+| the walk hides behind the arithmetic | `K / 16 + c >= w x R`, with `c` the clear clock, `w` the walk clocks an address and `R` the rows | `c = 1`, `w = 5`, `R = 1`: needs `K >= 64` |
+| the encoder keeps up | encoder clocks a block `<= K / (4R)` with `c = 0` | 21, so `K >= 84` at one row |
+| a weight fetch from DDR serves enough rows | rows per fetch `>= 4` | not reached, nothing streams yet |
+| training does not wait for the encoder | `>= 4` values a clock | 0.76 |
+
+Smallest `K` for which the walk hides, with `c = 0`:
+
+| Rows | walk 5 | walk 2 | walk 1 |
+| -: | -: | -: | -: |
+| 1 | 80 | 32 | 16 |
+| 2 | 160 | 64 | 32 |
+| 4 | 320 | 128 | 64 |
+
+## 8 Inference building blocks
+
+Convolution, recurrent cells and attention are all GEMMs with a different address pattern and a different epilogue. `vision.md`
+section 3 says the same: the seam is the sequencer and the non-linear block. I split the missing parts into eight primitives.
+
+| # | Primitive | What it does | State |
+| -: | :--- | :--- | :--- |
+| 1 | block GEMM | the lane array | built |
+| 2 | address pattern | a loop nest with strides, windows and zero padding in the sequencer | three counters in `forward_seq` |
+| 3 | epilogue chain | bias, activation, residual add, gate multiply, max pool, encode | bias, ReLU and encode built |
+| 4 | table activation | one 256 entry table in one block RAM gives sigmoid, tanh, GELU, SiLU, exp and log | not built. `fixp_softmax.py` has the exp and log tables |
+| 5 | row reduction | a sum, a maximum or a sum of squares along one row: softmax, norms, average pool | not built |
+| 6 | transposing tile encoder | writes a tensor blocked along another axis | not built |
+| 7 | wide state registers | the cell state of a recurrent layer and running statistics, at 16 bits and more | not built |
+| 8 | streaming bridge | DDR to block RAM tiles, ahead of the lanes (ADR-041) | not built, no area estimate |
+
+| Model family | Needs beyond what is built | Size |
+| :--- | :--- | :--- |
+| convolution: LeNet, AlexNet, VGG, ResNet | 2 for windows, with the zero padding as zero blocks. 3 for max pool and the residual add. 8 from AlexNet up | medium, bridge large |
+| YOLO | the convolution set, 4 for SiLU or leaky ReLU, 2 for upsample and concat (addressing only). Decoding and non-maximum suppression stay on the PS | medium after convolution |
+| recurrent: LSTM, GRU | 4 for sigmoid and tanh, 3 for the gate multiply and the cell update, 7 for the cell state | small |
+| transformer | 2 for head slicing and the key value cache, 4 for GELU and exp, 5 for softmax and LayerNorm, 6 because V needs blocks along the tokens, 8 for long caches | large |
+| training of any of them | 6, the backward sequencer and the optimizer sweep | chapter 9 |
+
+A convolution needs a clean channel layout. Keep channels as the fastest axis and pad them to a multiple of 16. The encoder block
+that the walk produces is then 16 channels of one pixel, and the next layer reads it unchanged. Padding costs the first layer
+of an RGB network 5 times its work, which is cheap because that layer is small.
+
+LayerNorm and RMSNorm need a sum of squares, an inverse square root from a table, and one scale per row. The per channel gain
+folds into the weights of the next layer offline. The per row scale needs one multiply per row, or a rounding to a power of two
+that the block scale absorbs. That rounding costs accuracy, and Python must measure the cost before any hardware exists.
+
+### Fixtures and end conditions
+
+Each block gets a model that fits in block RAM, as the MNIST model did. Each ends when every logit of the test set is exact
+against the Python integer model.
+
+| Fixture | Weights | It proves |
+| :--- | -: | :--- |
+| LeNet-5 on MNIST | about 61,000 | window addressing, max pool |
+| GRU over the 28 rows of an MNIST image | about 18,000 | table activation, gate multiply, state registers |
+| one attention layer over 49 patches of 16 values, width 64 | about 35,000 | softmax, norm, the tile encoder, V blocked along tokens |
+| the first convolution and one fully connected layer of AlexNet, from DDR | 34,944 and 37.7 million | the streaming bridge |
+
+### What AlexNet and YOLO cost
+
+AlexNet has 61 million weights and 724 million MACs. Its weights take about 34 MB at 4.5 bits each, which fits in the 512 MB of
+DDR. On four lanes at 100 MHz at full speed it needs 113 ms an image. With 16 lanes at 125 MHz (step 6) the peak is 32 GMAC per
+second and the bound is 23 ms, or 44 images a second. At 70 percent that is 31 images a second.
+
+YOLOv8n at 640 by 640 has 3.2 million weights and 8.7 GFLOPs by the Ultralytics count. I take one MAC as two FLOPs, so that is
+about 4.4 GMAC. At step 6 and 70 percent that is about 200 ms, 5 images a second. At 320 by 320 it is 20 images a second.
+These are estimates of the arithmetic bound. They ignore the feature maps, which exceed block RAM and also stream from DDR.
+
+## 9 The training pipeline
+
+### 9.1 What a step is
+
+`python/fixp_train.py` holds the loop. It trains MNIST from scratch to 96.96 percent, the mean of three seeds, with no float
+anywhere. One step does these things for each batch:
+
+1. The forward pass in FP4 blocks along `K`, with the rotation of rung L8.
+2. Softmax and cross entropy, in integers, giving the gradient of the last layer.
+3. For each layer from the last to the first: the weight gradient `dW = A^T dZ`, which reduces over the batch, and the
+   gradient down `dA = dZ W^T`, which reduces over `N`. The operands are 16 by 16 tiles with drawn payloads and scales
+   rounded up (ADR-032, ADR-033).
+4. Integer Adam: `m` at 16 bits with a block exponent, `r = 1/sqrt(v)` on a 6 bit half octave grid, bias correction from the
+   `c_t` table.
+5. The store projection: the weights minus the step, encoded again with a drawn payload, and the rounding error injected back
+   into `m` (ADR-035, ADR-036).
+
+The fabric runs step 1 only. No training block exists in SystemVerilog.
+
+### 9.2 The stages
+
+Each stage follows the project rule: a Python integer model and a vector file first, then the bench, then the board.
+
+| Stage | Block | Python reference | Gate |
+| :--- | :--- | :--- | :--- |
+| T0 | encoder with an initiation interval of 4, and a holding slot in the collector | `encode_blocks` | 26 benches stay green. The 4 block bench passes at 4 clocks an address |
+| T1 | transposing tile encoder, 16 by 16, drawn payload, scale rounded up | `encode_tiles` | tiles of A, dZ and W bit exact |
+| T2 | backward sequencer: loop orders for `dW` and `dA`, micro batch of 16 images as one block along the batch | the GEMM parts of `backward_fp4` | `dW` and `dA` of 3 layers bit exact |
+| T3 | softmax and cross entropy in the fabric: a 256 entry exp table of 31 bits and a log table | `fixp_softmax.softmax_ce_int` | `dZ` in Q30 and the loss exact |
+| T4 | rotation 16: 4 stages of add and subtract in the encoder front | `rot_fwd`, `rot_bwd` | exact |
+| T5 | optimizer sweep: `m` and `r` update, `adam_delta`, `step_at`, store projection, injection, state rounding | the inner loop of `train_step` | one layer, one step: store and state bit exact |
+| T6 | step controller: the descriptor list of a whole step, the batch loop, the `lr` register | `train_step` | one step bit exact, then ten, then an epoch |
+| T7 | P4: MNIST from scratch on the board | `run_train` | weights after steps 1, 10 and 100 equal Python bit for bit. Final accuracy inside the seed spread 96.77 to 97.22 |
+
+Three design facts keep this small. The weight gradient `dW` of a layer is computed for one weight tile with the whole batch
+in the reduction, and the walk feeds the optimizer directly. Nothing stores a gradient tensor. The ADR-038 state memory is 28
+bits a weight, which is 41.7 block RAM tiles for the fixture. The tile encoder is the same block that attention needs for V.
+
+### 9.3 Budget and speed, estimated
+
+| Item | Estimate | Source |
+| :--- | :--- | :--- |
+| block RAM now | 31 of 140 | build 93 |
+| optimizer state | +42 | ADR-038 |
+| activations and tiles of one batch of 128 | +17 to 29 | 17 if the input images stream in a second time for the backward pass, 29 if the whole forward cache stays on chip. 116,736 activation values at 4.5 bits are 14 tiles |
+| tables for exp, log and `c_t` | +3 | `fixp_softmax.py`, rtl-plan 13.1 |
+| total | about 93 to 105 of 140 | sum |
+| arithmetic clocks of one step, batch 128 | 232,704 | forward 112,384, `dW` 110,080, `dA` 10,240 |
+| encoder clocks at 4 values a clock | 48,800 | section 5.4 |
+| optimizer sweep at 4 weights a clock | 13,728 | 54,912 weights |
+| time of an epoch of 469 steps at 100 MHz | 1.09 to 1.38 s | overlapped and serial |
+| Python, one epoch | about 89 s | `experiment_fixp_full_grid.md` |
+
+That is about 65 to 80 times faster than the Python loop, if the encoder and the optimizer overlap with the lanes. LUT counts
+for T1, T3 and T5 do not exist in the project yet. The two multipliers of `adam_step` (32 by 6 and 24 by 20 bits) decide the
+area, and they must be built in logic under the rule of zero DSP blocks.
+
+### 9.4 Why training comes before convolution, recurrent cells and attention
+
+1. A training step uses three GEMMs with three reduction axes. That forces the transposing tile encoder and the loop orders of
+   T1 and T2. Every later block inherits that layout. If convolution comes first, its layout has no transposed copy and
+   needs rework later.
+2. The smallest model that uses all of the machinery is the MLP we already run. A new architecture mixes two new problems.
+3. The Python loop and its vectors exist, so each stage has a bit exact reference today.
+4. The board then trains the model that it serves.
+5. Each new block afterwards ships with its forward pass and its backward pass together. The backward of a convolution is two
+   GEMMs with address patterns: a convolution with flipped kernels for `dA`, and a reduction over batch and positions for `dW`.
+   A recurrent layer needs a longer reduction axis for `dW`. Attention adds a softmax backward, which is a row reduction.
+
+The costs are real. It is a long road with no new architecture on the board for a while. The optimizer state also grows with the
+model. ADR-038 puts Adam at 29.8 percent of the block RAM for the fixture, and a model above about 158,000 weights needs the DDR
+bridge (ADR-041) or Adafactor, which costs 4.9 points of accuracy on the MNIST-1D ruler. Two risks stay open. A micro batch below 16 cannot fill a
+block along the batch. The rotation of rung L8 is in the Python recipe and not in the fabric, and its gain in the ruler was 0.80
+points.
+
+What does not need to wait: the table activation, which T3 needs anyway, and the design of the streaming bridge, which has no
+dependency on training.
+
+## 10 Order of work
+
+| # | Work | Ends when | Build |
+| -: | :--- | :--- | :--- |
+| 1 | shape sweep on build 93 | a table of 8 or more shapes, and `a = 1`, `b = 6` confirmed or replaced | none |
+| 2 | step 1: 16 bit counters, one transfer | 10,000 images in 0.125 s or less, 120,000 of 120,000 exact | 94 |
+| 3 | step 2: `first` flag | chip clocks 1,139, give or take 5 | 95 |
+| 4 | step 3: interleave, bench first at the 4 block size | 1,000 clocks or fewer with 4 images in flight | 96 to 98 |
+| 5 | T0 and T1: the encoder with interval 4, the tile encoder | benches, then 4 clocks an address on silicon | 99 and up |
+| 6 | T2 and T3: backward GEMMs, softmax in fabric | `dW`, `dA` and `dZ` bit exact | |
+| 7 | step 4: two rows | 520 clocks or fewer | |
+| 8 | T4 to T6: rotation, optimizer, step controller | one step bit exact | |
+| 9 | T7, which is P4 | MNIST trained on the board | |
+| 10 | model compiler, then primitives 2 to 5 and the LeNet and GRU fixtures | every logit exact | |
+| 11 | the streaming bridge, tested with the AlexNet layers | exact logits and a time | |
+| 12 | attention fixture, then steps 5 and 6 | exact logits, then clocks | |
+
+Rows 2 to 4 are the only ones that touch no new concept. Row 1 is software only. I recommend starting with it, because it tests the
+model that every later number rests on.
+
+## 11 Decisions for Dzemo
+
+| # | Decision | My recommendation |
+| -: | :--- | :--- |
+| 1 | flip the clear clock rule: area first, then cycles | yes, 120 LUT6 for 35 clocks, and one clock in five on thin layers |
+| 2 | training before convolution, recurrent cells and attention | yes, with T0 to T3 first and the optimizer after |
+| 3 | the shape sweep as a second ruler | yes, now, it needs no build |
+| 4 | keep 100 MHz until step 4 ends, then a timing sprint | yes |
+| 5 | the first fixtures: LeNet-5, a GRU on MNIST rows, one attention layer | yes, all inside block RAM |
+
+I do not recommend more lanes before interleaving, a wider result stream, a second bank alone, or zero block skipping as a
+headline number.

@@ -188,16 +188,18 @@ Measured after the change, same bitstream, same answers:
 
 The chip is now **58 per cent** of the run and the processing system is 42 per cent, where it was 21 and 79.
 
-**What the second accumulator bank is worth, in the same units.** The idle clocks of the read out are 261 per image, and a
-thousand images of those fits in 0.026 s of the 0.443 s wall. The cross image overlap can hide at most part of that: the
-last two walks of an image can run while the next image's first layer computes, which is 111 clocks an image, or 0.011 s
-over the whole test set. The bank is worth two and a half per cent of the wall, and it is not the first thing to build.
+**What the second accumulator bank is worth, in the same units.** The idle clocks are 261 per image, which is 0.026 s over the
+test set. A second bank lets the walk of image i run while image i+1 computes. It hides only the last layer's walk, which is
+about 18 clocks an image or 0.002 s. The walks of layers 0 and 1 feed the next layer of the same image, so no bank can hide
+them. Another image's arithmetic can hide them, and `docs/roadmap.md` calls that interleaving. An earlier version of this
+paragraph said 111 clocks and 0.011 s. That number assumed the next image could start before the last two layers of the
+current image had their inputs. It could not.
 
 ## 8 What this does not do yet
 
 The engine and the way out still take turns. The way out reads the store after the last layer of image i, and the engine
-starts image i+1 only after the boundary goes quiet. A second accumulator bank removes that turn: image i+1 accumulates in
-one bank while the way out drains the other.
+starts image i+1 only after the boundary goes quiet. Interleaving removes most of that turn: image i+1 computes while the
+walks of image i run. `docs/roadmap.md` has the prediction.
 
 The ring is also still fed one window per image. Batch size and the streaming design belong in one decision, because a batch
 of one image gives nothing to overlap and a batch of 250 needs the ring to hold windows the engine has not asked for yet.

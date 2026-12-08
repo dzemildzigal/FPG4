@@ -12,6 +12,7 @@ one per milestone that reached the board, one per decision.
 | `engine.md` | what the engine is, what every circuit must obey, what is out of scope |
 | `spec.md` | the normative definition of the format and the datapath. The authority for numbers |
 | `datapath.md` | one GEMM, stage by stage, with widths and circuits |
+| `roadmap.md` | where the time goes, the speed ladder, the inference building blocks, the training pipeline, the order of work |
 
 ## Milestones, what reached the board
 

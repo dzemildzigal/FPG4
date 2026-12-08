@@ -4354,6 +4354,24 @@ staged buffer, so 833 carries nothing and the batch size carries the alignment. 
 
 **What is left, measured, in seconds of a 0.157 s run.** The arithmetic is 0.091 and cannot shrink. Register work is 0.038
 for 41 batches, which is about one millisecond of the processor per batch: 41 batches are forced by the descriptor's image
-count, which is eight bits wide. The wait beyond the arithmetic is 0.028, which is the arm and the poll. The cross image
-overlap, the second accumulator bank, is worth 0.011 of this run. **The next real number is the eight bit image count**: a
-sixteen bit field would let one transfer carry the whole test set and make 0.038 seconds of register work disappear.
+count, which is eight bits wide. The wait beyond the arithmetic is 0.028, of which 0.026 is the idle clocks of the walks and
+the layer boundaries. The arm and the poll are 0.002. **The next real number is the eight bit image count**: a sixteen bit
+field would let one transfer carry the whole test set and make 0.038 seconds of register work disappear. The second
+accumulator bank is worth 0.002 s, not the 0.011 s this paragraph first said. See the correction below.
+
+
+### Numbers of mine that were wrong, found while planning the next phase, 2026-12-08
+
+Writing `docs/roadmap.md` meant checking my own earlier numbers against the log. Five of them failed.
+
+| What I wrote | Where | What is true | Why I got it wrong |
+| :--- | :--- | :--- | :--- |
+| a second bank hides 111 clocks an image, 0.011 s | `docs/milestone_batch.md` section 7, and the paragraph above | about 18 clocks, 0.002 s. Section 5.62 (build 93) already said so | I assumed the next image could start while the last two layers of this image still waited for their inputs. Layer 2 needs the walk of layer 1 |
+| read out overlap takes the idle from 0.026 s to 0.003 s | chat, 2026-12-08 | a bank gives 0.002 s. Interleaving four images gives about 0.026 s, 265 clocks an image, by the model of `python/roadmap_numbers.py` | I used the best case of a schedule I had not described |
+| a 64 bit result stream cuts the walk to 2.5 clocks an address | chat, 2026-12-08 | only the last layer leaves on the stream, 12 of 140 words an image. The walks of layers 0 and 1 end in the collector, and the encoder takes 21 clocks a block | I did not read `out_stream.sv` before proposing |
+| packing outputs below 16 saves 37 percent of a 10 class head | chat, 2026-12-08 | withdrawn. The last layer is never encoded, so nothing packs | the number had no derivation |
+| layer 0 takes 785 clocks of arithmetic and 80 of read out, layer 1 64 and 80, layer 2 16 and 15, share 83 percent | `docs/engine.md` section 8 | the parts do not sum to 913 or to 1,174. The true split is 860 block pairs, 35 clear clocks, 18 fill clocks, 175 walk clocks and 86 boundary clocks | I wrote the layer split from the formula and never added it up |
+
+**The rule this adds: a number in a plan carries its derivation next to it, and a plan number that contradicts a measured number
+in this log gets checked against the log before it goes into a document.** `python/roadmap_numbers.py` now prints every number
+that `docs/roadmap.md` quotes.
