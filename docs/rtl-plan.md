@@ -5568,3 +5568,25 @@ a half built scheduler in the tree would poison every later measurement, includi
 
 **The cost.** No build. Eleven faults with their rules, four of which were in the benches and not in the RTL, and a
 verified tree at the end of it.
+
+### 5.76 The sequencer's two traps, closed before the overlap
+
+`forward_seq` carried two faults that one context could not show and two contexts found. Both are closed here, and the
+proof is that the gate did not move: 881.0 arithmetic, 255.6 idle, highest accumulator address 63, 29 benches.
+
+**Fault 57. A register written on an edge cannot be latched on that same edge.** `acc_write_base` is written ON the start
+edge. The sequencer latched the live base on the same edge and received the PREVIOUS image's answer base. `tb_fwd_engine`
+reported it plainly: the second image wrote up to word five where twenty one was due. The fix follows fault 46's rule, and
+it satisfies it by construction rather than by a mux: the sequencer is handed `acc_img_off`, which is already the running
+image's region on the starting edge, so there is nothing to catch up with.
+
+**Fault 58. An empty run is a hang and not a fault.** `closing` compares `f_kb` against `kb_count - 1`. With a block count
+of nought that comparison is against two hundred and fifty five, so no closing ever fires, `busy` never clears, and
+`ready` blocks every context for ever. Measured with two contexts: one run started on a descriptor address the table did
+not hold, and the whole machine stopped with `busy` high and nothing running, which the bench watchdog reported as a stall
+at twenty one thousand clocks. The sequencer now guards the comparison with `kb_count != 0`, latches its activation base
+for the run, and A RUN WHOSE BLOCK COUNT, OUTPUT COUNT OR ROW COUNT IS NOUGHT REPORTS `done` ON THE CLOCK IT IS TAKEN. That
+last rule is `rtl-plan` 5.74's: a hang must be a named event and not a silence.
+
+**What this buys S2.** The deadlock 5.75 left open is closed. The overlap can now be attempted without a sequencer that
+can hang, so a stall in the next attempt means the overlap itself is wrong, which is a much smaller question.

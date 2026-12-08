@@ -90,6 +90,17 @@ module forward_seq
     // raised `done` on the fifth write.
     wire  [AW:0]           last_pend;
 
+    // THE ACTIVATION BASE IS LATCHED FOR THE RUN, AND IT USED TO BE A LIVE WIRE. `addr_c` adds it on the closing clock,
+    // so a base that moved while the run was in flight put the answer in another image's word. With one context the base
+    // cannot move during a run and the live wire was safe; with two it can, and `rtl-plan` 5.75 names it.
+    logic [AW-1:0]         base_q;
+
+    // AN EMPTY RUN MUST NOT HANG. `closing` compares against `kb_count - 1`, so a layer whose block count is nought makes
+    // that comparison against two hundred and fifty five, no closing ever fires, `busy` never clears, and the engine
+    // waits for a `done` that cannot come. Measured with two contexts: one run of a batch started on an address the
+    // descriptor table did not hold, and the whole machine stopped with `busy` high and nothing running.
+    wire  empty = (kb_count == 8'd0) || (n_count == 8'd0) || (m_count == 8'd0);
+
     // RUNNING BASES INSTEAD OF MULTIPLIES. The address used to be `ac_base + kb + m * kb_count` and
     // `wc_base + kb * n_count + n0`, and those two multiplies sat in the path from the phase register to the memory's
     // address port. The block design measured that path at minus 0.446 ns over twelve levels. All three products only
@@ -140,7 +151,7 @@ module forward_seq
     // read already belongs to the element that is STARTING. That is why the element travels in `f_*` beside the block.
     wire step        = running;                               // this clock advances the walk and presents a read
     wire fire        = ans_v;                                 // the memory handed this block over last clock
-    wire closing     = fire && (f_kb == (kb_count - 8'd1));    // the fired block is the last of its element
+    wire closing     = fire && (kb_count != 8'd0) && (f_kb == (kb_count - 8'd1));  // last block of its element
 
     assign phase = {last_pend[AW], running, 1'b0};
 
@@ -187,6 +198,7 @@ module forward_seq
             running   <= 1'b0;
             busy      <= 1'b0;
             done      <= 1'b0;
+            base_q    <= '0;
             fires     <= 8'd0;
             ans_v     <= 1'b0;
             f_kb      <= 8'd0;
@@ -213,15 +225,25 @@ module forward_seq
 
             // A START WHILE AN ANSWER IS STILL IN FLIGHT IS IGNORED, because that answer needs its own address.
             if (start && !running && !last_pend[AW]) begin
-                running   <= 1'b1;
-                busy      <= 1'b1;
-                done      <= 1'b0;
-                kb        <= 8'd0;
-                n0        <= 8'd0;
-                m         <= 8'd0;
-                ac_row    <= ac_base;
-                w_row     <= wc_base;
-                row_off   <= '0;
+                if (empty) begin
+                    // FINISHED AT ONCE, AND SAID SO. A run with no blocks, no outputs or no rows has nothing to walk, so
+                    // it reports `done` on the same clock it is taken. It cannot be confused with a real run, because a
+                    // real run raises `fires` and this one leaves it alone. The alternative is a hang, and `rtl-plan`
+                    // 5.74 says a hang must be a named fault.
+                    busy    <= 1'b0;
+                    done    <= 1'b1;
+                end else begin
+                    running   <= 1'b1;
+                    busy      <= 1'b1;
+                    done      <= 1'b0;
+                    kb        <= 8'd0;
+                    n0        <= 8'd0;
+                    m         <= 8'd0;
+                    ac_row    <= ac_base;
+                    w_row     <= wc_base;
+                    row_off   <= '0;
+                    base_q    <= acc_base;
+                end
             end else if (running) begin
                 // THE WALK NEVER WAITS AND NEVER LEAVES A GAP. `kb` visits nought to `kb_count - 1` and the read runs on
                 // every one of them, so the memory hands over one block per clock from the first to the last. The loop
@@ -286,7 +308,8 @@ module forward_seq
     // the FIRE and not from the walk, which is one block ahead at the boundary.
     wire closing_last = closing && ((f_n0 + 8'(LANES)) >= n_count) && ((f_m + 8'd1) >= m_count);
 
-    assign addr_c   = { closing_last, acc_base + word_off };
+    // THE LATCHED BASE, NOT THE LIVE ONE: an answer belongs to the image that started the run.
+    assign addr_c   = { closing_last, base_q + word_off };
     assign acc_addr = addr_pipe[LAST_DLY-1][AW-1:0];
     assign last_pend = addr_pipe[LAST_DLY-1];
 

@@ -575,7 +575,11 @@ module fwd_engine
         .rd_block_w(rd_block_w), .rd_scale_w(rd_scale_w),
         .lane_clr(lane_clr), .lane_valid(lane_valid), .lane_last(lane_last),
         .ia(ia), .iw(iw), .sc_a(sc_a), .sc_w(sc_w), .acc_last(acc_last),
-        .acc_we(acc_we), .acc_addr(acc_addr), .acc_base(acc_write_base),
+        // THE BASE THAT IS CORRECT ON THE STARTING EDGE, and not the register that copies it. `acc_write_base` is written
+        // ON the start edge, so a sequencer that latched the live wire there latched the PREVIOUS image's base: measured
+        // in `tb_fwd_engine`, the second image wrote up to word five where twenty one was due. `acc_img_off` is already
+        // the running image's region on that edge, which is fault 46's rule satisfied by construction and not by a mux.
+        .acc_we(acc_we), .acc_addr(acc_addr), .acc_base(acc_img_off),
         .busy(busy), .done(seq_done), .fires(fires), .phase(phase));
 
     lane_array #(.FMT(FMT), .LANES(LANES)) u_lanes (
