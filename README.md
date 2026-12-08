@@ -1,24 +1,31 @@
 # FPG4
 
 FPG4 is a 4-bit floating-point number format and an FPGA engine that computes with it.
-The engine runs inference on the fabric. No float32 copy of the weights exists anywhere in the datapath.
+The engine runs inference in the fabric. No float32 copy of the weights exists anywhere in the datapath.
 The target board is the PYNQ-Z2 (Zynq XC7Z020). The datapath uses logic only, and it uses 0 DSP blocks.
 
-Status on 2026-12-08, hardware build 90.
+Status on 2026-12-08, hardware build 93.
 
-## The checkpoints, largest first
+## The results
 
-| Checkpoint | Number | Read |
-|-|-|-|
-| The number format carries the arithmetic | the sum of one block is exact in 48-bit integer, so no multiplier crosses a block | `docs/spec.md` |
-| The training loop runs in integers only | MNIST 96.96, MNIST-1D 87.58, three-seed mean | `docs/experiment_fixp_full_grid.md` |
-| One layer on the board | 128 of 128 test images match the Python model, 0 DSP | `docs/rtl-plan.md` section 5.61 |
-| Three layers on the board, 784-64-64-10 | 128 of 128 logits exact, 4 of 4 encoder blocks bit exact | `docs/rtl-plan.md` section 5.62 |
-| The whole MNIST test set on the board | 120,000 of 120,000 logits exact, 9,689 of 10,000 correct, 96.89 percent | `docs/milestone_p2.md` |
-| **Ten thousand images batched, one transfer per 250** | **0.4 s of wall time against 52.2 s, the same 120,000 exact logits** | `docs/milestone_batch.md` |
+| Result | Number |
+|-|-|
+| The number format carries the arithmetic | the sum of one block is exact in 48-bit integer, so no multiplier crosses a block |
+| The training loop runs in integers only | MNIST 96.96, MNIST-1D 87.58, three-seed mean |
+| One layer on the board | 128 of 128 test images match the Python model, 0 DSP |
+| Three layers on the board, 784-64-64-10 | 128 of 128 logits exact, 8 of 8 encoder blocks bit exact |
+| The whole MNIST test set on the board | **120,000 of 120,000 logits exact, 9,689 of 10,000 correct, 96.89 percent** |
+| Ten thousand images, batched | **0.157 s, 63,878 images per second, the same 120,000 exact logits** |
+| The same ten thousand, before batching work | 52.2 s |
 
-The arithmetic did not get faster in the last step. The engine still spends 913 clocks on one image. The software round trip
-for each image is what left.
+The engine spends **913 clocks on one image**, 9.13 microseconds. That alone is 109,529 images per second, so the arithmetic
+is now 58 percent of a batched run and the software around it is the other 42 percent.
+
+| Item | Value |
+|-|-|
+| WNS at 100 MHz | +0.756 ns |
+| LUT, flip-flop, block RAM, DSP | 9,730, 10,191, 31, **0** |
+| Gate | 26 benches, 1,390,886 comparisons, 0 failures |
 
 ## The words
 
@@ -30,89 +37,48 @@ for each image is what left.
 | GEMM | matrix times matrix. Every layer of a network reduces to one |
 | accumulator | the 48-bit integer that sums the products of one output element. It stays exact until the encoder narrows it |
 | lane | the unit that makes one output element. It takes one block pair per clock. The engine has 4 lanes |
-| encoder | turns a 48-bit answer back into payloads plus a scale, so one layer can feed the next |
+| encoder | turns a 48-bit answer back into payloads and a scale, so one layer can feed the next |
 | walk, or read out | the pass that reads the accumulator store, adds the bias, applies the activation, and sends the answers on. In model mode it also feeds the next layer through the encoder |
 | PS | the ARM processor on the Zynq chip |
-| DMA | a unit that moves data between DDR and the engine without the processor |
 
 ## What comes next
 
 | Step | Goal |
 |-|-|
-| second output bank | read the answers of image i out of one bank while image i+1 accumulates in the other. The blocks do not wait for each other |
-| streaming with the batch | the ring hands over one window per image. Batch size and stream design belong in one decision, because a batch of one cannot overlap |
+| sixteen bit image count | one transfer carries the whole test set, which deletes 0.038 s of the 0.157 s |
+| overlapping the walk with arithmetic | the answers of image i leave while image i+1 accumulates. Worth 0.011 s here and much more on a model with thin layers |
 | P3 | loss and accuracy in the fabric |
 | P4 | training in the fabric, one block at a time |
 
-The clock stays at 100 MHz. 125 MHz comes later. `docs/vision.md` holds the full target and the end condition of each phase.
+The clock stays at 100 MHz. `docs/vision.md` holds the full target and the end condition of each phase.
 
 ## Where things live
 
 | Folder | Holds |
 |-|-|
-| `docs/` | `spec.md` (the format and datapath, the authority for numbers), `vision.md` (the target), `engine.md`, `datapath.md`, `rtl-plan.md` (the build log, one section per fault), one `experiment_*.md` per rung, `milestone_*.md` (what reached the board), `ADR/` (decision records) |
-| `python/` | the simulation: the integer training loop, the integer models, the experiments, the vector generators for the RTL benches, `tests/` |
-| `rtl/` | SystemVerilog in nine folders, each with its own README, plus `tb/` (benches), `gate.bat`, `bd_top.tcl`, `fwd.bd` |
+| `docs/` | `spec.md` (the format and datapath), `vision.md` (the target), `engine.md`, `datapath.md`, `rtl-plan.md` (the build log, one section per fault), `milestone_*.md` (what reached the board), `ADR/` |
+| `python/` | the simulation: the integer training loop, the integer models, the vector generators for the RTL benches, `tests/` |
+| `rtl/` | SystemVerilog in nine folders, each with its own README, plus `tb/` (26 benches), `gate.bat`, `bd_top.tcl` |
 | `board/` | the PYNQ driver, the board scripts, the bitstream handoff, the static checkers |
-| `data/`, `out/` | datasets and run logs. Git does not track them |
 
-Reading order: `docs/vision.md`, `docs/engine.md`, `docs/spec.md`, then the README in each `rtl/` folder in the data path order
-below.
+Reading order: `docs/vision.md`, `docs/engine.md`, `docs/spec.md`, then the README in each `rtl/` folder in the data path
+order below.
 
     DDR -> stream/ -> memory/ -> engine/forward_seq -> datapath/lane_array
         -> encoder/ -> back into memory/ -> next layer -> stream/out_stream -> DDR
 
 ## Run it
 
-Setup. Python 3.12 or newer. The last run used Python 3.14, numpy 2.5 and matplotlib 3.11.
-
 ```
 uv sync
+uv run python python/fixp_train.py --rung full --dataset mnist      # the integer loop, integers only
+uv run python python/audit_float.py                                 # proves no float reaches the datapath
 ```
 
-Python, from the repository root:
+RTL, with Vivado 2024.1 on Windows, from `rtl/`: `gate.bat` runs the 26 benches, `bd_top.tcl` builds `fwd.bit`.
 
-```
-uv run python python/mnist1d.py                                          # makes MNIST-1D once, about 3 minutes
-uv run python python/fixp_train.py --rung full --epochs 10 --batch 128    # the integer loop, MNIST-1D by default
-uv run python python/fixp_train.py --rung full --dataset mnist            # the same on MNIST
-uv run python python/audit_float.py                                      # proves no float reaches the datapath
-```
-
-One seed takes about 5,400 s on MNIST-1D and about 890 s on MNIST, measured on the Ryzen.
-
-RTL. The simulation and the build need Vivado 2024.1 on Windows. From `rtl/`:
-
-```
-gate.bat                                  # compiles every source and runs the 26 benches. Prints GATES DONE or GATES FAILED
-vivado -mode batch -source bd_top.tcl     # builds fwd.bit and fwd.hwh
-```
-
-The gate needs no board. It takes about six minutes on a Ryzen 9.
-
-Static checks need no Vivado. They check that every source file is in both build scripts, that every instance connects every
-port, and that the wrapper matches the top module:
-
-```
-python3 board/check_sources.py
-python3 board/check_instances.py
-cd rtl && python3 check_ports.py
-```
-
-Board. Copy `fwd.bit` and `fwd.hwh` (same base name, same folder) to the PYNQ-Z2. The driver reads every register address
-from the `.hwh`. `board/README.md` has the steps. The two board cases are `out/board3b.sh` (three layers, one image or a
-batch) and `out/acc10k.sh` (the whole test set).
-
-## Datasets
-
-| Dataset | Inputs | Classes | Training set | Test set | On disk |
-|-|-:|-:|-:|-:|-:|
-| `mnist` | 784 | 10 | 60,000 | 10,000 | 12 MB |
-| `mnist1d` | 784 | 10 | 400,000 | 100,000 | 1.5 GB |
-
-MNIST comes from the four IDX files in `data/mnist`. `python/mnist1d.py` generates MNIST-1D. It is a numpy rewrite of the
-public MNIST-1D generator, and it resamples the 40-point signal to 784 points so the block count along the reduction axis
-matches MNIST.
+Board: copy `fwd.bit` and `fwd.hwh` to the PYNQ-Z2, then `out/acc10k.sh` runs the whole test set and `out/board3b.sh` runs
+the three layer case. `board/README.md` has the steps.
 
 ## Rules
 
@@ -126,9 +92,6 @@ matches MNIST.
 | every bench must be able to fail | `docs/vision.md` section 8 |
 | a contract between two blocks needs a bench at the level where they are joined | `docs/rtl-plan.md` section 5.62 |
 | a hardware change is measured on the board before it stays | `docs/vision.md` section 8 |
-
-A claim without a source does not enter a document, and a script draws every figure. Name every figure
-`experiment_<rung>_<dataset>_<content>.png`, and its footer names the file and the run directory behind its numbers.
 
 ## License
 

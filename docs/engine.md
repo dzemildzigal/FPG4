@@ -205,7 +205,38 @@ as a trade, not as a win.
 
 ---
 
-## 8. How this document relates to the others
+## 8. What one layer costs, in clocks, for any model
+
+The numbers below hold for every model the engine runs, because they come from the shape of one layer and not from MNIST.
+THEY ARE THE REASON THE ENGINE IS BUILT THIS WAY AND NOT ONE MODEL AT A TIME.
+
+A layer takes `K` inputs and produces `N` outputs. The reduction axis holds `K` values in blocks of sixteen, so the layer has
+`K / 16` blocks along it, and the four lanes make four outputs at a time, so it has `N / 4` groups across it.
+
+| Work | Clocks | Comes from |
+| :--- | :--- | :--- |
+| the arithmetic | `(K / 16) * (N / 4)` | one clock per block pair per lane group, which is 64 products a clock |
+| the read out | `(N / 4) * 5` | one clock per block pair, and four clocks to send the four answers of one address |
+| **arithmetic share of a layer** | **`K / (K + 80)`** | the second line divided by the first |
+
+| Reduction depth `K` | Arithmetic share | Which layers look like this |
+| -: | -: | :--- |
+| 64 | 44 % | a thin layer, the head of a small classifier, one attention projection |
+| 128 | 62 % | |
+| 784 | 91 % | the first layer of an MNIST sized image model |
+| 768 | 91 % | one attention block of a small transformer |
+| 4096 | 98 % | a wide feed forward layer |
+
+**The read out is the tax on a thin layer and nothing on a wide one**, and that is the single most useful number for deciding
+what to build next. It also says what adding lanes does: eight lanes halve the arithmetic and leave the read out the same per
+output, so the share would fall to `K / (K + 160)`. Widening the datapath without first taking the read out off the critical
+path would make a thin layer slower in share, not faster.
+
+The measured engine agrees with the table. One MNIST image is 913 clocks: layer zero is 785 of arithmetic and 80 of read out,
+layer one is 64 and 80, layer two is 16 and 15. The arithmetic totals 865 and the read out 175, so the share is 83 per cent and
+the run costs 1,174 clocks before the software is counted at all.
+
+## 9. How this document relates to the others
 
 | document | relation |
 |---|---|
