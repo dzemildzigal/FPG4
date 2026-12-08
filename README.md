@@ -16,6 +16,7 @@ Status on 2026-12-08, hardware build 93.
 | Three layers on the board, 784-64-64-10 | 128 of 128 logits exact, 8 of 8 encoder blocks bit exact |
 | The whole MNIST test set on the board | **120,000 of 120,000 logits exact, 9,689 of 10,000 correct, 96.89 percent** |
 | Ten thousand images, batched | **0.157 s, 63,878 images per second, the same 120,000 exact logits** |
+| The cost of one layer, measured at twenty shapes | **160 of 160 images exact, every shape exact to the clock**: one clock per block pair, one per output group, six per layer |
 | The same ten thousand, before batching work | 52.2 s |
 
 The engine spends **913 clocks on one image**, 9.13 microseconds. That alone is 109,529 images per second, so the arithmetic
@@ -47,7 +48,7 @@ is now 58 percent of a batched run and the software around it is the other 42 pe
 
 | Step | Goal |
 |-|-|
-| speed ladder, 6 steps | the same model from 63,694 to about 540,000 images per second on this chip: one transfer for the set, no clear clock, images interleaved across layers, two and four rows, 125 MHz |
+| speed ladder, 6 steps | the same model from 63,694 to about 540,000 images per second on this chip: one transfer for the set, no fill clock, images interleaved across layers, two and four rows, 125 MHz |
 | training in the fabric (P3, P4) | loss, backward GEMMs and the optimizer, one block at a time, before any new architecture |
 | inference blocks | convolution, recurrent cells and attention on the same lane array, each with its own backward pass |
 

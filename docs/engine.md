@@ -208,17 +208,20 @@ as a trade, not as a win.
 ## 8. What one layer costs, in clocks, for any model
 
 The numbers below hold for every model the engine runs, because they come from the shape of one layer and not from MNIST.
-`python/roadmap_numbers.py` prints every number in this section.
+`python/roadmap_numbers.py` prints every number in this section, and the shape sweep of 2026-12-08 measured each one of them
+on the board at twenty shapes, exact to the clock: `python/shape_sweep_fit.py` prints that table and `rtl-plan` 5.63
+records the run.
 
 A layer takes `K` inputs and produces `N` outputs. The reduction axis holds `K` values in blocks of sixteen, so the layer has
 `K / 16` blocks along it. The four lanes make four outputs at a time, so the layer has `N / 4` output groups.
 
 | Work | Clocks | Comes from |
 | :--- | :--- | :--- |
-| the arithmetic of one output group | `K / 16 + 1` | one clock per block pair, and one clear clock before the first block (`forward_seq`, step 0) |
-| the read out of one output group | `5` | the walk sends the four answers of one address in four clocks and spends one more on the request |
-| the lane fill and drain of one layer | `6` | inferred, see below |
-| the wait at one layer boundary | about `29` | the encoder writes its last block, inferred, see below |
+| the arithmetic of one output group | `K / 16 + 1` | one clock per block pair, and one clock of fill before the first block: step 0 asks the memory and fires nothing, because the memory is registered. Measured at exactly one per group |
+| the read out of one output group | `5` | the walk sends the four answers of one address in four clocks and spends one more on the request. Measured at 5.000 |
+| the start and drain of one layer | `6` | measured at 6.000, see below |
+| the handshake at one layer boundary | about `9` | the read out flush and the step to the next image, measured at 8.9 per image |
+| the wait at one layer boundary | about `20` | the encoder writes its last block, 21 clocks a block. Measured at 19.8 per layer |
 
 Today the walk runs after the arithmetic of the same layer and the next layer waits for it. So the share of a layer that does
 arithmetic is `(K / 16) / (K / 16 + 1 + 5)`, which is `K / (K + 96)`.
@@ -231,7 +234,7 @@ arithmetic is `(K / 16) / (K / 16 + 1 + 5)`, which is `K / (K + 96)`.
 | 768 | 89 % | one attention block of a small transformer |
 | 4096 | 98 % | a wide feed forward layer |
 
-The read out and the clear clock are a tax on a thin layer and close to nothing on a wide one. The speed ladder in `docs/roadmap.md`
+The read out and the fill clock are a tax on a thin layer and close to nothing on a wide one. The speed ladder in `docs/roadmap.md`
 (section 6) holds what removes each of them.
 
 ### What the 913 and the 261 clocks are made of
@@ -241,12 +244,17 @@ The measured engine takes 913 clocks of arithmetic and 261 idle clocks for one i
 | Part | Clocks | How I know |
 | :--- | -: | :--- |
 | block pairs: 49 x 16 + 4 x 16 + 4 x 3 | 860 | the formula |
-| clear clock, one per output group, 35 groups | 35 | inferred |
-| lane fill and drain, 6 per layer | 18 | inferred |
+| fill clock, one per output group, 35 groups | 35 | measured, `rtl-plan` 5.63 |
+| layer start and drain, 6 per layer | 18 | measured, `rtl-plan` 5.63 |
 | arithmetic, the sum | 913 | measured, `0xA8` |
-| read out walks, 35 addresses at 5 clocks | 175 | formula, with the bench at 5.27 clocks an address |
-| layer boundaries and run start and stop | 86 | 261 minus 175 |
+| read out walks, 35 addresses at 5 clocks | 175 | measured, `rtl-plan` 5.63 |
+| 3 handshakes at 8.9, and 59 waiting for the encoder | 86 | 261 minus 175, split by `rtl-plan` 5.63 |
 | idle, the sum | 261 | measured, `0xC8` |
+
+**The layer boundary is the encoder.** Of the 86 idle clocks, 27 are the handshake the sweep measures per image and 59 are
+19.8 clocks per layer spent waiting for the encoder to finish the block the boundary is waiting for. `enc_block` takes 21
+clocks a block, so the two numbers are the same measurement from two sides. A layer boundary cannot be shorter than the
+encoder, which is why section 5 of `docs/roadmap.md` makes the encoder the first thing training needs.
 
 Two measurements give the two inferred rows. Build 58 ran one layer of 784 by 16 in 206 clocks, which is 4 output groups and
 10 clocks over the 196 block pairs. Build 93 ran three layers of 35 output groups in 913 clocks, which is 53 over the 860 block

@@ -7,8 +7,11 @@ measure it, the text says so.
 ## 1 The short version
 
 The arithmetic core works at 94 percent of its peak. The whole run works at 55 percent. Four things take the other 45 percent:
-the processor between batches (25 points), the read out walks (11), the layer boundaries (5), and one clear clock per output
-group (2). Lane fill takes 1.
+the processor between batches (25 points), the read out walks (11), the layer boundaries (5), and the clock of read fill at
+the start of each output group (2). The layer start and drain takes 1.
+
+The cost model of one layer was a guess fitted to two runs until 2026-12-08. It is measured now, at twenty shapes from 16 by
+16 to 2048 by 16, every answer exact and every case exact to the clock (`rtl-plan` 5.63).
 
 Six steps take the same 784-64-64-10 model from 63,694 to about 540,000 images per second on this chip. Each step has a
 prediction, a cost and a falsifier. Every step also speeds up every later model, because none of them touches anything that is
@@ -23,8 +26,9 @@ with the smallest model that needs it.
 | Word | Meaning |
 | :--- | :--- |
 | output group | four outputs that the four lanes make together. `forward_seq` calls it a tile |
-| clear clock | the one clock at the start of each output group that clears the lanes before the first block pair |
-| fill | the clocks the lane pipeline needs before its first answer and after its last block |
+| fill clock | the one clock at the start of each output group where the sequencer asks the memory for the first block and fires nothing. It is the memory's one clock of read latency, not a lane clear |
+| drain | the clocks a layer spends after its last block pair, which is the lane pipeline emptying and the write landing. The run's start plus the drain is the six per layer |
+| handshake | the clocks the layer loop spends per image outside the arithmetic and outside the walk: the read out flush and the step to the next image |
 | walk | the pass that reads the accumulators, adds the bias, and feeds the next layer through the encoder or sends the answers out |
 | boundary | the wait between the end of one layer's walk and the start of the next layer |
 | in flight | an image that has started its first layer and has not finished its last walk |
@@ -40,16 +44,19 @@ One image takes 1,570 clocks of 10 ns in the 0.157 s run.
 | Part | Clocks | Share | How I know |
 | :--- | -: | -: | :--- |
 | block pairs, 49 x 16 + 4 x 16 + 4 x 3 | 860 | 54.8 % | formula |
-| clear clock, one per output group, 35 groups | 35 | 2.2 % | inferred |
-| lane fill and drain, 6 per layer | 18 | 1.1 % | inferred |
-| read out walks, 35 addresses at 5 clocks | 175 | 11.1 % | formula, bench says 5.27 |
-| layer boundaries and run start and stop | 86 | 5.5 % | measured idle 261 minus 175 |
+| fill clock, one per output group, 35 groups | 35 | 2.2 % | measured, `rtl-plan` 5.63 |
+| layer start and drain, 6 per layer | 18 | 1.1 % | measured, `rtl-plan` 5.63 |
+| read out walks, 35 addresses at 5 clocks | 175 | 11.1 % | measured, `rtl-plan` 5.63 |
+| layer boundaries: 3 handshakes at 8.9, and 59 waiting for the encoder | 86 | 5.5 % | measured idle 261 minus 175 |
 | host: 41 batches, arm and poll | 396 | 25.2 % | measured 0.0396 s |
 
-The two inferred rows come from two measurements. Builds 57 and 58 ran one layer of 784 by 16 in 206 clocks: 4 output groups and 10
-clocks over the 196 block pairs. Build 93 ran three layers of 35 output groups in 913 clocks: 53 over the 860 block pairs. The
-equations `4a + b = 10` and `35a + 3b = 53` give exactly `a = 1` and `b = 6`. A counter per layer settles it. The shape
-sweep in section 5.6 tests it without a new build.
+**The shape sweep measured the first four rows on 2026-12-08.** Twenty shapes of one layer, from 16 by 16 to 2048 by 16,
+every answer exact, and the cost model holds to the clock: one clock per output group, one clock per block pair, six per
+layer, and five clocks per address walked. The section is `rtl-plan` 5.63.
+
+That sweep also splits the 86 clocks of the layer boundary, which this table could only measure as a leftover. Three
+handshakes at 8.9 clocks are 27, and the other 59 clocks are 19.8 per layer waiting for the encoder, which takes 21 clocks
+a block. **The boundary is the encoder.** Section 5.4 is the same fact from the other side.
 
 Images per second does not compare across models, so I use MAC per clock. A MAC is one multiply and one add. The peak is 64
 a clock: 4 lanes times 16 products.
@@ -63,7 +70,7 @@ a clock: 4 lanes times 16 products.
 
 The 344,590 images per second of build 57 (`rtl-plan.md` section 5.44) and the 63,694 of today measure different jobs. The three layer model has 4.38 times
 the MACs of the one layer model and takes 5.39 times as long per image. The per MAC cost grew by 23 percent. The 109,529 images
-per second that I quoted earlier is the arithmetic ceiling of the three layer model, with the clear clock and the fill inside it.
+per second that I quoted earlier is the arithmetic ceiling of the three layer model, with the fill clock and the drain inside it.
 
 ## 4 Corrections to my earlier proposal
 
@@ -78,6 +85,7 @@ I checked the proposal against the log. Five numbers failed. `docs/rtl-plan.md` 
 | eight lanes halve the arithmetic | stands, with a better form | rows do it without more weight bandwidth. Section 5.2 |
 | packing outputs below 16 saves 37 percent of the head | withdrawn | the last layer is never encoded, so nothing packs |
 | 125 MHz saves 20 percent | stands, and it is not a setting | the worst routed path is 8.6 to 9.3 ns. 125 MHz needs 8.0 |
+| remove the clock at the start of each output group with a `first` flag, 120 LUT6 | withdrawn, wrong mechanism | the lanes already clear themselves. That clock is the memory's one clock of read latency, so a flag cannot remove it. `rtl-plan` 5.63 measures it at exactly one per group |
 | about 105,000 images per second after the overlap | right number, wrong mechanism | interleaving images gives 909 clocks an image in the model, which is 110,000 |
 | `engine.md` section 8 split layer 0 into 785 and 80 clocks | wrong | the parts did not sum to 913. Replaced by the table in section 3 |
 
@@ -92,7 +100,7 @@ compute layer 0 of image j + 1.
 The model in `python/roadmap_numbers.py` schedules the jobs greedily. For today's order it gives 1,145 clocks an image against
 1,174 measured. It misses the 29 clocks of the end of image wait. With images in flight:
 
-| Images in flight | Clocks an image, clear clock kept | Clear clock removed |
+| Images in flight | Clocks an image, fill clock kept | Fill clock removed |
 | -: | -: | -: |
 | 1, today | 1,145 | 1,110 |
 | 2 | 996 | 972 |
@@ -114,20 +122,28 @@ Rows also avoid padding. The 10 output head pads to 12 outputs on four lanes and
 Four rows need three more copies of the lane array, 2,583 LUT6 each as measured out of context. That brings the design to about
 17,500 LUT6, a third of the chip. That figure is an estimate.
 
-### 5.3 The clear clock decision was right for one layer and is wrong for a general engine
+### 5.3 The clock at the start of each output group is a read fill clock, and the flag that was going to remove it cannot
 
-`forward_seq` spends step 0 of every output group clearing the lanes. It costs 35 clocks an image, 3.8 percent of the
-arithmetic here. On a layer with `K = 64` the group takes 5 clocks for 4 clocks of work. Section 5.8 of `rtl-plan.md` measured
-the fix: a `first` flag that loads instead of clearing. It costs 30 LUT6 a lane, 738 against 768. For four lanes that is 120
-LUT6, 0.2 percent of the chip. I kept the clear clock in 2026-11-29 because the only layer then had 49 blocks and the cost was
-2 percent. I recommend flipping the decision.
+`forward_seq` takes `kb_count + 1` clocks for an output group of `kb_count` block pairs. The extra clock is step 0, where the
+sequencer presents the first read and fires nothing, because the memory is registered. The shape sweep measured that clock
+at exactly one per group over twenty shapes (`rtl-plan` 5.63). It costs 35 clocks an image here, 3.8 percent of the
+arithmetic, and on a layer with `K = 64` the group takes 5 clocks for 4 clocks of work.
+
+The earlier proposal was a `first` flag that loads instead of clearing, worth 30 LUT6 a lane. **I withdraw it.** The lanes
+clear themselves on the marker of their last block, so there is no clear to replace. The clock goes away only if the closing
+fire of one group also presents the first read of the next group: the memory port is idle on that clock, so the next
+group's first fire can land one clock later. That is a change to the two address paths in the sequencer, which is where this
+design's longest path already runs, and I have no area estimate for it.
+
+The gain stays 35 clocks an image. For a model of thin layers it is much more, because a group of a 64 input layer is five
+clocks and one of them is this.
 
 ### 5.4 The encoder rate limits thin layers and sets the speed of training
 
 The encoder makes one block of 16 values in 21 clocks, which is 0.76 values a clock. A wide layer hides that. Two cases do not.
 
-A thin layer produces a block every `K / (4R)` clocks when the clear clock is gone. For `K = 64` and one row that is 16, so the
-encoder at 21 is the limit. With four rows it is 4.
+A thin layer produces a block every `K / (4R)` clocks. For `K = 64` and one row that is 16, so the encoder at 21 is the
+limit. With four rows it is 4.
 
 One training step of the fixture at batch 128 encodes 195,200 values: the activation tiles for the weight gradient, the
 gradient tiles, the weight tiles for the gradient down, and the store projection of every weight. At 0.76 values a clock that
@@ -144,7 +160,7 @@ rows at peak and 2.4 rows at 70 percent of peak. Plan for four. The current mode
 sit in block RAM. The store holds 4,096 blocks, which is 65,536 weights. Everything above that streams from DDR and obeys the
 rule. Interleaving images and adding rows both raise the number of rows that share a fetch.
 
-### 5.6 A second ruler
+### 5.6 The second ruler, and it is done
 
 ADR-001 calls the 784-64-64-10 model a test fixture and a ruler. The speed work above now optimises against that one ruler. I
 propose a second one: a shape sweep. Run one layer for each `(K, N)` that fits in 4,096 blocks, for example `K` in 16, 64,
@@ -153,6 +169,11 @@ no hardware change and no build. It tests the inferred `a = 1` and `b = 6` of se
 on the shapes that convolutions, recurrent cells and attention will produce.
 
 Prediction: arithmetic clocks of one layer are `(N/4) x (K/16 + 1) + 6`. Falsifier: any cell off by more than 3 clocks.
+
+**Run on 2026-12-08, `rtl-plan` 5.63.** Twenty shapes, 160 of 160 images exact, and every case is exact to the clock, so the
+largest residual is 0.00 against a falsifier of 3. The sweep also measured the read out at 5.000 clocks per address, the
+handshake at 8.9 clocks per image, and the encoder's 19.8 clocks per layer boundary. It found one thing this document had
+wrong: the clock it called a clear clock is a read fill clock. Section 5.3 is corrected.
 
 ### 5.7 Zero block skipping is data dependent
 
@@ -178,7 +199,7 @@ costs about 0.001 s.
 | -: | :--- | -: | -: | -: | :--- | :--- |
 | 0 | now | 1,174 | 0.157 s | 63,694 | | |
 | 1 | 16 bit image counters, one transfer for the set | 1,174 | 0.118 s | 84,459 | about 32 flip-flops | run above 0.125 s |
-| 2 | `first` flag, no clear clock | 1,139 | 0.115 s | 87,032 | about 120 LUT6 | gain below 30 or above 40 clocks |
+| 2 | no fill clock: the closing fire presents the next group's first read | 1,139 | 0.115 s | 87,032 | a sequencer address change, no area estimate | gain below 30 or above 40 clocks |
 | 3 | interleave, 4 images in flight | 875 | 0.0885 s | 113,047 | regions and a sequencer change, no new memory | above 1,000 clocks with 4 in flight |
 | 4 | two rows | 438 | 0.0448 s | 223,455 | about 2,600 LUT6, one more read port, a second accumulator set | above 520 clocks |
 | 5 | clock 125 MHz | 438 | 0.036 s | 277,767 | pipeline work, about 1.3 ns off the routed paths | WNS below 0 at 8.0 ns |
@@ -215,7 +236,7 @@ These rules say when a part of the engine stays hidden behind the arithmetic. Ea
 
 | Rule | Formula | Today |
 | :--- | :--- | :--- |
-| the walk hides behind the arithmetic | `K / 16 + c >= w x R`, with `c` the clear clock, `w` the walk clocks an address and `R` the rows | `c = 1`, `w = 5`, `R = 1`: needs `K >= 64` |
+| the walk hides behind the arithmetic | `K / 16 + c >= w x R`, with `c` the fill clock, `w` the walk clocks an address and `R` the rows | `c = 1`, `w = 5`, `R = 1`: needs `K >= 64` |
 | the encoder keeps up | encoder clocks a block `<= K / (4R)` with `c = 0` | 21, so `K >= 84` at one row |
 | a weight fetch from DDR serves enough rows | rows per fetch `>= 4` | not reached, nothing streams yet |
 | training does not wait for the encoder | `>= 4` values a clock | 0.76 |
@@ -364,7 +385,7 @@ dependency on training.
 
 | # | Work | Ends when | Build |
 | -: | :--- | :--- | :--- |
-| 1 | shape sweep on build 93 | a table of 8 or more shapes, and `a = 1`, `b = 6` confirmed or replaced | none |
+| 1 | shape sweep on build 93 | **done 2026-12-08**: twenty shapes, 1.0000 and 6.0000, residual nought (`rtl-plan` 5.63) | none |
 | 2 | step 1: 16 bit counters, one transfer | 10,000 images in 0.125 s or less, 120,000 of 120,000 exact | 94 |
 | 3 | step 2: `first` flag | chip clocks 1,139, give or take 5 | 95 |
 | 4 | step 3: interleave, bench first at the 4 block size | 1,000 clocks or fewer with 4 images in flight | 96 to 98 |
@@ -384,9 +405,9 @@ model that every later number rests on.
 
 | # | Decision | My recommendation |
 | -: | :--- | :--- |
-| 1 | flip the clear clock rule: area first, then cycles | yes, 120 LUT6 for 35 clocks, and one clock in five on thin layers |
+| 1 | remove the fill clock by letting the closing fire present the next group's first read | yes for the cycles. It is a sequencer address change, not a flag, so it needs a timing plan and no area number yet |
 | 2 | training before convolution, recurrent cells and attention | yes, with T0 to T3 first and the optimizer after |
-| 3 | the shape sweep as a second ruler | yes, now, it needs no build |
+| 3 | the shape sweep as a second ruler | **done**: it confirmed the model exactly and corrected the name and the mechanism of the per group clock |
 | 4 | keep 100 MHz until step 4 ends, then a timing sprint | yes |
 | 5 | the first fixtures: LeNet-5, a GRU on MNIST rows, one attention layer | yes, all inside block RAM |
 

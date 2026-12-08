@@ -4375,3 +4375,119 @@ Writing `docs/roadmap.md` meant checking my own earlier numbers against the log.
 **The rule this adds: a number in a plan carries its derivation next to it, and a plan number that contradicts a measured number
 in this log gets checked against the log before it goes into a document.** `python/roadmap_numbers.py` now prints every number
 that `docs/roadmap.md` quotes.
+
+## 5.63 ONE LAYER COSTS ITS BLOCK PAIRS, ONE CLOCK A GROUP AND SIX. TWENTY SHAPES. 2026-12-08
+
+**The number being tested came from two equations with two unknowns, and that is not a measurement of either one.** Build 57
+ran one layer of 784 by 16 in 206 clocks. Build 93 ran three layers of thirty five output groups in 913 clocks. Written as
+`overhead = a * groups + b * layers`, those two runs solve to `a = 1` and `b = 6`. Two equations fit any two numbers, so a
+third shape was the smallest thing that could fail. This section is twenty shapes.
+
+**The experiment.** `python/shape_sweep.py` writes a fixture per shape, `board/sweep.py` runs them in one session, and
+`out/sweep.sh` drives both. The bitstream is the one the board already held, md5 `28b16d49b4aab828d70de4d48f0200ed`, which
+is the build 93 artifact `out/chain93.log` landed at 11:05. Each case is one layer in model mode with `last` set: no encoder, no activation, a bias on every
+output, and a batch of eight images in one transfer. Every answer is compared against `block_gemm.block_gemm`, the integer
+chain the lanes are built from. Every image carries its own activation pattern, so a window read from the wrong slot cannot
+pass. The shapes come in three families, because one family can only prove a line: K at fixed N of 16, N at fixed K of 64,
+N at a second K of 256, the real first layer of the model, and one case whose block magnitudes differ by four so the
+alignment shifter is asked for a different amount on different blocks.
+
+| K | N | images exact | arithmetic clocks | model | MAC/clk | share of peak | boundary | ring |
+|-:|-:|:-:|-:|-:|-:|-:|-:|-:|
+| 16 | 16 | 8 of 8 | 14 | 14 | 18.3 | 28.6 % | 28.9 | 0.9 |
+| 32 | 16 | 8 of 8 | 18 | 18 | 28.4 | 44.4 % | 28.9 | 0.9 |
+| 64 | 4 | 8 of 8 | 11 | 11 | 23.3 | 36.4 % | 13.9 | 0.9 |
+| 64 | 8 | 8 of 8 | 16 | 16 | 32.0 | 50.0 % | 18.9 | 0.9 |
+| 64 | 16 | 8 of 8 | 26 | 26 | 39.4 | 61.5 % | 28.9 | 0.9 |
+| 64 | 32 | 8 of 8 | 46 | 46 | 44.5 | 69.6 % | 48.9 | 0.9 |
+| 64 | 64 | 8 of 8 | 86 | 86 | 47.6 | 74.4 % | 88.9 | 0.9 |
+| 64 | 128 | 8 of 8 | 166 | 166 | 49.3 | 77.1 % | 168.9 | 0.9 |
+| 128 | 16 | 8 of 8 | 42 | 42 | 48.8 | 76.2 % | 28.9 | 0.9 |
+| 256 | 4 | 8 of 8 | 23 | 23 | 44.5 | 69.6 % | 13.9 | 0.9 |
+| 256 | 8 | 8 of 8 | 40 | 40 | 51.2 | 80.0 % | 18.9 | 0.9 |
+| 256 | 16 | 8 of 8 | 74 | 74 | 55.4 | 86.5 % | 28.9 | 0.9 |
+| 256 | 32 | 8 of 8 | 142 | 142 | 57.7 | 90.1 % | 48.9 | 0.9 |
+| 256 | 64 | 8 of 8 | 278 | 278 | 58.9 | 92.1 % | 88.9 | 0.9 |
+| 512 | 16 | 8 of 8 | 138 | 138 | 59.4 | 92.8 % | 28.9 | 0.9 |
+| 784 | 16 | 8 of 8 | 206 | 206 | 60.9 | 95.1 % | 28.9 | 0.9 |
+| 784 | 16, ripple | 8 of 8 | 206 | 206 | 60.9 | 95.1 % | 28.9 | 0.9 |
+| 784 | 64 | 8 of 8 | 806 | 806 | 62.3 | 97.3 % | 88.9 | 0.9 |
+| 1024 | 16 | 8 of 8 | 266 | 266 | 61.6 | 96.2 % | 28.9 | 0.9 |
+| 2048 | 16 | 8 of 8 | 522 | 522 | 62.8 | 98.1 % | 28.9 | 0.9 |
+
+`arithmetic` is `0xA8`, the clocks the layer sequencer was busy. `boundary` is `0xC8`, the clocks the loop was busy and the
+sequencer was not, which is the read out plus the handshake. `ring` is `0xC4`, the clocks the loop wanted a run and the ring
+had no window. None of the three is inside another.
+
+**The fit.** Over the twenty cases, `clocks = 1.0000 * (N/4) * (K/16) + 1.0000 * (N/4) + 6.0000`, largest residual
+**0.00 clocks**, and every case is exact to the clock and not to a percent. The families give the same answer without any
+fitting: at N of 16 the clocks per output group rise by **1.000** for each block along the reduction axis, and at K of 64
+each output group costs **5.000** clocks, which is four block pairs plus one. `python/shape_sweep_fit.py` prints both.
+
+**The clock the plan called a clear clock is the memory's read latency, and no flag removes it.** `forward_seq` assigns
+`lane_clr = clr` and nothing else: the lane clears itself on the marker of its last block. The extra clock of an output group
+is the step at `kb == 0`, where the sequencer presents the first read and fires nothing, because the memory is registered and
+its answer arrives on the next clock. So `+1` is a **fill clock**, one per group, and the lane never sees it.
+
+**That kills the `first` flag, and the area it was going to cost.** `docs/roadmap.md` step 2 named a flag that loads instead
+of clearing, at 30 LUT6 a lane from section 5.8, and the note there was written when the lanes were cleared on the first
+step. The flag has nothing to remove now. The clock goes away only if the closing fire of one group also presents the first
+read of the next: on that clock the memory port is idle, the walk fires its last block, and no new block is read, so the
+next group's first fire can land one clock later. That is a sequencer change on the two address paths (`ac_row` and `w_row`
+need the next group's value combinationally, or a second copy of each), and it is a risk on the design's longest address
+path. The gain stays **35 clocks an image, 3.8 per cent**, and there is no area estimate for it.
+
+**The read out is measured now as well.** The boundary column is linear in the addresses walked: **5.000 clocks per address
+and 8.9 clocks of handshake per image**. Until today the five clocks were an inference from `out_stream`'s five states. They
+are a measurement over twenty cases.
+
+**The three layer model closes from the sweep, and the boundary has a cause.** The fixture's three layers cost 806 (784 by
+64) plus 86 (64 by 64) plus 21 (64 by 12, two columns of padding) = **913 clocks**, which is the number build 93 measured
+on silicon. The 86 idle clocks that `docs/roadmap.md` section 3 could not split now split: three handshakes at 8.9 is 27,
+and the 59 that remain are 19.8 clocks per layer spent waiting for the encoder to finish the block the boundary is waiting
+for, against `enc_block`'s measured 21 clocks a block. **The layer boundary is the encoder**, which is the number the
+training plan in `docs/roadmap.md` section 9 rests on.
+
+**The alignment shift costs nothing.** The ripple case has block magnitudes spread over four to one, so its terms land at
+shifts of 0, 1 and 2 and not at one shift for every block. It costs the same 206 clocks as the flat case with the same shape,
+and both are exact. The shifter is in the path either way, so this was the expected answer; it is now a measured one.
+
+**The ring never set the pace.** 0.9 clocks an image at every shape, from a window of 136 bytes to a window of 17 KB. The
+feed, the bridge and the store never made the engine wait.
+
+**A wall measured from inside the processing system is not a wall.** The runner also read `tick32` (0xD0) before the start
+and after the completion. That difference reads 350 to 1,200 clocks an image for runs of 14 to 522 clocks, because one MMIO
+read on this board costs 5.4 microseconds, which is 540 clocks. The fabric's own account is the three counters and nothing
+else. Any future measurement of a run takes its time from `0xA8`, `0xC4` and `0xC8`.
+
+**Fault 29: the loader named the overlay as a global.** `load_bytes` called `ol.dma.sendchannel` while `ol` was a local of
+`main`. Python raised `NameError` only after the bitstream was loaded and the first store had been staged, so the failure
+looked like a board fault for a minute. **The rule: a function that drives the board receives the overlay from its caller.**
+A module level name that one function assigns is not a global.
+
+**Fault 30: the ring stayed on, so the second store load had nowhere to go, and the session hung with no output.** The first
+case passed and the second never finished. The bridge latches the ring descriptor when it is cleared, and in ring mode it
+accepts `win_n` windows of `win_blk` blocks and then holds `s_ready` low; after case one the ring said eight windows of one
+block, so case two's sixty nine thousand byte store load stalled the stream and the transfer never completed. **The rule: the
+bridge's mode is latched at the clear, so a load of the whole store comes after the ring is switched to zero windows**, which
+is the plain mode that writes blocks by their own addresses. `dma_bridge` says so in its own header: `win_n` of zero turns
+the ring off, the address runs up from `base_addr`, and `s_ready` no longer depends on credits. The engine reads zero the same
+way in `ready`, so both ends agree without being told twice.
+
+**And the byte count is a difference.** `acc_bytes` (0x50) adds seventeen for every block the bridge accepts, and it counts
+the activation feed as well as the store load, because both arrive on the same stream. Only `eng_clr` resets it. The check
+reads the counter before and after each transfer and compares the difference, so it survives any order of loads between two
+clears.
+
+**What this changes in the plan, and what it does not.**
+
+| The plan said | What the sweep says |
+| :--- | :--- |
+| one clock per output group, six per layer, from two equations | **1.0000 and 6.0000**, residual nought over twenty shapes |
+| remove that clock with a `first` flag, 120 LUT6 | wrong mechanism. It is the memory's read latency, and the fix is to present the next group's first read on the closing clock. No area estimate |
+| the walk costs five clocks an address | **5.000**, measured, plus 8.9 clocks of handshake per image that the plan did not have |
+| the layer boundary is 86 clocks, cause unknown | the handshake is 27 and 59 is the encoder, 19.8 per layer against its 21 clocks a block |
+| exactness was proven at one shape | 160 of 160 images exact over twenty shapes from 16 by 16 to 2048 by 16 |
+
+Nothing in the speed ladder's numbers changes. Every one of them rests on this model, and the model now has twenty points
+under it.

@@ -7,7 +7,9 @@ NOTHING HERE TOUCHES THE BOARD. The inputs are measured values from docs/rtl-pla
 few stated assumptions. The output is a set of PREDICTIONS, and each one names the measurement that would falsify it.
 
 THE SCHEDULE MODEL, IN WORDS. One image runs L layers. Layer i has two jobs. The ARITHMETIC job uses the lane array and takes
-groups * (K/16 + c) / R + fill / R clocks. The WALK job reads the accumulators, adds the bias, and feeds the encoder. It uses
+groups * (K/16 + c) / R + fill / R clocks, where c is the one clock of read fill at the start of each output group and
+fill is the six clocks a layer spends starting and draining. Both were solved from two measurements until 2026-12-08,
+when `shape_sweep.py` measured them on the board at twenty shapes: 1.0000 and 6.0000, residual nought (rtl-plan 5.63). The WALK job reads the accumulators, adds the bias, and feeds the encoder. It uses
 the walker and takes groups * w clocks. The next layer of the same image starts `bnd` clocks after its walk ends, because the
 encoder needs that long to write the block. Both units serve one job at a time. `D` images may be in flight: image j may
 start only when image j - D has finished its last walk. `R` activation rows share each weight read, so arithmetic per image
@@ -28,11 +30,14 @@ MEASURED = {
     "idle_clocks_per_image": 261,        # build 93, rtl-plan 5.62
     "run_seconds": 0.157,                # acc10k.py, 10,000 images, 41 batches of 248
     "images": 10000,
-    "walk_clocks_per_address": 5,        # build 93 out_stream
-    "encoder_clocks_per_block": 21,      # rtl-plan 5.59
+    "walk_clocks_per_address": 5,        # shape sweep, 5.000 measured, rtl-plan 5.63
+    "encoder_clocks_per_block": 21,      # rtl-plan 5.59, and 19.8 clocks per layer at the boundary, 5.63
     "build58_clocks": 206,               # one layer 784 x 16, vision.md section 7
     "build58_img_per_s": 344590,         # same, end to end
 }
+
+
+SWEEP = {"fill_clock_per_group": 1.0, "layer_start_and_drain": 6.0, "handshake_per_image": 8.9}
 
 
 def decomposition():
@@ -50,7 +55,10 @@ def decomposition():
     chip = MEASURED["arith_clocks_per_image"] + MEASURED["idle_clocks_per_image"]
     wall = MEASURED["run_seconds"] / MEASURED["images"] * 100e6
     host = wall - chip
-    return dict(tiles=tiles, useful=useful, a=a, b=b, clear=a * tiles, fill=b * len(LAYERS), walk=walk,
+    # THE SWEEP'S CONSTANTS ARE USED FROM HERE ON, and the two-measurement solve stays beside them because a number
+    # with two independent derivations is worth more than a number with one.
+    return dict(tiles=tiles, useful=useful, a=a, b=b, clear=SWEEP["fill_clock_per_group"] * tiles,
+                fill=SWEEP["layer_start_and_drain"] * len(LAYERS), walk=walk,
                 boundary=boundary, chip=chip, wall=wall, host=host)
 
 
@@ -59,7 +67,7 @@ def macs():
 
 
 def schedule(layers=None, R=1, D=4, c=1, fill=6.0, w=5, bnd=None, n_img=600):
-    """Clocks per image in steady state, chip only. `c` is the clear clock per output group, `w` the walk clocks per address."""
+    """Clocks per image in steady state, chip only. `c` is the fill clock per output group, `w` the walk clocks per address."""
     layers = layers or LAYERS
     if bnd is None:
         bnd = decomposition()["boundary"] / len(LAYERS)
@@ -106,6 +114,7 @@ def schedule(layers=None, R=1, D=4, c=1, fill=6.0, w=5, bnd=None, n_img=600):
 
 
 def training_step(batch=128, c=0, enc_rate=4.0, opt_rate=4.0):
+    """`c` is the one clock of read fill at the start of each output group, zero for the plan."""
     """Clocks of one training step of the fixture, from the GEMM shapes of fixp_train.backward_fp4 and train_step."""
     fwd = batch * (sum(groups(n) * (k // BLOCK) for k, n in LAYERS) + 6 * len(LAYERS))
     dw = sum(k * groups(n) * (batch // BLOCK + c) for k, n in LAYERS)
@@ -130,14 +139,16 @@ def main():
     print("MACs per image %d, peak 64 MAC per clock" % m)
     print()
     print("== one image in clocks, today (build 93) ==")
-    rows = [("useful block pairs", d["useful"]), ("clear clock, one per output group (%d groups)" % d["tiles"], d["clear"]),
-            ("lane fill and drain, %.0f per layer" % d["b"], d["fill"]),
+    rows = [("useful block pairs", d["useful"]),
+            ("read fill, one clock at the start of each of %d groups" % d["tiles"], d["clear"]),
+            ("layer start and drain, %.0f per layer" % d["b"], d["fill"]),
             ("read out walks, %d addresses x 5" % d["tiles"], d["walk"]),
             ("layer boundaries and run start and stop", d["boundary"]), ("host: 41 batches, arm, poll", d["host"])]
     for name, v in rows:
         print("  %-52s %7.0f  %5.1f %%" % (name, v, 100 * v / d["wall"]))
     print("  %-52s %7.0f" % ("whole run", d["wall"]))
-    print("  solved from two measurements: %.2f clear clocks per group and %.2f fill clocks per layer" % (d["a"], d["b"]))
+    print("  two measurements solve to %.2f and %.2f; the sweep measures %.4f and %.4f exactly"
+          % (d["a"], d["b"], SWEEP["fill_clock_per_group"], SWEEP["layer_start_and_drain"]))
     print()
     print("== rate in the same unit, MAC per clock and share of the 64 peak ==")
     for name, clk in (("arithmetic only", MEASURED["arith_clocks_per_image"]), ("chip, with idle", d["chip"]),
@@ -158,7 +169,7 @@ def main():
     offset = d["chip"] - schedule(D=1, c=1)
     ladder = [("0 now", dict(D=1, c=1, R=1), 100e6, MEASURED["run_seconds"]),
               ("1 one transfer: host work gone", dict(D=1, c=1, R=1), 100e6, None),
-              ("2 clear clock removed", dict(D=1, c=0, R=1), 100e6, None),
+              ("2 fill clock removed", dict(D=1, c=0, R=1), 100e6, None),
               ("3 interleave, 4 images in flight", dict(D=4, c=0, R=1), 100e6, None),
               ("4 two rows", dict(D=6, c=0, R=2), 100e6, None),
               ("5 clock 125 MHz", dict(D=6, c=0, R=2), 125e6, None),
@@ -173,8 +184,8 @@ def main():
     print()
     print("  images in flight, today's arithmetic, walk 5:")
     for D in (1, 2, 3, 4, 6):
-        print("    D=%d  clear clock kept %6.0f   removed %6.0f" % (D, schedule(D=D, c=1), schedule(D=D, c=0)))
-    print("  walk speed against array width, 8 images in flight, clear clock removed (clocks per image):")
+        print("    D=%d  fill clock kept %6.0f   removed %6.0f" % (D, schedule(D=D, c=1), schedule(D=D, c=0)))
+    print("  walk speed against array width, 8 images in flight, fill clock removed (clocks per image):")
     print("    rows  " + "  ".join("walk %d" % w for w in (5, 2, 1)))
     for R in (1, 2, 4):
         print("    %d     " % R + "  ".join("%6.0f" % schedule(D=8, c=0, R=R, w=w) for w in (5, 2, 1)))
@@ -199,7 +210,7 @@ def main():
           (2.1e9 / 100e6, 9 * LANES / (2.1e9 / 100e6)))
     print("  and %.1f rows at 70 %% of peak, so the plan is four" % (9 * LANES / (0.7 * 2.1e9 / 100e6)))
     print()
-    print("== one training step of the fixture, batch 128, clear clock removed ==")
+    print("== one training step of the fixture, batch 128, fill clock removed ==")
     t = training_step()
     print("  forward %d, weight gradient %d, gradient down %d, arithmetic total %d clocks" % (t["fwd"], t["dw"], t["da"], t["arith"]))
     print("  encoder values per step: %d (activation tiles %d, gradient tiles %d, weight tiles %d, store projection %d)" %
