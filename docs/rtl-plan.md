@@ -5701,3 +5701,51 @@ engine and calling it validity is the whole bug.
 which descriptor fields were read on that edge, and do they belong to the context that is taking the run. Print the layer
 number, the counts, and the context on the ack edge, for two images, and read all six numbers. That is one bench line and
 it names this fault in a way four gates of guessing did not.
+
+### 5.80 The loop with two contexts, and the three faults that were one question
+
+Two contexts share the lanes and the epilogue. Still serialised by design, so no clock may move, and none did: `881.0`
+arithmetic, `255.6` idle, `249.6` no request, `3.0` ring wait, highest accumulator address `63`, **96 beats out, one last
+beat**, 29 benches, zero failures.
+
+**Fault 63. `any_want` and `want` are different questions, and the descriptor address needs the second one.**
+
+```
+run  : mlayer 2  ctx0 st 1 l 2 i 0   ctx1 st 1 l 0 i 1   want 1
+walk : mlayer 0  ctx0 st 2 l 2 i 0   ctx1 st 1 l 0 i 1   want 0
+```
+
+One clock after the run was taken, the walk of layer two read layer nought. `layer` and `img` muxed on `any_want`, which
+is true whenever any context offers. `draining` makes `want` false while another context walks, so for the whole of a walk
+the descriptor was pointed at the context that was merely OFFERING. Consequence: `e_last` was nought at every walk start,
+so only one image's answers ever reached the stream — six beats out of ninety six — and the fields the walk read (scale
+exponent, bias base, encoder base) belonged to another layer. One word: `want` in place of `any_want`.
+
+**Fault 64. A gate that covers the walk state and not only the drain state.** `draining` covered `S_QUIET`. On the clock a
+walk reports `run_done` the sequencer's `busy` has already fallen, so `ready` went high while the other context was still
+offering, and it started on the same clock as the read out. Measured three times, at clocks 14,410, 15,202 and 15,337, by a
+bench counter written for exactly this question. The visible damage was `ctx0 st 2 layer 3 img 0`: a context walked one
+layer past the end of a three layer model, latched zero counts and left the sequencer busy for ever.
+
+**Fault 65. `quiet` reads true on the clock the walk is asked for.** `run_done` is registered one clock after the
+sequencer finishes. On that clock the read out has not been asked yet, so `ro_flush` is nought and nothing is pending: the
+loop left its drain state and moved the descriptor to the next image before the walk existed. The fence is one term,
+`!run_done` in `quiet`.
+
+**The rule these three add, and it is the rule the whole overlap rests on:**
+
+> Every wire that names WHICH run is in flight must be derived from the run and not from the offer. An offer is a
+> question; a run is a fact. Anywhere the two were confused, the walk read another layer's fields and looked correct
+> whenever both contexts happened to be on the same layer.
+
+**The cost today, measured, not predicted.** Zero clocks. The two-context structure pays nothing while the schedule is
+serial, which is the whole point of doing it before the overlap rather than with it.
+
+**The ceiling the overlap can reach on this model.** `tb_board_path` splits one image into arithmetic 792 and boundary
+115, arithmetic 72 and boundary 115, arithmetic 20 and boundary 21: 1,135 clocks, of which 199 are walks. Removing every
+idle clock gives 884, so the overlap is worth at most **1.28x on this model** and it grows with the width of the layers,
+because the boundary is per layer and the arithmetic is per block.
+
+**The fourth attempt was different in one way that mattered.** Each of the three before it changed the loop and ran the
+whole gate. This one changed the loop once, then printed the state at the join and read it before changing anything else.
+The print cost twenty seconds; the three attempts before it cost eleven hours.

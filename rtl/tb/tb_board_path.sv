@@ -138,6 +138,45 @@ module tb_board_path
 
   // WHAT THE LOOP IS WAITING FOR, at the clock the watchdog gives up. Every name here is a register the loop's own next
   // state reads, so the dump says which condition never came true and not only that something did not.
+  // A RUN TAKEN ON THE SAME CLOCK ANOTHER RUN REPORTS DONE. With one run in flight at a time this never happens: the
+  // loop is in the walk state, so it offers nothing. It is the clock the sequencer's `busy` has fallen and the loop
+  // has not yet left the walk state, and any offer made on it starts a second image on top of a read out.
+  int n_same = 0;
+  always @(posedge clk) begin
+    if (!clr && dut.u_engine.run_start && dut.u_engine.run_done) begin
+      n_same <= n_same + 1;
+      if (n_same < 3)
+        $display("NOTE BOARD_PATH a run was taken on the clock another run finished: clock %0d, offered layer %0d, slot %b",
+                 cyc, dut.mlayer, dut.u_engine.slot);
+    end
+  end
+  // WHICH LAST BIT THE WALK'S OWNER SEES, printed at every walk start for the first four images. `e_last` is the last
+  // bit of the layer the descriptor addresses now; `run_last_q` is the copy the engine took on the clock the run was
+  // taken; `img_done` uses the second one and behaves, so the two must be printed together to see where they differ.
+  int n_walks = 0;
+  always @(posedge clk) begin
+    if (!clr && dut.ro_start && n_walks < 12) begin
+      n_walks <= n_walks + 1;
+      $display("NOTE BOARD_PATH walk %0d: e_last %b eng_last %b run_last_q %b desc_last %b layer %0d img_cnt %0d",
+               n_walks, dut.e_last, dut.eng_last, dut.u_engine.run_last_q, dut.desc_q.last, dut.mlayer,
+               dut.u_engine.img_cnt);
+    end
+  end
+  // THE TWO EDGES OF ONE RUN, printed together, so the walk and the run can be compared directly. A run is taken on
+  // `run_start` and its walk is asked for on `ro_start`, and the difference between the two lines is exactly what the
+  // walk sees differently from the run.
+  int n_edges = 0;
+  always @(posedge clk) begin
+    if (!clr && (dut.u_engine.run_start || dut.ro_start) && n_edges < 14) begin
+      n_edges <= n_edges + 1;
+      $display("NOTE BOARD_PATH %s: mlayer %0d ctx0 st %0d l %0d i %0d ctx1 st %0d l %0d i %0d sel %b want %b quiet %b img_cnt %0d",
+               dut.u_engine.run_start ? "run  " : "walk ",
+               dut.mlayer,
+               dut.u_engine.u_layers.st[0], dut.u_engine.u_layers.lyr[0], dut.u_engine.u_layers.im[0],
+               dut.u_engine.u_layers.st[1], dut.u_engine.u_layers.lyr[1], dut.u_engine.u_layers.im[1],
+               dut.u_engine.u_layers.sel_q, dut.u_engine.want, dut.u_engine.quiet, dut.u_engine.img_cnt);
+    end
+  end
   int n_close = 0, n_we = 0;
   always @(posedge clk) begin
     if (dut.u_engine.run_start) begin n_close <= 0; n_we <= 0; end
@@ -149,8 +188,11 @@ module tb_board_path
 
   task automatic snapshot(input string why);
     $display("FAIL: BOARD_PATH %s: no run, block or encoder write for %0d clocks, at clock %0d", why, cyc - last_prog, cyc);
-    $display("NOTE BOARD_PATH loop: st %0d layer %0d img %0d want %b ready %b credits %0d seq_busy %b img_adv %b desc_vld %b",
-             dut.u_engine.u_layers.st, dut.mlayer, dut.u_engine.u_layers.img, dut.u_engine.want, dut.u_engine.ready,
+    $display("NOTE BOARD_PATH contexts: ctx0 st %0d layer %0d img %0d | ctx1 st %0d layer %0d img %0d | slot %b",
+             dut.u_engine.u_layers.st[0], dut.u_engine.u_layers.lyr[0], dut.u_engine.u_layers.im[0],
+             dut.u_engine.u_layers.st[1], dut.u_engine.u_layers.lyr[1], dut.u_engine.u_layers.im[1], dut.u_engine.slot);
+    $display("NOTE BOARD_PATH loop: layer %0d img %0d want %b ready %b credits %0d seq_busy %b img_adv %b desc_vld %b",
+             dut.mlayer, dut.u_engine.u_layers.img, dut.u_engine.want, dut.u_engine.ready,
              dut.win_credits, dut.u_engine.busy, dut.u_engine.img_adv, dut.u_engine.desc_vld);
     $display("NOTE BOARD_PATH seq: running %b busy %b done %b kb %0d n0 %0d m %0d ans_v %b last_pend %b closings %0d writes %0d",
              dut.u_engine.u_seq.running, dut.u_engine.u_seq.busy, dut.u_engine.u_seq.done, dut.u_engine.u_seq.kb,

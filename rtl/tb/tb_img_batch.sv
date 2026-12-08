@@ -315,8 +315,10 @@ module tb_img_batch;
       if (guard > 4000000) begin
         $display("FAIL IMG_BATCH: done never arrived, img_cnt %0d, ro_sent %0d, mlayer %0d, busy %0b",
                  dut.img_cnt, ro_sent, mlayer, busy);
-        $display("FAIL IMG_BATCH: loop state %0d n_img %0d img %0d want %0b img_adv %0b",
-                 dut.u_layers.st, dut.u_layers.n_img, dut.u_layers.img, dut.u_layers.want, dut.u_layers.img_adv);
+        // ONE VALUE PER ARGUMENT AND NO UNPACKED ARRAY: `%0d` on an array is fault 56's shape and prints nothing useful.
+        $display("FAIL IMG_BATCH: loop state %0d and %0d n_img %0d img %0d want %0b img_adv %0b",
+                 dut.u_layers.st[0], dut.u_layers.st[1], dut.u_layers.n_img, dut.u_layers.img, dut.u_layers.want,
+                 dut.u_layers.img_adv);
         $display("FAIL IMG_BATCH: quiet %0b ro_flush %0d enc_pend %0b enc_hold %0b run_done %0b last %0b",
                  quiet, ro_flush, enc_pend_w, enc_hold_w, run_done, e_last);
         $fatal(1, "IMG_BATCH: the run never finished");

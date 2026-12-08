@@ -54,17 +54,18 @@ module layer_seq
     output logic              want,       // a run of this layer and this image is wanted, a level
     output logic [LAYER_W-1:0] layer,     // the descriptor entry, and the layer number
     output logic [15:0]       img,        // the image being run, for the activation offset
-    output logic              img_adv,    // one pulse, the image counter moved
+    output logic              img_adv,    // one pulse, this context's image counter moved
+    output logic              slot,       // which context the run in flight belongs to
+    output logic              adv_slot,   // which context the pulse belongs to
+    output logic [1:0]        img_step,   // images one context steps: one when one context runs, else two
     output logic              busy,
     output logic              done,
-
-    // A BOUNDARY THAT NEVER CLEARS IS A HANG, AND A HANG MUST NOT BE SILENT. `stall` counts the clocks spent waiting in
-    // the quiet state and saturates at two hundred and fifty five instead of wrapping. A read back of 255 after a run
-    // says the encoder or the read out never drained, which is a name for the fault and not a number to guess about.
     output logic [7:0]        stall
 );
 
-    // ------------------------------------------------------------------ the four states
+    localparam int unsigned CTX = 2;
+
+    // S_IDLE  nothing to run in this context, or the batch is done
     // S_RUN   a run is wanted, waiting for the sequencer to take it
     // S_WALK  the sequencer took it, waiting for the walk to finish
     // S_QUIET the walk is done, waiting for the read out and the encoder to drain
@@ -75,108 +76,176 @@ module layer_seq
       S_QUIET = 2'd3
     } state_e;
 
-    state_e st;
-    logic [15:0] n_img;     // images this start runs, latched at the start so a write during a run cannot move it
-    logic       img_adv_q;
-    logic [7:0] stall_q;
+    state_e st[CTX];
+    logic [LAYER_W-1:0] lyr[CTX];
+    logic [15:0]        im[CTX];
 
-    // THE LAST ENTRY IN SINGLE LAYER MODE IS ALWAYS THE LAST ONE THERE IS. There is only one layer, so the loop must
-    // not advance past it whatever the descriptor happens to say.
-    wire is_last = model_en ? desc_last : 1'b1;
-    wire last_img = ((img + 16'd1) >= n_img);
+    state_e nx_st[CTX];
+    logic [LAYER_W-1:0] nx_lyr[CTX];
+    logic [15:0]        nx_im[CTX];
+    logic               nx_sel, nx_adv, nx_adv_slot, nx_started, nx_done;
+    logic [7:0]         nx_stall;
 
-    assign img_adv = img_adv_q;
-    assign stall   = stall_q;
+    logic        sel_q;
+    logic        adv_slot_q;
+    logic        started_q;
+    logic        img_adv_q;
+    logic        last_run_q;
+    logic [15:0] n_img;
+    logic [7:0]  stall_q;
 
-    always_ff @(posedge clk) begin
-        if (clr) begin
-            st        <= S_IDLE;
-            want      <= 1'b0;
-            layer     <= '0;
-            img       <= '0;
-            img_adv_q <= 1'b0;
-            n_img     <= 16'd1;
-            busy      <= 1'b0;
-            done      <= 1'b0;
-            stall_q   <= 8'd0;
+    // Images are counted from nought, so a zero at the port means one image. Declared before the block that reads it.
+    logic [15:0] n_img_next;
+    assign n_img_next = (img_n == 16'd0) ? 16'd1 : img_n;
+
+    // THE STEP IS NOT A CONSTANT: it is one context's stride through the images.
+    assign img_step = (n_img > 16'd1) ? 2'd2 : 2'd1;
+
+    wire last_ctx = model_en ? last_run_q : 1'b1;
+
+    wire w0 = (st[0] == S_RUN);
+    wire w1 = (st[1] == S_RUN);
+    // OLDEST IMAGE FIRST, AND THE TIE GOES TO CONTEXT ZERO. The smaller image number runs, which keeps every image's
+    // layers together and therefore keeps the encoder's single block buffer deep enough.
+    wire pick_a   = w0 && (!w1 || (im[0] <= im[1]));
+    wire pick     = pick_a ? 1'b0 : 1'b1;
+    wire any_want = w0 || w1;
+
+    // NO CONTEXT OFFERS WHILE ANOTHER ONE HAS A RUN IN FLIGHT OR IS STILL DRAINING. This is S2a's serialisation and the
+    // one line S2c removes. It covers BOTH states, `S_WALK` and `S_QUIET`. It used to cover `S_QUIET` only, and that left
+    // one clock open: the clock the walk reports `run_done`, the sequencer's `busy` has already fallen, so the engine's
+    // `ready` is high, and the other context was still in `S_RUN` and offering. It started on the same clock as the first
+    // one's read out, which is two images in flight with a loop that was built for one.
+    wire draining = (st[0] == S_WALK) || (st[0] == S_QUIET) || (st[1] == S_WALK) || (st[1] == S_QUIET);
+
+    assign want      = any_want && !draining;
+    // THE ADDRESS THE DESCRIPTOR READS FOLLOWS THE RUN, NOT THE OFFER. It used to follow `any_want`, and `draining`
+    // makes `want` false while another context walks, so for the whole of a walk the descriptor was pointed at the
+    // context that was merely OFFERING: measured in `tb_board_path`, the run of layer two started with `mlayer` two and
+    // its walk one clock later read layer nought, and `e_last` was nought at every walk, so only one image's answers
+    // ever reached the stream. `want` is the term: with no offer the address is the run's own.
+    assign layer     = want ? lyr[pick] : lyr[sel_q];
+    assign img       = want ? im[pick]  : im[sel_q];
+    // THE RUN IN FLIGHT BELONGS TO THE CONTEXT THE ACK TOOK, so the engine's live fields must name that one and not the
+    // one being offered. `ack` is one clock wide and `want` is high on that clock, so `pick` is valid there.
+    assign slot      = ack ? pick : sel_q;
+    assign img_adv   = img_adv_q;
+    assign adv_slot  = adv_slot_q;
+    assign stall     = stall_q;
+
+    wire [CTX-1:0] idle_now = {(st[1] == S_IDLE), (st[0] == S_IDLE)};
+    assign busy = !(&idle_now);
+
+    always_comb begin
+        nx_sel      = sel_q;
+        nx_adv      = 1'b0;
+        nx_adv_slot = adv_slot_q;
+        nx_started  = started_q;
+        nx_done     = done;
+        nx_stall    = stall_q;
+
+        for (int i = 0; i < CTX; i++) begin
+            nx_st[i]  = st[i];
+            nx_lyr[i] = lyr[i];
+            nx_im[i]  = im[i];
+        end
+
+        if (start) begin
+            nx_started = 1'b1;
+            nx_done    = 1'b0;
+            nx_stall   = 8'd0;
+            for (int i = 0; i < CTX; i++) begin
+                nx_lyr[i] = '0;
+                nx_im[i]  = 16'(i);
+                nx_st[i]  = S_IDLE;
+            end
+            nx_st[0] = S_RUN;
+            if (n_img_next > 16'd1) nx_st[1] = S_RUN;
         end else begin
-            img_adv_q <= 1'b0;
-
-            case (st)
-                // ---------------------------------------------------------------------------- wait for a start
-                S_IDLE: begin
-                    if (start) begin
-                        want    <= 1'b1;
-                        layer   <= '0;
-                        img     <= '0;
-                        n_img   <= (img_n == 16'd0) ? 16'd1 : img_n;
-                        busy    <= 1'b1;
-                        done    <= 1'b0;
-                        stall_q <= 8'd0;
-                        st      <= S_RUN;
+            for (int i = 0; i < CTX; i++) begin
+                case (st[i])
+                    S_IDLE: ;
+                    S_RUN: begin
+                        if (ack && (pick == ((i == 0) ? 1'b0 : 1'b1))) begin
+                            nx_st[i] = S_WALK;
+                            nx_sel   = (i == 0) ? 1'b0 : 1'b1;
+                        end
                     end
-                end
-
-                // ---------------------------------------------------------------------------- offer the run
-                S_RUN: begin
-                    if (ack) begin
-                        want <= 1'b0;
-                        st   <= S_WALK;
-                    end
-                end
-
-                // ---------------------------------------------------------------------------- wait for the walk
-                S_WALK: begin
-                    if (run_done) begin
-                        // IN SINGLE LAYER MODE THE READ OUT IS THE PROCESSING SYSTEM'S BUSINESS, exactly as it was
-                        // before this block existed. Waiting for it here would wait for a command that only arrives
-                        // after `done`, and the engine would never finish.
-                        if (model_en) st <= S_QUIET;
-                        else begin
-                            if (is_last && last_img) begin
-                                busy <= 1'b0;
-                                done <= 1'b1;
-                                st   <= S_IDLE;
-                            end else if (is_last) begin
-                                // the descriptor loop is one entry deep here, so the layer counter stays at zero
-                                img       <= img + 16'd1;
-                                img_adv_q <= 1'b1;
-                                want      <= 1'b1;
-                                st        <= S_RUN;
-                            end else begin
-                                layer <= layer + LAYER_W'(1);
-                                want  <= 1'b1;
-                                st    <= S_RUN;
+                    S_WALK: begin
+                        // `run_done` IS A ONE CLOCK PULSE AND IT HAS NO OWNER. At most one context is ever in this state,
+                        // because no run is offered while another is in flight.
+                        if (run_done) begin
+                            if (model_en) nx_st[i] = S_QUIET;
+                            else begin
+                                if (last_ctx && ((im[i] + 16'(img_step)) >= n_img)) nx_st[i] = S_IDLE;
+                                else if (last_ctx) begin
+                                    nx_lyr[i]   = '0;
+                                    nx_im[i]    = im[i] + 16'(img_step);
+                                    nx_adv      = 1'b1;
+                                    nx_adv_slot = (i == 0) ? 1'b0 : 1'b1;
+                                    nx_st[i]    = S_RUN;
+                                end else begin
+                                    nx_lyr[i] = lyr[i] + LAYER_W'(1);
+                                    nx_st[i]  = S_RUN;
+                                end
                             end
                         end
                     end
-                end
-
-                // ---------------------------------------------------------------------------- wait for the drain
-                S_QUIET: begin
-                    if (quiet) begin
-                        if (is_last && last_img) begin
-                            busy <= 1'b0;
-                            done <= 1'b1;
-                            st   <= S_IDLE;
-                        end else if (is_last) begin
-                            layer     <= '0;
-                            img       <= img + 16'd1;
-                            img_adv_q <= 1'b1;
-                            want      <= 1'b1;
-                            st        <= S_RUN;
-                        end else begin
-                            layer <= layer + LAYER_W'(1);
-                            want  <= 1'b1;
-                            st    <= S_RUN;
+                    S_QUIET: begin
+                        if (quiet) begin
+                            if (last_ctx && ((im[i] + 16'(img_step)) >= n_img)) nx_st[i] = S_IDLE;
+                            else if (last_ctx) begin
+                                nx_lyr[i]   = '0;
+                                nx_im[i]    = im[i] + 16'(img_step);
+                                nx_adv      = 1'b1;
+                                nx_adv_slot = (i == 0) ? 1'b0 : 1'b1;
+                                nx_st[i]    = S_RUN;
+                            end else begin
+                                nx_lyr[i] = lyr[i] + LAYER_W'(1);
+                                nx_st[i]  = S_RUN;
+                            end
+                        end else if (nx_stall != 8'hFF) begin
+                            nx_stall = nx_stall + 8'd1;
                         end
-                    end else if (stall_q != 8'hFF) begin
-                        stall_q <= stall_q + 8'd1;
                     end
-                end
+                    default: nx_st[i] = S_IDLE;
+                endcase
+            end
 
-                default: st <= S_IDLE;
-            endcase
+            if (nx_started && (nx_st[0] == S_IDLE) && (nx_st[1] == S_IDLE)) nx_done = 1'b1;
+        end
+    end
+
+    always_ff @(posedge clk) begin
+        if (clr) begin
+            for (int i = 0; i < CTX; i++) begin
+                st[i]  <= S_IDLE;
+                lyr[i] <= '0;
+                im[i]  <= '0;
+            end
+            sel_q      <= 1'b0;
+            adv_slot_q <= 1'b0;
+            started_q  <= 1'b0;
+            img_adv_q  <= 1'b0;
+            last_run_q <= 1'b0;
+            n_img      <= 16'd1;
+            stall_q    <= 8'd0;
+            done       <= 1'b0;
+        end else begin
+            for (int i = 0; i < CTX; i++) begin
+                st[i]  <= nx_st[i];
+                lyr[i] <= nx_lyr[i];
+                im[i]  <= nx_im[i];
+            end
+            sel_q      <= nx_sel;
+            adv_slot_q <= nx_adv_slot;
+            started_q  <= nx_started;
+            img_adv_q  <= nx_adv;
+            stall_q    <= nx_stall;
+            done       <= nx_done;
+            if (start) n_img <= n_img_next;
+            // The run's own last bit, held for as long as the walk of that run can still be draining.
+            if (ack) last_run_q <= desc_last;
         end
     end
 

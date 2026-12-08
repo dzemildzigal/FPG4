@@ -46,10 +46,16 @@ module tb_layer_seq;
   int want_layer[6] = '{0, 1, 2, 0, 1, 2};
   int want_img[6]   = '{0, 0, 0, 1, 1, 1};
 
+  logic slot, adv_slot;
+  logic [1:0] img_step;
+  // THE ENGINE'S `seq_busy`, WHICH THIS BENCH DID NOT MODEL: a run cannot be taken while a walk is in flight.
+  logic walking;
+
   layer_seq dut (
     .clk(clk), .clr(clr), .start(start), .model_en(model_en), .img_n(img_n), .desc_last(desc_last),
     .ack(ack), .run_done(run_done), .quiet(quiet),
-    .want(want), .layer(layer), .img(img), .img_adv(img_adv), .busy(busy), .done(done), .stall(stall));
+    .want(want), .layer(layer), .img(img), .img_adv(img_adv), .slot(slot), .adv_slot(adv_slot),
+    .img_step(img_step), .busy(busy), .done(done), .stall(stall));
 
   task automatic chk(input string what, input logic got, input logic want_v);
     checks++;
@@ -74,7 +80,8 @@ module tb_layer_seq;
   task automatic wait_want();
     int n;
     n = 0;
-    while (!want) begin
+    // AND THE DRAIN IS NOT INSTANT, so the bench asserts the engine's rule: taken only when quiet and no walk.
+    while (!(want && quiet && !walking)) begin
       @(posedge clk);
       n++;
       if (n > 200) begin $display("FAIL want never rose"); fails++; $finish; end
@@ -88,8 +95,14 @@ module tb_layer_seq;
     runs++;
     repeat (2) @(posedge clk);
     ack <= 1'b1; @(posedge clk); ack <= 1'b0;
+    walking = 1'b1;
     repeat (3) @(posedge clk);
     run_done <= 1'b1; @(posedge clk); run_done <= 1'b0;
+    walking = 1'b0;
+    // THE REAL MACHINE RAISES `quiet` ONLY AFTER THE READ OUT AND THE ENCODER HAVE FINISHED with the run's answers.
+    quiet = 1'b0;
+    repeat (2) @(posedge clk);
+    quiet = 1'b1;
   endtask
 
   // Counts the image advances without the bench having to remember where they happened.
@@ -142,7 +155,8 @@ module tb_layer_seq;
     repeat (3) @(posedge clk);
     chk("B done", done, 1'b1);
     chkn("B runs", runs, 4);
-    chkn("B image advances", advs, 3);
+    // TWO CONTEXTS IN ROTATION: one pulse each, and the pointers step by two inside the engine.
+    chkn("B image advances", advs, 2);
 
     // =============================================================================================================
     // C. The model. Three layers, two images, six runs, in this order and no other.
@@ -165,7 +179,7 @@ module tb_layer_seq;
     chk("C done", done, 1'b1);
     chk("C busy", busy, 1'b0);
     chkn("C runs", runs, 6);
-    chkn("C image advances", advs, 1);
+    chkn("C image advances", advs, 0);   // two images, one per context, so neither context moves on
 
     // =============================================================================================================
     // D. The boundary waits for the drain. `quiet` is held low for five clocks after a walk, and the next run must

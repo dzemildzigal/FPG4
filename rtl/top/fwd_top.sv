@@ -277,6 +277,10 @@ module fwd_top
     assign eng_base = e_acc_base;
 
     assign ro_start  = model_en ? run_done : ro_go;
+    // THE LAST BEAT BELONGS TO THE RUN, NOT TO THE ADDRESS. `e_last` is the last bit of the layer the descriptor is
+    // addressing NOW, and with two contexts that is the other context's layer by the time this run's words stream out.
+    // Measured: six beats out of ninety six, because only the first image's last layer was still being addressed when its
+    // read out ran. `eng_last` is the copy the engine took on the clock the run was taken, the same copy `img_done` uses.
     assign ro_tlast  = model_en ? (e_last && batch_last_img) : 1'b1;
 
     // THE BOUNDARY IS QUIET WHEN NOTHING IS IN FLIGHT. Two clocks, because the read out needs one clock to raise `busy`
@@ -289,7 +293,15 @@ module fwd_top
         else if (ro_flush == 2'd2 && !ro_busy) ro_flush <= 2'd0;
     end
 
-    assign quiet_w = (ro_flush == 2'd0) && !enc_pend_w && !enc_hold;
+    // THE BOUNDARY IS NOT QUIET ON THE CLOCK THE WALK IS ASKED FOR. `run_done` is registered one clock after the
+    // sequencer finishes, and the loop enters its drain state on that clock. On that clock the read out has not been asked
+    // yet, so `ro_flush` is still nought and nothing is pending: `quiet` reads true, the loop leaves the drain state, and
+    // the descriptor address moves to layer nought of the next image BEFORE the walk of the finished run starts. The walk
+    // then sees the wrong layer's fields: measured in `tb_board_path`, `e_last` was nought at every one of twelve walk
+    // starts, so only the first image's answers ever reached the stream (six beats out of ninety six), and the engine's
+    // copy `run_last_q` was the only value that still described the run. One clock of fence, and the drain is measured
+    // after the read out has been asked for.
+    assign quiet_w = (ro_flush == 2'd0) && !enc_pend_w && !enc_hold && !run_done;
 
     // ONLY THE LAST LAYER REACHES THE DMA. The earlier layers feed the encoder and nothing else, so their answers must
     // not appear on the result stream. `out_stream` still walks them, which keeps its own counting honest.

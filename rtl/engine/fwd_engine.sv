@@ -305,11 +305,14 @@ module fwd_engine
 
     // THE TWO COUNTERS OF THE LOOP ARE DECLARED BEFORE THE ASSIGNS THAT READ THEM, because this flow rejects a name used
     // before its declaration. `img_adv` in particular is an input to `ready` below.
-    logic [4:0]    win_idx;
-    logic [AW-1:0] ac_off;
+    // TWO CONTEXTS, SO EVERY POINTER THAT FOLLOWS THE IMAGE HAS TWO COPIES.
+    localparam int unsigned CTX = 2;
+    logic [4:0]    win_idx[CTX];
+    logic [AW-1:0] ac_off[CTX];
     logic [AW-1:0] ac_base_eff;
-    logic [AW-1:0] acc_img_off;
-    logic [1:0]    acc_region;       // which of the four regions the current image owns, wrapping
+    logic [AW-1:0] acc_img_off[CTX];
+    logic [1:0]    acc_region[CTX];  // which of the four regions each context owns, wrapping
+    logic [1:0]    rgn_nxt;
     logic          img_adv;
     logic          layer_busy;
 
@@ -325,9 +328,14 @@ module fwd_engine
     // correct only because the loop waits for the walk (`quiet`), which is fault 21's gate. These seven registers make
     // the fields facts of the run, taken on the clock the run starts, so a loop that moves on cannot change what a walk
     // is reading. They are the first precondition of the overlap, and they change nothing while the schedule is serial.
-    logic signed [8:0] w_p_exp;
-    logic              w_relu, w_enc_en, w_enc_up;
-    logic [AW-1:0]     w_bias_base, w_ac_base;
+    // ONE SET OF FIELDS PER CONTEXT: a single set is safe only while a walk blocks every run.
+    logic signed [8:0] w_p_exp[CTX];
+    logic              w_relu[CTX], w_enc_en[CTX], w_enc_up[CTX];
+    logic [AW-1:0]     w_bias_base[CTX], w_ac_base[CTX];
+
+    logic              slot;      // the context with the run in flight, from the loop
+    logic              adv_slot;  // the context the image pulse belongs to, from the loop
+    logic [1:0]        img_step;  // images one context steps, from the loop
 
     logic [7:0]        r_kb, r_n, r_m;
     logic [15:0]       r_img_n;
@@ -340,6 +348,10 @@ module fwd_engine
     logic              run_last_q;
     logic [AW-1:0]     run_words_q;
     logic [AW-1:0]     run_enc_q;
+    // Two bits wide, so this addition IS the wrap at four regions. It must not be widened before it wraps.
+    logic [1:0]        rgn_nxt_w;
+    assign rgn_nxt_w = acc_region[adv_slot] + img_step[1:0];
+    assign rgn_nxt   = rgn_nxt_w;
     logic [3:0]        r_layer;
     logic [AW-1:0]     run_enc_base;   // this run's encoder base, so a landing block cannot read a moved descriptor
     logic              desc_vld;
@@ -361,12 +373,12 @@ module fwd_engine
         // reading these registers and following the loop is safe. That is why this rule survives the overlap: it freezes
         // for exactly the window in which a walk or a finished block needs the layer's fields.
         if (run_start || quiet) begin
-            w_p_exp    <= r_p_exp;
-            w_relu     <= relu_en;
-            w_enc_en   <= enc_en;
-            w_enc_up   <= enc_up;
-            w_bias_base <= r_bias_base;
-            w_ac_base  <= r_ac_base;
+            w_p_exp[slot]     <= r_p_exp;
+            w_relu[slot]      <= relu_en;
+            w_enc_en[slot]    <= enc_en;
+            w_enc_up[slot]    <= enc_up;
+            w_bias_base[slot] <= r_bias_base;
+            w_ac_base[slot]   <= r_ac_base;
         end
         r_kb         <= d_kb;
         r_n          <= d_n;
@@ -384,7 +396,7 @@ module fwd_engine
         if (clr) run_words_q <= '0;
         else if (run_start) run_words_q <= r_acc_words;
         if (clr) run_enc_q <= '0;
-        else if (run_start) run_enc_q <= enc_base + (AW'(acc_region) * AW'(ENC_RGN));
+        else if (run_start) run_enc_q <= enc_base + (AW'(acc_region[slot]) * AW'(ENC_RGN));
     end
 
     // THE ACTIVATION OF AN IMAGE. Layer zero reads the ring, so its base moves by one window per image. A layer above
@@ -396,9 +408,9 @@ module fwd_engine
     // latch while it runs gives: live on the start edge, frozen for the whole run, frozen again during the walk after it.
     // Measured without the mux: `tb_fwd_model` read its layer zero activation from the base of the previous run and every
     // other element came back nought.
-    wire [AW-1:0]     ac_base_now = seq_busy ? w_ac_base : r_ac_base;
-    wire signed [8:0] p_exp_now   = seq_busy ? w_p_exp   : r_p_exp;
-    assign ac_base_eff = ac_base_now + ((mlayer == 4'd0) ? ac_off : {AW{1'b0}});
+    wire [AW-1:0]     ac_base_now = seq_busy ? w_ac_base[slot] : r_ac_base;
+    wire signed [8:0] p_exp_now   = seq_busy ? w_p_exp[slot]   : r_p_exp;
+    assign ac_base_eff = ac_base_now + ((mlayer == 4'd0) ? ac_off[slot] : {AW{1'b0}});
     assign ac_base_dbg = ac_base_eff;
 
     // EVERY IMAGE KEEPS ITS OWN ANSWERS, IN BOTH MODES. In single layer mode this always stepped, because the answers of
@@ -411,13 +423,22 @@ module fwd_engine
     // is one register and one add, and it happens on the clock the image finishes, so it never sits in an address path.
     always_ff @(posedge clk) begin
         if (clr || start) begin
-            win_idx     <= 5'd0;
-            ac_off      <= '0;
-            acc_img_off <= '0;
-            acc_region  <= 2'd0;
+            // AT THE START CONTEXT ZERO OWNS IMAGE ZERO AND CONTEXT ONE OWNS IMAGE ONE, one window and one region
+            // apart. Without this the second context read image zero's window.
+            win_idx[0]     <= 5'd0;
+            win_idx[1]     <= 5'd1;
+            ac_off[0]      <= '0;
+            ac_off[1]      <= win_blk;
+            acc_img_off[0] <= '0;
+            acc_img_off[1] <= AW'(ACC_RGN);
+            acc_region[0]  <= 2'd0;
+            acc_region[1]  <= 2'd1;
         end else if (img_adv) begin
-            win_idx     <= ((win_idx + 5'd1) == win_n) ? 5'd0 : (win_idx + 5'd1);
-            ac_off      <= ((win_idx + 5'd1) == win_n) ? '0 : (ac_off + win_blk);
+            // `win_n` OF ZERO MEANS THE RING IS OFF, and then the offset must never wrap.
+            win_idx[adv_slot] <= ((win_n != 5'd0) && ((win_idx[adv_slot] + 5'(img_step)) >= win_n))
+                                 ? 5'd0 : (win_idx[adv_slot] + 5'(img_step));
+            ac_off[adv_slot]  <= ((win_n != 5'd0) && ((win_idx[adv_slot] + 5'(img_step)) >= win_n))
+                                 ? '0 : (ac_off[adv_slot] + ((img_step == 2'd2) ? AW'(2 * win_blk) : AW'(win_blk)));
             // THE COUNTER MOVES HERE AND ONLY HERE, and nothing that writes reads it live: `acc_write_base` took its copy
             // at the start of the walk. A batch needs the step, a single layer always had it, and neither wants it under
             // a write that is still in flight.
@@ -430,8 +451,9 @@ module fwd_engine
             // have been read and thrown away. The moment two images are in flight that argument dies, and the credit that
             // has to replace it is written down in `rtl-plan` 5.68. Nothing enforces it yet, and that is why this build
             // does not overlap anything.
-            acc_region  <= acc_region + 2'd1;                       // two bits, so it wraps at four by itself
-            acc_img_off <= (model_en && acc_region == 2'd3) ? {AW{1'b0}} : (acc_img_off + AW'(ACC_RGN));
+            // THE REGION IS THE ONLY COUNTER AND THE BASE IS DERIVED FROM IT.
+            acc_region[adv_slot]  <= rgn_nxt;
+            acc_img_off[adv_slot] <= AW'(rgn_nxt) * AW'(ACC_RGN);
         end
     end
 
@@ -451,7 +473,7 @@ module fwd_engine
     always_ff @(posedge clk) begin
         if (clr || start) acc_over_q <= 1'b0;
         else if (start && model_en && ((AW'(ACC_RGN) << 2) > AW'(ACC_DEPTH))) acc_over_q <= 1'b1;
-        else if (img_adv && ((acc_img_off + AW'(ACC_RGN)) > AW'(ACC_DEPTH))) acc_over_q <= 1'b1;
+        else if (img_adv && ((AW'(rgn_nxt) * AW'(ACC_RGN)) > AW'(ACC_DEPTH))) acc_over_q <= 1'b1;
     end
     assign acc_over = acc_over_q;
 
@@ -482,7 +504,7 @@ module fwd_engine
     // quietly wrapping onto image zero.
     always_ff @(posedge clk) begin
         if (clr || start)                                 acc_write_base <= '0;
-        else if (run_start && (model_en ? r_last : 1'b1)) acc_write_base <= acc_img_off;
+        else if (run_start && (model_en ? desc_last : 1'b1)) acc_write_base <= acc_img_off[slot];
     end
 
     // THE WALK READS WHERE THE ENGINE WROTE, so the base leaves this block on a wire and not as a live counter. It is the
@@ -584,7 +606,8 @@ module fwd_engine
         // twenty four were wanted. The count is read once per start, so it is on no timing path that matters.
         .clk(clk), .clr(clr), .start(start), .model_en(model_en), .img_n(d_img_n), .desc_last(r_last),
         .ack(run_start), .run_done(run_done), .quiet(quiet),
-        .want(want), .layer(mlayer), .img(), .img_adv(img_adv),
+        .want(want), .layer(mlayer), .img(), .img_adv(img_adv), .slot(slot), .adv_slot(adv_slot),
+        .img_step(img_step),
         .busy(layer_busy), .done(done), .stall(stall));
 
     forward_seq #(.LANES(LANES), .AW(AW)) u_seq (
@@ -599,7 +622,7 @@ module fwd_engine
         // ON the start edge, so a sequencer that latched the live wire there latched the PREVIOUS image's base: measured
         // in `tb_fwd_engine`, the second image wrote up to word five where twenty one was due. `acc_img_off` is already
         // the running image's region on that edge, which is fault 46's rule satisfied by construction and not by a mux.
-        .acc_we(acc_we), .acc_addr(acc_addr), .acc_base(acc_img_off),
+        .acc_we(acc_we), .acc_addr(acc_addr), .acc_base(acc_img_off[slot]),
         .busy(busy), .done(seq_done), .fires(fires), .phase(phase));
 
     lane_array #(.FMT(FMT), .LANES(LANES)) u_lanes (
@@ -627,7 +650,7 @@ module fwd_engine
     // where an image ends.
     acc_store #(.AW(AW), .LANES(LANES), .DEPTH(ACC_DEPTH)) u_bias (
         .clk(clk), .wr_en(bw_en), .wr_addr(bw_addr), .wr_data(bw_data), .rd_en(o_req),
-        .rd_addr(o_addr_in + w_bias_base), .rd_data(bias_rd));
+        .rd_addr(o_addr_in + w_bias_base[slot]), .rd_data(bias_rd));
 
     assign acc_we_seen = acc_we;
 
@@ -640,7 +663,7 @@ module fwd_engine
     end
 
     out_path #(.AW(AW), .LANES(LANES)) u_out (
-        .clk(clk), .clr(clr), .relu_en(w_relu), .req(req_d), .req_addr(o_addr), .bias(bias_rd), .acc(acc_rd),
+        .clk(clk), .clr(clr), .relu_en(w_relu[slot]), .req(req_d), .req_addr(o_addr), .bias(bias_rd), .acc(acc_rd),
         .o_valid(o_valid), .o_addr(o_addr_out), .o_data(o_data));
 
 
@@ -670,7 +693,7 @@ module fwd_engine
     logic                     col_amax_ok, enc_amax_take;
 
     collector #(.LANES(LANES), .BLOCK(BLOCK)) u_col (
-        .clk(clk), .clr(clr | ~w_enc_en), .v_valid(o_valid), .v_data(o_data), .q(col_q), .qs(col_qs),
+        .clk(clk), .clr(clr | ~w_enc_en[slot]), .v_valid(o_valid), .v_data(o_data), .q(col_q), .qs(col_qs),
         .amax(col_amax), .amax_ok(col_amax_ok), .amax_take(enc_amax_take),
         .full(col_full), .start(col_start), .done(enc_done), .send(col_send),
         .groups(col_groups), .drops(enc_drops));
@@ -680,7 +703,7 @@ module fwd_engine
     logic     enc_clip_now;
 
     enc_block #(.FMT(FMT), .LANES(BLOCK)) u_enc (
-        .clk(clk), .clr(clr), .p_exp(w_p_exp), .start(col_start), .up(w_enc_up), .v(col_q), .vs(col_qs),
+        .clk(clk), .clr(clr), .p_exp(w_p_exp[slot]), .start(col_start), .up(w_enc_up[slot]), .v(col_q), .vs(col_qs),
         .amax(col_amax), .amax_ok(col_amax_ok), .amax_take(enc_amax_take),
         .p(enc_p), .scale(enc_scale_now), .clip(enc_clip_now), .nan(), .done(enc_done));
 
@@ -695,7 +718,7 @@ module fwd_engine
     // say whether the groups never arrived or were refused.
     always_ff @(posedge clk) begin
         if (clr)                              enc_groups_q <= 32'd0;
-        else if (o_valid && w_enc_en && !col_full) enc_groups_q <= enc_groups_q + 32'd1;
+        else if (o_valid && w_enc_en[slot] && !col_full) enc_groups_q <= enc_groups_q + 32'd1;
     end
     assign enc_groups = enc_groups_q;
 
@@ -730,7 +753,7 @@ module fwd_engine
             // no run of its own, and freezing the base for it was fault 46b's shape a second time, measured here as a
             // hand fed block landing at address eight while the bench had asked for one thousand.
             if (!enc_pend) run_enc_base <= seq_busy ? run_enc_q
-                                                    : (enc_base + (AW'(acc_region) * AW'(ENC_RGN)));
+                                                    : (enc_base + (AW'(acc_region[slot]) * AW'(ENC_RGN)));
             if (run_start && model_en) enc_idx <= '0;
             if (enc_we) begin
                 enc_pend_q <= 1'b0;
@@ -771,7 +794,7 @@ module fwd_engine
     // value arriving and the encoder finishing. The layer loop reads this to decide when the boundary is quiet, so that
     // gap let the boundary move on with a block still in flight. Measured: the block then landed under the next layer's
     // descriptor, at address nought.
-    assign enc_pend   = enc_pend_q | enc_running | (w_enc_en & (col_full | (col_groups != 2'd0)));
+    assign enc_pend   = enc_pend_q | enc_running | (w_enc_en[slot] & (col_full | (col_groups != 2'd0)));
 
     // THE LANE'S OWN FIRST SUM. The store read back is the accumulator store, which is one stage later. This takes the
     // lane array's output on its first write, so a wrong number here is the lane and a right number here is the store.
