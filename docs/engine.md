@@ -236,6 +236,31 @@ The measured engine agrees with the table. One MNIST image is 913 clocks: layer 
 layer one is 64 and 80, layer two is 16 and 15. The arithmetic totals 865 and the read out 175, so the share is 83 per cent and
 the run costs 1,174 clocks before the software is counted at all.
 
+
+### Where the seconds of one run actually go, build 93
+
+Ten thousand MNIST images take **0.157 s** from the start of the first batch to the last completion. Four parts, and each has
+exactly one fix:
+
+| Part | Seconds | Share | What removes it |
+| :--- | -: | -: | :--- |
+| arithmetic on the lanes | 0.091 | 58 % | more lanes, or a higher clock. Nothing else |
+| the engine idle between layers: read out, encoder drain, boundary | 0.026 | 17 % | the read out moved off the critical path |
+| the processor setting up each of 41 batches | 0.038 | 24 % | a wider image count, so fewer batches |
+| the arm and the poll of the feed | 0.002 | 1 % | the same |
+
+The engine spends 913 clocks of arithmetic and 261 idle clocks on an image, and 1,174 clocks is 11.74 microseconds, so the
+arithmetic share of the run is 78 per cent and the software's 41 batch setups are the other 22.
+
+Read against the table in section 8, the two measurements say the same thing in different units: **the read out is 17 per cent
+of a run here, and on a layer with a reduction depth of sixty four it is 56 per cent of that layer.** Fixing it is worth 0.026 s
+on this model and worth more than twice that on a model built from thin layers.
+
+**The order of work follows from the table, and it is not the order of the shares.** The largest software part is the easiest
+to delete: one transfer carrying the whole test set turns 41 setups into one, which leaves about 0.119 s, or 84,000 images per
+second. Off the critical path, the read out leaves about 0.095 s, or 105,000. Eight lanes then halve the arithmetic, and the
+read out must already be hidden or the thin layers would gain nothing from them.
+
 ## 9. How this document relates to the others
 
 | document | relation |
