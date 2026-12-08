@@ -167,14 +167,26 @@ activations, feeding the data and waiting for the answer, and the register work 
 | register work around each batch | 0.158 | 36 % |
 | **whole run, 10,000 images, 40 batches** | **0.443** | |
 
-**The chip is a fifth of the job.** The register work is the largest part, and it was almost all waste: the bias of the
+**The chip was a fifth of the job.** The register work is the largest part, and it was almost all waste: the bias of the
 three layers was written again before every batch, seventy one register accesses out of about eighty, and the bias never
 changes. The activation copy was waste too: eight megabytes copied out of a buffer that already held them, then flushed,
 once per batch, into a per batch buffer that only existed to give the transfer an address.
 
 Both are fixed in `board/acc10k.py` and neither is a hardware change: one staging buffer of the whole test set filled once,
-the bias written once before the loop, and the feed armed by writing the three registers of the transfer directly. The
-expected wall time is about a quarter of a second, and the next run on the board will say.
+the bias written once before the loop, and each batch fed straight out of that buffer with no copy.
+
+Measured after the change, same bitstream, same answers:
+
+| Part | Before | After |
+| :--- | -: | -: |
+| arithmetic on the chip | 0.091 | 0.091 |
+| copying the activations on the processor | 0.069 | **0.000** |
+| waiting for the chip beyond its arithmetic | 0.034 | 0.028 |
+| register work around each batch | 0.158 | **0.038** |
+| **10,000 images, start to last completion** | **0.443** | **0.157** |
+| logits exact | 120,000 | **120,000** |
+
+The chip is now **58 per cent** of the run and the processing system is 42 per cent, where it was 21 and 79.
 
 **What the second accumulator bank is worth, in the same units.** The idle clocks of the read out are 261 per image, and a
 thousand images of those fits in 0.026 s of the 0.443 s wall. The cross image overlap can hide at most part of that: the

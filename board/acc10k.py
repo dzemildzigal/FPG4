@@ -38,7 +38,18 @@ ENC0_BASE = 892
 N2 = 12
 STRIDE = N2 // 4                  # ADDRESSES per image: twelve words is three addresses of four
 REAL = 10
-BATCH = int(sys.argv[1]) if len(sys.argv) > 1 else 250
+# THE BATCH IS A MULTIPLE OF EIGHT, AND THAT IS NOT A PREFERENCE. One image is 833 bytes of activation window, and the DMA
+# channel refuses to start a transfer whose address is not aligned to eight bytes. The start of a batch is `images * 833`
+# bytes into the staged buffer, so 833 and eight are coprime and the batch size carries the alignment: 248 images is
+# 206,584 bytes, which is eight times 25,823.
+BATCH = int(sys.argv[1]) if len(sys.argv) > 1 else 248
+# HOW MANY IMAGES TO RUN, ZERO FOR ALL OF THEM. The batch size is capped at two hundred and fifty five by the eight bit
+# image count, so a smoke test that runs two batches needs a limit on the images and not on the batch.
+LIMIT = int(sys.argv[2]) if len(sys.argv) > 2 else 0
+
+if BATCH % 8:
+    raise SystemExit("the batch is %d images and it must be a multiple of 8, because one image is 833 bytes and the feed "
+                     "channel needs an eight byte aligned start" % BATCH)
 
 D_IMG_N, D_ACC_WORDS = 0xBC, 0xC0
 DESC_IDX, DESC_DATA = 0x24, 0x28
@@ -61,6 +72,7 @@ S2MM_DMACR, S2MM_DMASR, S2MM_DA, S2MM_LENGTH = 0x30, 0x34, 0x48, 0x58
 # the two register writes it makes, and the activation buffer is ONE buffer now, so the source address is arithmetic.
 MM2S_DMACR, MM2S_DMASR, MM2S_SA, MM2S_LENGTH = 0x00, 0x04, 0x18, 0x28
 per_img = WIN_BLK * 17
+
 
 
 def load_store(path):
@@ -109,9 +121,23 @@ acts = open("act10k.bin", "rb").read()
 N_IMG = wants.shape[0]
 if len(acts) != N_IMG * per_img:
     raise SystemExit("act10k.bin is %d bytes, want %d images of %d" % (len(acts), N_IMG, per_img))
+if 0 < LIMIT < N_IMG:
+    N_IMG = LIMIT
+    acts = acts[:N_IMG * per_img]
+    wants = wants[:N_IMG]
+    labels = labels[:N_IMG]
 if len(desc) != 3:
     raise SystemExit("desc3.txt holds %d entries and the model has three layers" % len(desc))
 
+# THE CHANNELS ARE HALTED BEFORE THE BITSTREAM IS RELOADED, AND THE RELOAD IS NOT OPTIONAL.
+#
+# Two separate facts, both measured today. Loading a bitstream while a transfer is in flight wedges the processing system's
+# AXI port and the recovery is a power cycle, so the channels are halted first and the reload is safe. And a run that was
+# cut short leaves the DMA bridge holding half a packet: the sink stops accepting bytes and every later run reads zeros. That
+# poisoned state survives the register clear, and the only thing that clears it is the bitstream reload. Measured: the same
+# script with the reload removed gave 3 of 120,000 logits exact, with the reload the same script gave 120,000.
+dwr(MM2S_DMACR, 0x0)
+dwr(S2MM_DMACR, 0x0)
 ol = Overlay("fwd.bit", download=True)
 Clocks.fclk0_mhz = 100.0
 print("FCLK0 %.2f MHz, %d images, %d batches of %d" % (Clocks.fclk0_mhz, N_IMG, (N_IMG + BATCH - 1) // BATCH, BATCH))
@@ -128,14 +154,15 @@ print("MEMORY window buffer %d bytes at 0x%08x, result buffer %d bytes at 0x%08x
       % (act_buf.nbytes, act_buf.physical_address, res_buf.nbytes, res_phys))
 act_buf[:] = np.frombuffer(acts, np.uint8)
 act_buf.flush()
-act_phys = act_buf.physical_address
-print("ACTIVATIONS %d bytes staged once at 0x%08x" % (act_buf.nbytes, act_phys))
+print("ACTIVATIONS %d bytes staged once at 0x%08x" % (act_buf.nbytes, act_buf.physical_address))
 
-dwr(S2MM_DMACR, 0x4)
-for _ in range(1000):
-    if drd(S2MM_DMACR) & 0x4 == 0:
-        break
+# NO CORE RESET ANYWHERE. A core reset of one channel stops the other one as well, and that is what hung the first attempt at
+# this run: the S2MM channel went back to halted, nothing wrote the answers to memory, the read out had nowhere to send, and
+# the engine waited for a walk that could not finish. Both channels are only ever asked to run.
+dwr(MM2S_DMACR, 0x1001)
 dwr(S2MM_DMACR, 0x1001)
+print("DMA MM2S 0x%08x / 0x%08x, S2MM 0x%08x / 0x%08x"
+      % (drd(MM2S_DMACR), drd(MM2S_DMASR), drd(S2MM_DMACR), drd(S2MM_DMASR)))
 
 wr(0x04, 2)
 wr(0x04, 0)
@@ -143,6 +170,9 @@ wr(0xB4, 0)
 sb = allocate(shape=(len(store),), dtype=np.uint8)
 sb[:] = np.frombuffer(store, np.uint8)
 sb.flush()
+# THE STORE LOAD GOES THROUGH THE DRIVER'S OWN CHANNEL, as it always has. Writing its three registers by hand put five times
+# the store into the memory: the bridge counted twenty three thousand blocks where the file holds four thousand, which is
+# the one thing this guard exists to catch.
 ol.dma.sendchannel.transfer(sb)
 ol.dma.sendchannel.wait()
 sb.freebuffer()
@@ -157,12 +187,6 @@ print("DESCRIPTORS three, written once")
 # work, and most of it was rewriting constants.
 write_bias(bias)
 print("BIAS %d words, written once" % len(bias))
-wr(0x18, WIN_BASE)
-dwr(MM2S_DMACR, 0x4)
-for _ in range(1000):
-    if drd(MM2S_DMACR) & 0x4 == 0:
-        break
-dwr(MM2S_DMACR, 0x1001)
 
 wr(0xAC, WIN_BASE)
 wr(0xB0, WIN_BLK)
@@ -181,6 +205,9 @@ for start in range(0, N_IMG, BATCH):
     b = min(BATCH, N_IMG - start)
     wr(0x04, 2)
     wr(0x04, 0)
+    # THE CLEAR RESETS THE RING, so its base is written after every clear. It is one access and it was in the loop for a
+    # reason; only the bias left the loop.
+    wr(0x18, WIN_BASE)
     wr(D_IMG_N, b)
     # THE WINDOWS ARE ALREADY IN MEMORY, IN ORDER, FLUSHED ONCE. A batch is a slice of one buffer that was written once,
     # which is the whole point: the processing system touches eight megabytes and then only arms transfers.
@@ -189,10 +216,16 @@ for start in range(0, N_IMG, BATCH):
     dwr(S2MM_DMASR, 0x1000)
     dwr(S2MM_DA, res_phys + start * N2 * 4)
     dwr(S2MM_LENGTH, b * N2 * 4)
+    # A SLICE OF A `PynqBuffer` IS ITSELF A `PynqBuffer` WITH ITS OWN PHYSICAL ADDRESS, measured: a slice at 2500 into a
+    # buffer at 0x1584c000 reports 0x1584c9c4. So the driver's own channel takes the batch straight out of the one staged
+    # buffer and nothing is copied. Writing the three channel registers by hand instead made the transfer never complete,
+    # and the reason was not found: the channel sat with run set and no completion and no error.
+    # THE FEED IS ARMED THROUGH THE DRIVER, AND THE TWO REGISTER WRITES IT MAKES ARE NOT ENOUGH. Writing the start address
+    # and the length by hand never started a transfer: the channel sat with run set, no completion, no error, and the same
+    # three writes through the driver work. What the driver does that is not those two writes was not found, so the driver
+    # keeps the arming and only its sleeping wait was replaced.
     t_a0 = time.time()
-    dwr(MM2S_DMASR, 0x1000)
-    dwr(MM2S_SA, act_phys + start * per_img)
-    dwr(MM2S_LENGTH, b * per_img)
+    ol.dma.sendchannel.transfer(act_buf[start * per_img:(start + b) * per_img])
     t_arm = time.time() - t_a0
     t0 = time.time()
     wr(0x04, 1 | 0x20)
@@ -203,7 +236,18 @@ for start in range(0, N_IMG, BATCH):
                 raise RuntimeError("batch at image %d failed: status 0x%08x, done %08x, ro_sent %d"
                                    % (start, st, rd(0x08), rd(0xE4)))
             break
-        if time.time() - t0 > 30.0:
+        if time.time() - t0 > 20.0:
+            # A HANG MUST NAME ITSELF. Every register that could explain a stopped run is printed, once, and then the script
+            # stops: the engine state, the ring state, the two counters that say the engine was idle, the encoder, and the
+            # feed channel on both sides.
+            print("HANG batch at image %d, %.1f s" % (start, time.time() - t0))
+            print("  S2MM status 0x%08x  MM2S status 0x%08x" % (st, drd(MM2S_DMASR)))
+            print("  engine state 0x%08x, done 0x%08x, ro_sent %d, ro state 0x%08x" % (rd(0x44), rd(0x08), rd(0xE4), rd(0xE0)))
+            print("  ring state 0x%08x, base 0x%08x, blk %d, n %d" % (rd(0xB8), rd(0xAC), rd(0xB0), rd(0xB4)))
+            print("  img_n %d, acc_words %d, idle %d, noreq %d, waited %d" % (rd(0xBC), rd(0xC0), rd(0xC8), rd(0xCC), rd(0xC4)))
+            print("  enc blocks %d, groups %d, drops %d, lost %d, flags 0x%08x, stalls %d"
+                  % (rd(ENC_BLOCKS), rd(ENC_GROUPS), rd(ENC_DROPS), rd(ENC_LOST), rd(ENC_FLAGS), rd(RO_STALLS)))
+            print("  bridge bytes %d, store bytes %d" % (rd(0x4C), rd(0x50)))
             raise RuntimeError("batch at image %d: no completion after %.1f s, status %08x, done %08x, ro_sent %d"
                                % (start, time.time() - t0, st, rd(0x08), rd(0xE4)))
 
@@ -216,7 +260,12 @@ for start in range(0, N_IMG, BATCH):
     # THE FEED IS NO LONGER WAITED ON, SO IT IS CHECKED. The packet's completion implies the data arrived, but a channel that
     # stopped on an error would be silent for every batch after the first, so the status is read once per batch and a fault
     # names the batch it started at.
-    mst = drd(MM2S_DMASR)
+    # THE FEED IS POLLED, NOT SLEPT ON. `sendchannel.wait` sleeps between polls and its granularity was most of the
+    # 0.68 ms a batch that was not arithmetic.
+    for _ in range(2000000):
+        mst = drd(MM2S_DMASR)
+        if mst & 0x1000:
+            break
     if not (mst & 0x1000) or (mst & 0x70):
         raise RuntimeError("the activation feed at image %d: status 0x%08x" % (start, mst))
     t_copy_all += t_copy
@@ -235,6 +284,11 @@ for start in range(0, N_IMG, BATCH):
              (sent_now - sent_mark) - b * STRIDE * 4, clk_batch, t_copy, t_arm, time.time() - t0))
     sent_mark = sent_now
 
+# THE RUN'S OWN WALL, TAKEN HERE AND NOT AT THE PRINT. `wall` used to be measured after the answers had been compared, so
+# it carried the comparison: 120,000 integers through numpy and a Python loop is not the chip, and a report that mixes them
+# reports the wrong machine.
+wall_run = time.time() - t_all
+
 res_buf.invalidate()
 raw = np.asarray(res_buf).astype(np.int64)
 out = np.where(raw & 0x80000000, raw - (1 << 32), raw).reshape(N_IMG, N2)
@@ -249,14 +303,17 @@ for i, j in bad[:8]:
 print("ACCURACY %d of %d correct, %.2f percent" % (hit, done_imgs, 100.0 * hit / done_imgs))
 print("COUNTERS blocks %d, groups %d, drops %d, lost %d, flags 0x%08x, stalls %d"
       % (rd(ENC_BLOCKS), rd(ENC_GROUPS), rd(ENC_DROPS), rd(ENC_LOST), rd(ENC_FLAGS), rd(RO_STALLS)))
-wall = time.time() - t_all
 arith = clk_total / 100e6
-print("TIMING %d clocks of arithmetic, %.1f images per second of arithmetic, %.2f s wall, %.2f s arithmetic"
-      % (clk_total, done_imgs / (clk_total / 100e6), wall, arith))
+print("TIMING %d clocks of arithmetic, %.1f images per second of arithmetic, %.3f s from the start of the first batch "
+      "to the last completion, of which %.3f s is arithmetic, %.1f images per second overall"
+      % (clk_total, done_imgs / (clk_total / 100e6), wall_run, arith, done_imgs / wall_run))
 # WHERE THE WALL TIME GOES. Three parts are measured directly and the fourth is the rest, which is the processing
 # system setting up each batch: about ninety register accesses per batch through a memory mapped window.
-print("SPLIT wall %.3f s: arithmetic %.3f, copying the activations %.3f, feeding and waiting %.3f, register work %.3f"
-      % (wall, arith, t_copy_all, t_fed_all, wall - arith - t_copy_all - t_fed_all))
+# THE PARTS ADD UP, AND THE ARITHMETIC IS INSIDE THE WAIT. `t_fed_all` is the time from arming a batch to its completion,
+# which contains the run itself, so the arithmetic is not added again: what is left of the wait is the latency of the arm
+# and the poll, and what is left of the run is the register work of setting up the next batch.
+print("SPLIT run %.3f s = arithmetic %.3f + waiting beyond it %.3f + register work %.3f + copy %.3f"
+      % (wall_run, arith, t_fed_all - arith, wall_run - t_fed_all - t_copy_all, t_copy_all))
 print("")
 print("1 FULL TEST SET %s" % ("PASS, every logit exact and %d of %d classified correctly" % (hit, done_imgs)
                                if bad.shape[0] == 0 else "FAIL, %d logits differ" % bad.shape[0]))

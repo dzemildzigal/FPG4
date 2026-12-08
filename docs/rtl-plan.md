@@ -4329,3 +4329,31 @@ it.
 
 **The second output bank is not worth building.** It buys eighteen clocks an image, one and a half per cent. The walk bought
 a hundred and four, eight per cent, and cost no memory at all.
+
+### Two faults in the processing system's own harness, and the batch size that follows from one image
+
+**Fault 27: a core reset of one DMA channel stops the other.** The write path had been armed through the driver, and the
+read path was going to be armed by writing its registers. A reset of the write channel was added first, to start from a known
+state. That reset halts the read channel as well: nothing ever wrote the answers to memory, the read out had nowhere to send,
+and the engine waited for a walk that could not finish. Silicon printed `ro_sent 132` of 140 for one image, the read channel
+halted with run clear, and the engine's state register sitting in the last layer. The reset is gone from the run path and the
+rule is: **a channel is started after a bitstream load and never reset in the middle of a session.**
+
+**Fault 28: a run cut short poisons the bridge, and only a bitstream load clears it.** The same script, with the bitstream
+load removed because the board was already loaded, gave **3 of 120,000 logits exact**. The same script with the load put back
+gave 120,000. The clear at the start of a run resets the registers and does not reset the DMA bridge: a bridge left holding
+half a packet stops accepting bytes, every later activation window stays empty, and the answers come back as the bias alone,
+which is what the tiny values in the dump were. The rule: **halt both channels, load the bitstream, then start both channels.**
+Halting first is what makes the load safe, because a bitstream load under an armed channel wedges the processing system and
+the recovery is a power cycle.
+
+**And the batch must be a multiple of eight images.** One image is 833 bytes of activation window, and the feed channel
+refuses to start a transfer whose address is not aligned to eight bytes. A batch starts at `images * 833` bytes into the
+staged buffer, so 833 carries nothing and the batch size carries the alignment. The batch is 248 images, which is
+206,584 bytes, or eight times 25,823. The script refuses any other size instead of running slowly.
+
+**What is left, measured, in seconds of a 0.157 s run.** The arithmetic is 0.091 and cannot shrink. Register work is 0.038
+for 41 batches, which is about one millisecond of the processor per batch: 41 batches are forced by the descriptor's image
+count, which is eight bits wide. The wait beyond the arithmetic is 0.028, which is the arm and the poll. The cross image
+overlap, the second accumulator bank, is worth 0.011 of this run. **The next real number is the eight bit image count**: a
+sixteen bit field would let one transfer carry the whole test set and make 0.038 seconds of register work disappear.
