@@ -96,6 +96,7 @@ module axil_regs
     input  logic [31:0] enc_lost,
     input  logic [31:0] ro_stalls,
     input  logic        enc_pend_w,  // is a finished block waiting for the write port
+    input  logic        acc_over,    // sticky, the batch does not fit the accumulator store: `0xF0` bit 1
     output logic        eng_clr,
     input  logic        busy,
     input  logic        done,
@@ -471,7 +472,9 @@ module axil_regs
         else if (ar_addr_q == 8'h78)      s_axil_rdata = {clr_pulses, start_pulses, tick_eng[7:0], tick_top[7:0]};
         else if (ar_addr_q == 8'h7C)      s_axil_rdata = first_fire;
         else if (ar_addr_q == 8'hEC)      s_axil_rdata = enc_blocks;
-        else if (ar_addr_q == 8'hF0)      s_axil_rdata = {8'd0, enc_drops[7:0], enc_clips[7:0], 7'd0, enc_pend_w};
+        // BIT 1 IS THE STORE OVERFLOW FLAG. The word had seven spare bits between the pend flag and the clip count, and a
+        // batch that does not fit its store is exactly the kind of thing that must be readable and not inferred.
+        else if (ar_addr_q == 8'hF0)      s_axil_rdata = {8'd0, enc_drops[7:0], enc_clips[7:0], 6'd0, acc_over, enc_pend_w};
         else if (ar_addr_q == 8'h90)      s_axil_rdata = ro_stalls;
         else if (ar_addr_q == 8'hF4)      s_axil_rdata = enc_drops;
         else if (ar_addr_q == 8'hF8)      s_axil_rdata = enc_groups;

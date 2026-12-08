@@ -177,6 +177,8 @@ module fwd_top
     logic [7:0]    layer_stall;                  // clocks the layer boundary waited, saturating
     logic          img_done;                     // one clock per finished image, for the ring
     logic          batch_done;                   // one clock per finished batch, which starts the read out
+    logic [AW-1:0] e_acc_base;                   // where this image's answers are: the walk reads this
+    logic          e_acc_over;                   // sticky, the batch does not fit the accumulator store
 
     // THE RUN VALUES. In model mode each of these comes from the descriptor entry of the layer being run. In single
     // layer mode it comes from the register the processing system wrote, which is the behaviour every existing bench
@@ -217,6 +219,7 @@ module fwd_top
         .start(start), .relu_en(relu_en), .enc_en(enc_en), .enc_up(enc_up), .enc_base(enc_base),
         .enc_blocks(enc_blocks), .enc_clips(enc_clips), .enc_drops(enc_drops),
         .enc_groups(enc_groups), .enc_lost(enc_lost), .ro_stalls(ro_stalls), .enc_pend_w(enc_pend_w),
+        .acc_over(e_acc_over),
         .eng_clr(eng_clr), .busy(busy), .done(done), .acc_we_seen(acc_we_seen), .fires(fires), .phase(phase),
         .st_we(st_we), .st_addr(st_addr), .st_data(st_data),
         .o_req(o_req), .o_addr(o_addr), .o_data(o_data), .o_valid(o_valid), .words_loaded(words_loaded),
@@ -337,6 +340,7 @@ module fwd_top
     out_stream #(.AW(AW), .LANES(LANES)) u_out (
         .clk(clk), .clr(clr),
         .start(ro_start), .img_n(model_en ? 16'd1 : img_n), .acc_words(e_acc_words), .ends_packet(ro_tlast),
+        .base(model_en ? e_acc_base : {AW{1'b0}}),
         .stall(enc_hold), .stalls(ro_stalls),
         .o_req(ro_req), .o_addr(ro_addr), .o_addr_in(ro_addr_in), .o_valid(o_valid), .o_data(o_data),
         .m_valid(out_mvalid), .m_data(m_axis_result_tdata), .m_last(m_axis_result_tlast),
@@ -351,6 +355,7 @@ module fwd_top
         // ONE FINISHED RUN RELEASES ONE WINDOW. The bridge may then refill it, because the engine is done with it.
         .win_base(win_base), .win_blk(win_blk), .win_n(win_n), .win_start(img_done),
         .d_img_n(img_n), .run_done(run_done), .img_done(img_done), .batch_done(batch_done), .d_acc_words(acc_words),
+        .acc_base_o(e_acc_base), .acc_over(e_acc_over),
         .model_en(model_en), .desc_last(desc_q.last), .d_bias_base(e_bias_base),
         .quiet(quiet_w), .mlayer(mlayer), .stall(layer_stall),
         .win_credits(win_credits), .win_w(win_w), .win_bcnt(win_bcnt), .wait_cycles(wait_cycles),

@@ -61,6 +61,8 @@ module tb_img_batch;
   desc_t        desc_q;
 
   logic         model_en = 1'b1;
+  logic [AW-1:0] acc_base_w;   // where the engine says this image's answers are
+  logic          acc_over_w;   // sticky: the batch does not fit the accumulator store
   logic [7:0]   e_kb, e_n, e_m;
   logic [AW-1:0] e_ac, e_wc, e_bias, e_acc_words;
   logic signed [8:0] e_p_exp;
@@ -130,6 +132,7 @@ module tb_img_batch;
     .words_loaded(words_loaded),
     .d_kb(e_kb), .d_n(e_n), .d_m(e_m), .d_ac_base(e_ac), .d_wc_base(e_wc), .d_p_exp(e_p_exp),
     .d_img_n(img_n_tb), .d_acc_words(e_acc_words),
+    .acc_base_o(acc_base_w), .acc_over(acc_over_w),
     .model_en(model_en), .desc_last(e_last), .d_bias_base(e_bias), .quiet(quiet),
     .run_done(run_done), .img_done(img_done), .batch_last_img(batch_last_img), .mlayer(mlayer), .stall(layer_stall),
     .relu_en(e_relu), .enc_en(enc_en), .enc_up(enc_up), .enc_base(enc_base_w),
@@ -185,6 +188,7 @@ module tb_img_batch;
   assign quiet = (ro_flush == 2'd0) && !enc_pend_w && !enc_hold_w;
 
   assign ro_start = run_done;
+
   assign ro_tlast = e_last && batch_last_img;
 
   assign o_req     = ro_busy ? ro_req : 1'b0;
@@ -194,6 +198,11 @@ module tb_img_batch;
   out_stream #(.AW(AW), .LANES(LANES)) u_out (
     .clk(clk), .clr(clr),
     .start(ro_start), .img_n(16'd1), .acc_words(e_acc_words), .ends_packet(ro_tlast),
+    // THE WALK READS THE REGION THE ENGINE WROTE, and this file is a MODEL MODE join, so the base moves with the image:
+    // it cycles over four regions as `(image mod 4) * acc_words`. It was tied to zero before the region ring existed, and
+    // tied to zero it now reads image nought's words for every image, which this bench reports as image one answering
+    // image nought's value.
+    .base(acc_base_w),
     .stall(enc_hold_w), .stalls(ro_stalls),
     .o_req(ro_req), .o_addr(ro_addr), .o_addr_in(ro_addr_in), .o_valid(o_valid), .o_data(o_data),
     .m_valid(m_valid), .m_data(m_data), .m_last(m_last), .m_ready(m_ready),
@@ -201,6 +210,23 @@ module tb_img_batch;
 
   // ------------------------------------------------------------------ the checks
   int checks = 0, fails = 0;
+  int walk_no = 0;   // which walk this is, for the region check
+  int base_bad = 0;
+
+  // THE REGION THE ENGINE HANDS THE WALK, CHECKED WALK BY WALK. Four regions of `acc_words`, in order, wrapping: a base
+  // that stopped stepping puts every image on image nought's words, and a base that stepped past four writes outside the
+  // store. Both look like wrong answers later and like nothing at all here unless it is counted.
+  always @(posedge clk) begin
+    if (!clr && ro_start) begin
+      checks++;
+      if (int'(acc_base_w) !== ((walk_no % 4) * int'(e_acc_words))) begin
+        base_bad++;
+        if (base_bad <= 4) $display("FAIL IMG_BATCH: walk %0d started at base %0d, want %0d",
+                                    walk_no, int'(acc_base_w), (walk_no % 4) * int'(e_acc_words));
+      end
+      walk_no <= walk_no + 1;
+    end
+  end
 
   task automatic chk(input string what, input int got, input int want_v);
     checks++;

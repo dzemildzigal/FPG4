@@ -314,6 +314,13 @@ print("LOGITS %d of %d values exact, %d wrong" % (out[:done_imgs].size - bad.sha
 for i, j in bad[:8]:
     print("  image %d column %d: got %d, Python says %d" % (i, j, out[i, j], wants[i, j]))
 print("ACCURACY %d of %d correct, %.2f percent" % (hit, done_imgs, 100.0 * hit / done_imgs))
+# THE HIGHEST ADDRESS THE ENGINE WROTE, WHICH IS THE REGION RING'S OWN NUMBER. Four regions of `acc_words` means it must
+# read `4 * acc_words - 1`, and thirty five for the three layer fixture whose `acc_words` is twelve. Read from the fabric
+# and not inferred from the answers: a ring that had stopped stepping would still give exact logits while every image
+# overwrote image nought's words, and only this number would show it.
+acc_st = rd(0x74)
+print("STORE highest written address %d, writes %d, fires %d"
+      % ((acc_st >> 22) & 0x3FF, (acc_st >> 14) & 0xFF, (acc_st >> 6) & 0xFF))
 print("COUNTERS blocks %d, groups %d, drops %d, lost %d, flags 0x%08x, stalls %d"
       % (rd(ENC_BLOCKS), rd(ENC_GROUPS), rd(ENC_DROPS), rd(ENC_LOST), rd(ENC_FLAGS), rd(RO_STALLS)))
 arith = clk_total / 100e6

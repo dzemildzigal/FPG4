@@ -129,10 +129,14 @@ module tb_fwd_engine
       ref_amax = w;
   end
 
+  logic [AW-1:0] acc_base_w;   // where the engine says this image's answers are
+  logic          acc_over_w;
+
   fwd_engine #(.AW(AW), .DEPTH(DEPTH), .LANES(LANES)) dut (
       .clk(clk), .clr(clr), .s_valid(s_valid), .s_block(s_block), .s_scale(s_scale), .s_ready(s_ready), .base_addr(base_addr),
       .words_loaded(words_loaded), .d_kb(d_kb), .d_n(d_n), .d_m(d_m), .d_ac_base(d_ac_base),
       .d_wc_base(d_wc_base), .d_p_exp(P_EXP_CASE), .d_img_n(d_img_n), .run_done(run_done), .d_acc_words(acc_words),
+      .acc_base_o(acc_base_w), .acc_over(acc_over_w),
       // THE LAYER WALK IS OFF IN THIS BENCH, and it has to be NAMED OFF. An unconnected input port reads X, and an X on
       // `quiet` or on `desc_last` would show up as a mysterious stall rather than as a missing connection.
       .model_en(1'b0), .desc_last(1'b0), .d_bias_base('0), .quiet(1'b1), .img_done(), .mlayer(), .stall(),
@@ -352,7 +356,8 @@ module tb_fwd_engine
       accw_p3  = acc_writes;
       runs_p3  = run_pulses;
       rc_p3    = run_count;     // the runs already recorded, so the two automatic runs are rc_p3 and rc_p3+1
-      maxaddr_p3 = acc_stats_dbg[31:24];
+      // THE HIGHEST ADDRESS IS TEN BITS NOW (`rtl-plan` 5.70): eight bits folded address sixteen onto nought.
+      maxaddr_p3 = acc_stats_dbg[31:22];
     end
 
     // ------------------------------------------------------------------ 4 the read back
@@ -466,10 +471,10 @@ module tb_fwd_engine
       // before it, which is why only the last image of a stream could ever be checked.
       checks += 1;
       $display("NOTE %s accumulator address: highest was %0d after one image, %0d after two with eight words per image",
-               NAME, maxaddr_p3, acc_stats_dbg[31:24]);
-      if (acc_stats_dbg[31:24] !== (maxaddr_p3 + 8)) begin
+               NAME, maxaddr_p3, acc_stats_dbg[31:22]);
+      if (acc_stats_dbg[31:22] !== (maxaddr_p3 + 8)) begin
         fails++;
-        $display("FAIL %s: the second image wrote up to word %0d, want %0d", NAME, acc_stats_dbg[31:24],
+        $display("FAIL %s: the second image wrote up to word %0d, want %0d", NAME, acc_stats_dbg[31:22],
                  maxaddr_p3 + 8);
       end
       d_img_n = 16'd1;

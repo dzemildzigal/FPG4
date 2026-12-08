@@ -41,6 +41,10 @@ module out_stream
     input  logic                    start,          // one clock pulse: stream `img_n * acc_words` addresses
     input  logic [15:0]             img_n,          // images the last run produced, zero means none
     input  logic [AW-1:0]           acc_words,      // addresses one image uses
+    // WHERE THIS IMAGE'S ANSWERS ARE. The engine owns the region ring and hands the walk the base it wrote with, so the
+    // rule that decides where an answer lives exists in one block and not two. In one layer mode the base is zero and the
+    // walk is flat over the whole batch, which is what it always did.
+    input  logic [AW-1:0]           base,
     // DOES THIS WALK END THE TRANSFER. `tlast` marks the last word of the last image of the batch, and only that word
     // may carry it. Model mode walks ONE IMAGE PER LAYER, so the walk that ends the batch is the last layer's walk of
     // the last image: `fwd_top` knows which one that is and says so here, and this block latches it at `start` so the
@@ -180,7 +184,7 @@ module out_stream
                         words  <= acc_words;
                         w_left <= acc_words;
                         left   <= (img_n == 16'd0) ? 16'd1 : img_n;
-                        addr  <= '0;
+                        addr  <= base;
                         addr_in <= '0;
                         lane  <= '0;
                         last_packet <= ends_packet;

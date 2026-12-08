@@ -33,6 +33,9 @@ module tb_out_stream
   logic          start = 1'b0;
   logic [15:0]   img_n = 16'(NIMG);
   logic [AW-1:0] acc_words = AW'(WORDS);
+  // WHERE THE WALK STARTS. The engine owns the region ring and hands the walk a base; this bench proves the walk uses it
+  // and does not walk from zero regardless.
+  logic [AW-1:0] base = '0;
 
   logic                    o_req;
   logic [AW-1:0]           o_addr;
@@ -53,6 +56,7 @@ module tb_out_stream
 
   out_stream #(.AW(AW), .LANES(LANES)) dut (
       .clk(clk), .clr(clr), .start(start), .stall(stall_in), .stalls(stalls_w), .img_n(img_n), .acc_words(acc_words),
+      .base(base),
       // THIS WALK ENDS THE PACKET. One start walks every image of this case, so the last word of the last image is the
       // last word of the transfer, which is the tie the bench used to get for free. An unconnected input here is a hole
       // and it made `tlast` unknown: measured, four failures and a walker that never stopped.
@@ -106,7 +110,9 @@ module tb_out_stream
       int want_addr, want_lane;
       for (int h = 0; h < 2; h++) begin
         automatic logic [31:0] w = m_data[32*h +: 32];
-        want_addr = nwords / LANES;       // in lane order: four words per address
+        // THE BASE IS PART OF THE ANSWER'S ADDRESS, so it is part of what the monitor expects: a run whose region starts
+        // at three reads addresses three upward, and the responder answers ten times the address it was asked for.
+        want_addr = int'(base) + nwords / LANES;
         want_lane = nwords % LANES;
         checks++;
         if (w !== (32'(want_addr) * 32'd10 + 32'(want_lane))) begin
@@ -150,10 +156,27 @@ module tb_out_stream
   // cannot say whether the walker asked for an address twice or skipped one, because a repeat makes it slower and a skip
   // makes it faster. This counts the requests and compares them with the addresses the walk owes.
   int   reqs = 0;
+  // THE ORDINAL IS PER WALK AND NOT PER BENCH. `do_run` starts a second walk to count stalls, and counting that walk's
+  // requests against the first walk's ordinal reported sixteen requests for fifteen addresses with address nought wanted
+  // where fifteen was owed. A counter that resets on `start` measures the walk it belongs to.
+  int   ord = 0;
   logic req_d = 1'b0;
   always @(posedge clk) begin
     req_d <= o_req;
-    if (!clr && o_req && !req_d) reqs <= reqs + 1;
+    if (clr || start) ord <= 0;
+    else if (o_req && !req_d) ord <= ord + 1;
+    if (!clr && o_req && !req_d) begin
+      reqs <= reqs + 1;
+      // THE ADDRESS OF THIS REQUEST IS THE BASE PLUS ITS ORDINAL. A walk that ignored its base would ask for nought
+      // upward, which is the fault this check exists for: on silicon the answers live in the engine's region and a walk
+      // from zero reads another image's words.
+      checks++;
+      if (o_addr !== (base + AW'(ord))) begin
+        fails++;
+        if (fails <= 8) $display("FAIL %s: request %0d of this walk asked for address %0d, want %0d (base %0d)",
+                                 NAME, ord, o_addr, base + AW'(ord), base);
+      end
+    end
   end
 
   // ------------------------------------------------------------------ one whole walk, at one channel latency
@@ -235,6 +258,10 @@ module tb_out_stream
     // THEN CORRECTNESS UNDER BACK PRESSURE, with no rate bound: refusing two clocks in seven makes any rate bound a
     // statement about the consumer and not about the walk. What must hold here is that no word is lost and none repeats.
     do_run(2, 14, 1, "backpressure");
+    // A NONZERO BASE, which is the region ring's contract with the walk.
+    base = AW'(3);
+    do_run(2, 11, 0, "offset region");
+    base = '0;
 
     if (fails == 0) $display("OUT_STREAM PASS: %0d checks, 0 failures", checks);
     else            $display("OUT_STREAM FAIL: %0d checks, %0d failures", checks, fails);

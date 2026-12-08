@@ -5086,3 +5086,76 @@ move, so the per address cost is independent of the stream width in both directi
 and 70 registers, and 0.171 ns of the worst slack. It is kept because it is cheaper on the stream, not because it is the
 fix: the beat count halved, which halves the stream's occupancy and leaves more of the DMA's bandwidth for the four image
 interleave that 5.68 plans. **The walk's five clocks are latency, and step 3 hides them rather than shaving them.**
+
+## 5.70 EACH IMAGE GETS ITS OWN WORDS IN THE STORE. THE REGION RING. BUILD 99. 2026-12-08
+
+**What this build is for, stated so nobody reads it as a speed change: it is not one.** It is the permission the next build
+spends. Build 100 puts two images in flight, and two images in flight cannot share one region of the accumulator store.
+
+**The refusal this removes.** `acc_write_base` was pinned to zero in model mode:
+
+    acc_write_base <= model_en ? {AW{1'b0}} : acc_img_off;
+
+That was sound only while the read out ran after every layer of every image and emptied the store between them. Single layer
+mode had stepped the base since build 90 — the step, the counter and the flat walk over `img_n * acc_words` addresses all
+existed and all worked. **Model mode was the only thing refusing the step.** So this build removes a refusal, adds the wrap
+that a long batch needs, and hands the walk the base the engine wrote with instead of letting it start at zero.
+
+**Four regions, and the pointer wraps at the fourth.** The store is `ACC_DEPTH` words, a thousand and twenty four, and a
+batch is ten thousand images: they cannot all have a region and must not. `acc_region` is two bits and wraps by itself;
+`acc_img_off` returns to zero when it would step past the fourth region.
+
+**The wrap is safe today because the walk is serial, and that argument dies in the next build.** Image i's three walks all
+finish, and the layer loop waits for them (`quiet`), before image i plus one starts arithmetic. So the words image i plus
+four writes have been read and thrown away. Nothing enforces that ordering except the serial loop. Build 100 replaces it with
+a credit per region, and until that credit exists **two images in flight on four regions is a race.**
+
+**A batch that does not fit its store now says so.** `0xF0` bit 1 is sticky and reads one when four regions of `acc_words`
+cannot fit. Before this, an oversized batch wrapped onto image zero and the answers were wrong with nothing to say why.
+
+| Change | File |
+| :--- | :--- |
+| `acc_write_base <= acc_img_off` in both modes, `acc_region` wrapping at four | `engine/fwd_engine.sv` |
+| `acc_base_o` and `acc_over` out of the engine, `base` into the walk | `engine/fwd_engine.sv`, `top/fwd_top.sv` |
+| the walk starts at `base` and not at zero | `stream/out_stream.sv` |
+| `0xF0` bit 1 is the store overflow flag | `registers/axil_regs.sv` |
+
+**The measurement.**
+
+| Reading | Build 98 | Predicted 99 | **Build 99** |
+| :--- | -: | -: | -: |
+| clocks of arithmetic `0xA8` | 8,810,000 | 8,810,000 | **8,810,000** |
+| wall, ten thousand images in one transfer | 0.115 s | 0.115 s | **0.115 s** |
+| images per second | 87,234 | 87,234 | **87,311** (same run, jitter) |
+| the split | 0.088 + 0.025 + 0.001 | the same | **0.088 + 0.025 + 0.001 + 0.000** |
+| logits exact | 120,000 of 120,000 | 120,000 | **120,000 of 120,000** |
+| the twenty shape sweep | `1.0000*(N/4)*(K/16) + 7` | the same | **identical, residual 0.00, read out 5.000 and 6.9** |
+| worst slack | +0.637 ns | positive | **+0.533 ns** |
+| LUT6 / FF / BRAM / DSP | 10,394 / 10,348 / 31 / 0 |  | **10,417 / 10,354 / 31 / 0** |
+
+**The prediction held exactly: no clock moved and no answer moved.** That is what "the wrap added no state" means, and it is
+the falsifier working as written. The cost is 23 LUTs, 6 registers and 0.104 ns of slack, for two bits of region counter,
+one twelve bit add, one compare and one flag.
+
+**Where the ring is proven, and where it is not.** `tb_img_batch` is a model mode join at the consumer's size: two hundred
+and sixty images in one run, one walk per image, and a check that the base the engine hands the walk is `(walk mod 4) *
+acc_words` every time. That is 260 checks and it is the direct proof. On silicon the proof is indirect but decisive: a walk
+that read the wrong region returns another image's logits, and ten thousand images over four wrapping regions came back
+**120,000 of 120,000 exact**.
+
+**Fault 40, which the silicon run found in my own instrumentation.** I predicted the store's highest written address would
+read thirty five. It read **twenty four**. The counter was eight bits wide and compared `acc_addr[7:0]`, so it folded address
+sixteen onto address nought: with four regions of twelve words, an address of forty seven was reported as a number that
+cannot be told apart from region two. **The fault was in the reading and not in the ring**, and the ring's own bench had
+already proven the sequence. Rule: **a diagnostic must be at least as wide as the quantity it measures.** The field is ten
+bits now, `acc_stats` is packed `{max[9:0], writes[7:0], fires[7:0], 6'd0}`, and the driver prints all three. The correct
+prediction is **forty seven**, and the next build measures it.
+
+**Faults of mine on the way, all caught locally.**
+
+| Symptom | Cause |
+| :--- | :--- |
+| 1,042 failures, every word zero | `base` unconnected in two join benches: an unconnected input is X, not nought |
+| "request 15 asked for address 0, want 15" | the bench's request ordinal counted across two walks, so the second walk was checked against the first's |
+| "word 0 got 30 want 0" | the base is part of the answer's address, and I left it out of the monitor's model |
+| image one answering image nought's value | `tb_img_batch` still tied `base` to zero — **the join bench doing its job**, because the join is exactly what changed |

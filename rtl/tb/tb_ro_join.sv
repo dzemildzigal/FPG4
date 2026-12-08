@@ -132,12 +132,16 @@ module tb_ro_join
   assign enc_en     = e_enc;
   assign enc_up     = e_up;
 
+  logic [AW-1:0] acc_base_w;   // where the engine says this image's answers are
+  logic          acc_over_w;
+
   fwd_engine #(.AW(AW), .DEPTH(DEPTH), .LANES(LANES)) dut (
     .clk(clk), .clr(clr),
     .s_valid(s_valid), .s_block(s_block), .s_scale(s_scale), .s_ready(s_ready), .base_addr(base_addr),
     .words_loaded(words_loaded),
     .d_kb(e_kb), .d_n(e_n), .d_m(e_m), .d_ac_base(e_ac), .d_wc_base(e_wc), .d_p_exp(e_p_exp),
     .d_img_n(img_n_tb), .d_acc_words(e_acc_words),
+    .acc_base_o(acc_base_w), .acc_over(acc_over_w),
     .model_en(model_en), .desc_last(e_last), .d_bias_base(e_bias), .quiet(quiet),
     .run_done(run_done), .img_done(img_done), .batch_last_img(batch_last_img), .mlayer(mlayer), .stall(layer_stall),
     .relu_en(e_relu), .enc_en(enc_en), .enc_up(enc_up), .enc_base(enc_base_w),
@@ -219,6 +223,8 @@ module tb_ro_join
   out_stream #(.AW(AW), .LANES(LANES)) u_out (
     .clk(clk), .clr(clr),
     .start(ro_start), .img_n(16'd1), .acc_words(e_acc_words), .ends_packet(ro_tlast),
+    // THE WALK READS THE REGION THE ENGINE WROTE. A dead connection here is an unknown address and nought on the stream.
+    .base(acc_base_w),
     .stall(enc_hold_w), .stalls(ro_stalls),
     .o_req(ro_req), .o_addr(ro_addr), .o_addr_in(ro_addr_in), .o_valid(o_valid), .o_data(o_data),
     .m_valid(m_valid), .m_data(m_data), .m_last(m_last), .m_ready(m_ready),

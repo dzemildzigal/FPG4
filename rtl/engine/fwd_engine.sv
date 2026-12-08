@@ -80,6 +80,8 @@ module fwd_engine
     input  logic                    quiet,       // the way out and the encoder hold nothing. Built in `fwd_top`
     output logic                    run_done,    // one clock per finished run, for the ring
     output logic                    img_done,    // one clock per finished image, for the ring's window release
+    output logic [AW-1:0]           acc_base_o,  // where this image's answers are, for the read out walk
+    output logic                    acc_over,    // sticky: this batch does not fit the store
     output logic                    batch_done,  // one clock per finished BATCH, the only thing that may start a read out
     // THE WALK IS THE LAST IMAGE OF THE BATCH, as a level, for the walk that is running now. `img_cnt` counts images
     // finished, and it is only ever advanced by the LAST layer of an image, so during the last layer's walk of image i
@@ -293,6 +295,7 @@ module fwd_engine
     logic [AW-1:0] ac_off;
     logic [AW-1:0] ac_base_eff;
     logic [AW-1:0] acc_img_off;
+    logic [1:0]    acc_region;       // which of the four regions the current image owns, wrapping
     logic          img_adv;
     logic          layer_busy;
 
@@ -355,15 +358,46 @@ module fwd_engine
             win_idx     <= 5'd0;
             ac_off      <= '0;
             acc_img_off <= '0;
+            acc_region  <= 2'd0;
         end else if (img_adv) begin
             win_idx     <= ((win_idx + 5'd1) == win_n) ? 5'd0 : (win_idx + 5'd1);
             ac_off      <= ((win_idx + 5'd1) == win_n) ? '0 : (ac_off + win_blk);
             // THE COUNTER MOVES HERE AND ONLY HERE, and nothing that writes reads it live: `acc_write_base` took its copy
             // at the start of the walk. A batch needs the step, a single layer always had it, and neither wants it under
             // a write that is still in flight.
-            acc_img_off <= acc_img_off + r_acc_words;
+            // FOUR REGIONS IN MODEL MODE, AND THE POINTER WRAPS AT THE FOURTH. The store holds `ACC_DEPTH` words, which is
+            // a hundred and two regions of twelve, and a batch is two hundred and sixty images, so the images cannot all
+            // have their own region and must not: the wrap is what lets the batch be longer than the store.
+            //
+            // THE WRAP IS SAFE TODAY BECAUSE THE WALK IS SERIAL. Image i's three walks all finish, and the layer loop
+            // waits for them (`quiet`), before image i plus one starts arithmetic. So the words image i plus four writes
+            // have been read and thrown away. The moment two images are in flight that argument dies, and the credit that
+            // has to replace it is written down in `rtl-plan` 5.68. Nothing enforces it yet, and that is why this build
+            // does not overlap anything.
+            acc_region  <= acc_region + 2'd1;                       // two bits, so it wraps at four by itself
+            acc_img_off <= (model_en && acc_region == 2'd3) ? {AW{1'b0}} : (acc_img_off + r_acc_words);
         end
     end
+
+    // DOES THE BATCH FIT? Two questions, one per mode, and the answer is sticky so the processing system reads it at the
+    // end of the run instead of having to catch it on the clock it happened.
+    //
+    //   model mode  four regions of `acc_words` must fit, or the wrap lands on a region that is still being read
+    //   one layer   every image gets its own region, and the `img_adv` clause below catches the image that would not fit
+    //
+    // NO MULTIPLY. `img_n * acc_words` is two variables and the synthesiser builds a DSP48 for it, which the rule forbids;
+    // the per image test is one add against the end of the store and it catches the same thing one image later, before
+    // anything is written.
+    //
+    // `ACC_DEPTH` is the accumulator store's depth. Without this flag an oversized batch wraps and the answers are wrong
+    // with nothing to say why, which is the fault class this project has paid for most often.
+    logic acc_over_q;
+    always_ff @(posedge clk) begin
+        if (clr || start) acc_over_q <= 1'b0;
+        else if (start && model_en && ((r_acc_words << 2) > AW'(ACC_DEPTH))) acc_over_q <= 1'b1;
+        else if (img_adv && ((acc_img_off + r_acc_words) > AW'(ACC_DEPTH))) acc_over_q <= 1'b1;
+    end
+    assign acc_over = acc_over_q;
 
     // THE IMAGES FINISHED INSIDE THIS RUN, counted where the answer slot needs it.
     logic [15:0] img_cnt;
@@ -381,14 +415,23 @@ module fwd_engine
     // uses one value that cannot move under it, and the live counter is free to step whenever it likes.
     logic [AW-1:0] acc_write_base;
 
-    // IN MODEL MODE THE BASE IS ZERO, AND THAT IS NOT THE OLD BUG COMING BACK. The read out runs after EVERY walk, so the
-    // store is emptied between images and every image may use address zero. A base that moved would put image i's answers
-    // where nothing reads them. Single layer mode keeps the step, because there the processing system reads once at the
-    // end and every image needs its own slot.
+    // MODEL MODE STEPS THE BASE NOW, AND THAT IS THE CHANGE THIS BUILD IS. It used to pin the base to zero, which was
+    // sound while the walk ran after every layer of every image: the store was emptied between images, so every image could
+    // use address zero. It is not sound the moment two images are in flight, because image two's layer zero would land on
+    // the words image one's walk is reading. The step was already built and already correct for single layer mode; model
+    // mode was the only thing refusing it.
+    //
+    // A BATCH IS NOW LIMITED BY THE STORE AND NOT BY NOTHING: `img_n * acc_words` must fit, which is `acc_img_off` plus one
+    // region. The flag is sticky and readable in `0xF0` bit 9, so a batch that is too big for the store says so instead of
+    // quietly wrapping onto image zero.
     always_ff @(posedge clk) begin
         if (clr || start)                                 acc_write_base <= '0;
-        else if (run_start && (model_en ? r_last : 1'b1)) acc_write_base <= model_en ? {AW{1'b0}} : acc_img_off;
+        else if (run_start && (model_en ? r_last : 1'b1)) acc_write_base <= acc_img_off;
     end
+
+    // THE WALK READS WHERE THE ENGINE WROTE, so the base leaves this block on a wire and not as a live counter. It is the
+    // value the last walk used, taken at the same clock the walk was given it, so the two cannot disagree.
+    assign acc_base_o = acc_write_base;
 
 
     // ONE CLOCK PER FINISHED RUN, AND ONE PER FINISHED IMAGE. The ring releases a window per IMAGE and not per run: a
@@ -683,22 +726,34 @@ module fwd_engine
     // THE ACCUMULATOR WRITE, COUNTED AND BOUNDED. If one write happens the store holds the last tile and every other
     // word is zero. If six writes all land on address zero the store also holds the last tile. The count and the highest
     // address tell those two apart in one word.
-    logic [7:0] accw_count, accw_max, fire_count;
+    // THE HIGHEST ADDRESS IS TEN BITS AND NOT EIGHT, AND THAT IS THE WHOLE POINT OF THE REGION RING'S OWN NUMBER. The
+    // store has a thousand and twenty four words, so an address needs ten bits; this counter took the low eight and
+    // compared those, which folds address sixteen onto address nought and cannot tell region three from region nought.
+    // Measured on build 99 with eight bits: the highest address read twenty four and the prediction was forty seven, and
+    // the fault was in the reading and not in the ring.
+    //
+    // THE LOW SIX BITS OF `acc_stats` ARE SPARE, and the three fields are packed so the whole word is answerable:
+    //   31:22 the highest address written, ten bits, which for four regions of twelve words must read forty seven
+    //   21:14 the writes, eight bits, which wraps and is only useful for a short run
+    //   13:6  the fires, eight bits
+    //   five to nought, nought
+    logic [7:0]  accw_count, fire_count;
+    logic [9:0]  accw_max;
     always_ff @(posedge clk) begin
         if (clr) begin
             accw_count <= 8'd0;
-            accw_max   <= 8'd0;
+            accw_max   <= 10'd0;
             fire_count <= 8'd0;
         end else begin
             if (acc_we) begin
                 accw_count <= accw_count + 8'd1;
-                if (acc_addr[7:0] > accw_max) accw_max <= acc_addr[7:0];
+                if (acc_addr[9:0] > accw_max) accw_max <= acc_addr[9:0];
             end
             if (lane_valid) fire_count <= fire_count + 8'd1;
         end
     end
 
-    assign acc_stats = {accw_max, accw_count, fire_count, 8'd0};
+    assign acc_stats = {accw_max[9:0], accw_count, fire_count, 6'd0};
 
     // WHAT THE LANE SAW ON THE FIRST FIRE. The store is proven good through the debug read and the fire count matches
     // the model, so the next question is whether the lane is fed from the same words. This captures the first fire's two
