@@ -5754,3 +5754,48 @@ because the boundary is per layer and the arithmetic is per block.
 **The fourth attempt was different in one way that mattered.** Each of the three before it changed the loop and ran the
 whole gate. This one changed the loop once, then printed the state at the join and read it before changing anything else.
 The print cost twenty seconds; the three attempts before it cost eleven hours.
+
+### 5.81 The overlap needs a per image activation region, and the bench said so in four numbers
+
+S2c was applied and reverted the same hour. The edit is two lines: `want = any_want` in the loop, and an epilogue queue in
+the engine (`ro_pend_q`, `ro_last_q`, `ep_free`) so a finished run is remembered while the read out is busy. `tb_board_path`
+and the other twenty eight benches would almost certainly still pass on sixteen images.
+
+`tb_layer_seq` failed four checks, and it is the only bench that asks the question:
+
+```
+FAIL C image: got 1 want 0
+FAIL C layer: got 0 want 1
+```
+
+Case C is two images. With serialisation the loop ran both layers of image zero before image one. With the overlap it
+offers the oldest image, which is image one at layer zero, and the sequence becomes: image zero layer zero, image one layer
+zero, image zero layer one. Two images one layer apart.
+
+**That is the fault the third attempt at 5.75 hit and nobody named.** The intermediate activation has ONE ADDRESS PER
+LAYER. The descriptor gives layer one `ac_base` 896 and layer two `ac_base` 900, and those numbers hold no image term. So
+image one's layer zero block lands on image zero's layer zero block, and image zero's layer one walk then reads it. No
+error, no hang: two images' activations quietly swap blocks.
+
+The accumulator had the same problem and S1 fixed it: `ACC_RGN` sixteen with `acc_region` added. The activation never got
+that treatment, because with a serial schedule it never needed it.
+
+**What S2c needs before it can be switched on, in order:**
+
+| Step | Change | Where |
+| :--- | :--- | :--- |
+| 1 | the encoder region becomes per image: `ENC_RGN` blocks, offset `enc_ctx * ENC_RGN` | engine, one line, the shape S1 already has for the accumulator |
+| 2 | the activation base gains the same offset for every layer above nought | engine, one line |
+| 3 | the descriptor table is laid out with `ENC_RGN` blocks between layers instead of four | `python/model3_board.py`, board files |
+| 4 | then `want = any_want` and the epilogue queue | loop and engine, the two lines just reverted |
+
+**The measured prize, per option, so the next step is chosen and not guessed:**
+
+| Overlap allowed | Clocks saved per image | Why |
+| :--- | :--- | :--- |
+| last layer's read out only | 21 | that walk's answers go to the DMA and nothing reads them |
+| every walk, with per image activation | up to 199 | boundary 115 twice plus 21, of 1,135 |
+| arithmetic only, no read out at all | 251 | the whole idle of 5.79 |
+
+Without step 1 to 3 the overlap buys 21 clocks, which is 1.9 per cent and not worth a queue. With them it buys up to 199,
+which is 17.5 per cent and worth the change. The order is not negotiable: the regions first, the loop second.
