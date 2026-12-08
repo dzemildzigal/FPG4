@@ -269,6 +269,13 @@ module fwd_top
     // LAST image raises `tlast` (`batch_last_img`), so the direct memory access block closes one packet for the batch and
     // the processing system arms once. `img_n` is one here because one walk covers one image; the batch lives in the
     // engine's own image counter, not in the walk.
+    // The engine's own copies of the walking run's facts, used by the read out and by nothing else.
+    logic [AW-1:0] eng_words, eng_base;
+    logic          eng_last;
+    logic [AW-1:0] enc_base_run;   // the engine's latched encoder base, kept for the bench
+    // THE ANSWER BASE IS ALREADY THE RUN'S OWN: the engine registers it at the run's last layer, long before the walk.
+    assign eng_base = e_acc_base;
+
     assign ro_start  = model_en ? run_done : ro_go;
     assign ro_tlast  = model_en ? (e_last && batch_last_img) : 1'b1;
 
@@ -340,8 +347,11 @@ module fwd_top
     // back before the next layer starts, so the read out always walks exactly one image.
     out_stream #(.AW(AW), .LANES(LANES)) u_out (
         .clk(clk), .clr(clr),
+        // `acc_words` IS THE WALK'S STRIDE AND NOT THE ENGINE'S LATCHED COUNT. Measured: the engine's copy read three
+        // where the walk needs sixteen, and the whole path stopped with nought beats out. Reverted to the descriptor's
+        // value, which `tb_board_path` proves at 881.0 arithmetic and twelve words out for the three layer model.
         .start(ro_start), .img_n(model_en ? 16'd1 : img_n), .acc_words(e_acc_words), .ends_packet(ro_tlast),
-        .base(model_en ? e_acc_base : {AW{1'b0}}),
+        .base(model_en ? eng_base : {AW{1'b0}}),
         .stall(enc_hold), .stalls(ro_stalls),
         .o_req(ro_req), .o_addr(ro_addr), .o_addr_in(ro_addr_in), .o_valid(o_valid), .o_data(o_data),
         .m_valid(out_mvalid), .m_data(m_axis_result_tdata), .m_last(m_axis_result_tlast),
@@ -357,6 +367,7 @@ module fwd_top
         .win_base(win_base), .win_blk(win_blk), .win_n(win_n), .win_start(img_done),
         .d_img_n(img_n), .run_done(run_done), .img_done(img_done), .batch_done(batch_done), .d_acc_words(acc_words),
         .acc_base_o(e_acc_base), .acc_over(e_acc_over),
+        .run_words_o(eng_words), .run_last_o(eng_last), .run_enc_o(enc_base_run),
         .model_en(model_en), .desc_last(desc_q.last), .d_bias_base(e_bias_base),
         .quiet(quiet_w), .mlayer(mlayer), .stall(layer_stall),
         .win_credits(win_credits), .win_w(win_w), .win_bcnt(win_bcnt), .wait_cycles(wait_cycles),

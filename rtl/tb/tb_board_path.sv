@@ -163,6 +163,14 @@ module tb_board_path
              dut.u_engine.u_bridge.credits_q, dut.u_engine.u_bridge.win_w_q, dut.u_engine.u_bridge.bcnt, dut.s_ready);
   endtask
 
+  // THE OLD WIRES AND THE NEW WIRES OF EVERY WALK, side by side, because the sweep moved four values and a wrong walk
+  // names its own cause when both are printed at the same clock.
+  always @(posedge clk) begin
+    if (!clr && dut.ro_start && dut.u_engine.img_cnt < 3)
+      $display("NOTE BOARD_PATH walk img %0d | last: desc %b eng %b | words: desc %0d eng %0d | base eng %0d",
+               dut.u_engine.img_cnt, dut.e_last, dut.eng_last, dut.e_acc_words, dut.eng_words, dut.eng_base);
+  end
+
   // ------------------------------------------------------------------ the boundary, one image, event by event
   // THE TIMELINE OF ONE STEADY STATE IMAGE. Image zero pays the ring fill and the last image pays the tail, so the image
   // in the middle is the one whose boundary is the design's own. Every line carries the clock it happened on, so the gaps

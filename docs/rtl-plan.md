@@ -5629,3 +5629,38 @@ latching the lot in one change, then re-running `tb_board_path` with one context
 base are latched for the run, the closing compare is guarded against a nought block count, and a run with a nought block
 count, output count or row count reports `done` at once instead of hanging. Those are correct with one context and they
 are proven not to move a clock.
+
+### 5.78 The sweep, and the two things it got wrong before it got one thing right
+
+The rule from 5.77 was applied once instead of three times: every value a run acts on is latched on the edge the run is
+taken. Four values moved. Two of them should not have.
+
+**What is latched now, and where it is used.**
+
+| Value | Latched as | Consumer |
+| :--- | :--- | :--- |
+| `desc_last` | `run_last_q` | `img_done`, which releases a ring window |
+| `r_acc_words` | `run_words_q` | recorded for the overlap; the walk still uses the descriptor's stride |
+| the encoder base and the run's region | `run_enc_q` | where the encoder lands a block |
+| the activation base, the three counts, the weight base | inside `forward_seq` | `closing` and the wrap tests |
+
+**Fault 60. A value frozen for a run must not be frozen for a caller that has none.** The encoder base was latched, and
+`tb_fwd_engine`'s hand-fed path has no run: a block it fed by hand landed at address eight where the bench had asked for one
+thousand. The base is now muxed, the run's copy while a run is in flight and the live one when nothing is.
+
+**Fault 61. A stride and a count that happen to agree on one layer are not the same value.** `out_stream`'s `acc_words`
+is the STRIDE of the read out; `r_acc_words` is WHAT THE LAYER PRODUCED. On the last layer of the three layer model they
+are both three, so a swap looks correct there. On layer nought the stride is sixteen and the count is three, and the walk
+walked three addresses where sixteen were due: measured as `0 beats out` and arithmetic of sixty five clocks an image
+against eight hundred and eighty one. The printout gave both numbers at the same clock, `desc 16 eng 3`, which is the
+whole diagnosis in four characters.
+
+The rule these two add:
+
+> Before moving a consumer onto a latched copy, print the old value and the new value at the consumer's own clock. If they
+> are equal, the change proved nothing; if they are not, the difference is either the fix or the fault, and one number says
+> which.
+
+**State.** Gate green at the numbers S1 has held all along: 881.0 arithmetic, 255.6 idle, 249.6 no request, 3.0 ring wait,
+highest accumulator address 63, 29 benches. The sweep is in and it moved nothing, which is what a change of ownership
+must do. The overlap (S2c) is the next step and it is the only step allowed to move a clock: 945 predicted, falsifier 980.

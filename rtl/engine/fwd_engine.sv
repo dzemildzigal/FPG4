@@ -90,6 +90,11 @@ module fwd_engine
     output logic                    run_done,    // one clock per finished run, for the ring
     output logic                    img_done,    // one clock per finished image, for the ring's window release
     output logic [AW-1:0]           acc_base_o,  // where this image's answers are, for the read out walk
+    // THE WALK NEEDS THREE FACTS ABOUT THE LAYER IT WALKS, and they must be the FACTS OF THE RUN and not of the address the
+    // loop has reached. With one context those are the same value. With two they are not. See `rtl-plan` 5.78.
+    output logic [AW-1:0]           run_words_o, // accumulator addresses this layer produced
+    output logic                    run_last_o,  // this layer is the last of the model
+    output logic [AW-1:0]           run_enc_o,   // where this layer's encoder blocks go
     output logic                    acc_over,    // sticky: this batch does not fit the store
     output logic                    batch_done,  // one clock per finished BATCH, the only thing that may start a read out
     // THE WALK IS THE LAST IMAGE OF THE BATCH, as a level, for the walk that is running now. `img_cnt` counts images
@@ -329,6 +334,12 @@ module fwd_engine
     logic [AW-1:0]     r_ac_base, r_wc_base, r_acc_words, r_bias_base;
     logic signed [8:0] r_p_exp;
     logic              r_last;
+    // EVERY FACT A RUN ACTS ON IS TAKEN ON ONE EDGE, THE EDGE THE RUN IS TAKEN, AND NOWHERE ELSE. `r_acc_words`,
+    // `desc_last`, the encoder base and the accumulator region all follow the descriptor address, and that address is
+    // free to move the moment the run is taken. Reading them later is faults 55, 57 and 59 found three times.
+    logic              run_last_q;
+    logic [AW-1:0]     run_words_q;
+    logic [AW-1:0]     run_enc_q;
     logic [3:0]        r_layer;
     logic [AW-1:0]     run_enc_base;   // this run's encoder base, so a landing block cannot read a moved descriptor
     logic              desc_vld;
@@ -368,6 +379,12 @@ module fwd_engine
         r_bias_base  <= d_bias_base;
         r_last       <= desc_last;
         r_layer      <= mlayer;
+        if (clr) run_last_q <= 1'b0;
+        else if (run_start) run_last_q <= desc_last;
+        if (clr) run_words_q <= '0;
+        else if (run_start) run_words_q <= r_acc_words;
+        if (clr) run_enc_q <= '0;
+        else if (run_start) run_enc_q <= enc_base + (AW'(acc_region) * AW'(ENC_RGN));
     end
 
     // THE ACTIVATION OF AN IMAGE. Layer zero reads the ring, so its base moves by one window per image. A layer above
@@ -470,7 +487,10 @@ module fwd_engine
 
     // THE WALK READS WHERE THE ENGINE WROTE, so the base leaves this block on a wire and not as a live counter. It is the
     // value the last walk used, taken at the same clock the walk was given it, so the two cannot disagree.
-    assign acc_base_o = acc_write_base;
+    assign acc_base_o  = acc_write_base;
+    assign run_words_o = run_words_q;
+    assign run_last_o  = run_last_q;
+    assign run_enc_o   = run_enc_q;
 
 
     // ONE CLOCK PER FINISHED RUN, AND ONE PER FINISHED IMAGE. The ring releases a window per IMAGE and not per run: a
@@ -478,7 +498,7 @@ module fwd_engine
     // two windows that the engine never read.
     logic seq_done, seq_done_d;
     assign run_done = seq_done & ~seq_done_d;
-    assign img_done = run_done && (model_en ? r_last : 1'b1);
+    assign img_done = run_done && (model_en ? run_last_q : 1'b1);
 
     // THE BATCH ENDS ON ITS LAST IMAGE, AND THAT IS THE ONLY EVENT THAT MAY START A READ OUT. `run_done` fires once per
     // LAYER, so wiring it to the read out started a walk after every layer of every image: measured on build 82, twelve
@@ -706,7 +726,11 @@ module fwd_engine
             // and the next image writes on top of them: with one image in flight nothing is lost, and with two the block
             // the next layer reads belongs to the other image. The region offset is the image's own, and the multiply is
             // by a constant so it is a shift and not a DSP48.
-            if (!enc_pend) run_enc_base <= enc_base + (AW'(acc_region) * AW'(ENC_RGN));
+            // THE RUN'S OWN ENCODER BASE WHILE A RUN IS IN FLIGHT, and the live one when none is: a block fed by hand has
+            // no run of its own, and freezing the base for it was fault 46b's shape a second time, measured here as a
+            // hand fed block landing at address eight while the bench had asked for one thousand.
+            if (!enc_pend) run_enc_base <= seq_busy ? run_enc_q
+                                                    : (enc_base + (AW'(acc_region) * AW'(ENC_RGN)));
             if (run_start && model_en) enc_idx <= '0;
             if (enc_we) begin
                 enc_pend_q <= 1'b0;
