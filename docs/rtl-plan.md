@@ -4939,3 +4939,59 @@ That is the eleven bit add `w_row + n0 + k` arriving at a block RAM's address pi
 clock pipelines and nothing else fixes**, which changes what step 5 of the ladder is: not a fanout, not a mux, but one
 register between the sequencer's address add and the memory, and the walk has to tolerate the extra clock of latency that
 register costs.
+
+## 5.68 STEP 3, DESIGN NOTE: FOUR IMAGES IN FLIGHT, AND THE REGIONS THEY NEED. 2026-12-08
+
+This section is written BEFORE any RTL, because step 3 changes where every answer lives and the last six faults of
+this log (21 to 26) all lived in exactly that.
+
+**What the 261 idle clocks are.** Build 97 measures 881 clocks of arithmetic and 261 of idle per image. The idle splits
+into 175 clocks of read out walks (35 addresses at 5 clocks) and 86 of layer boundary (27 of handshake at 8.9 clocks, and 59
+of waiting for the encoder). **The walk and the arithmetic use different resources**: the walk reads the accumulator store,
+the arithmetic reads the tile memory and the lanes. So the walk of one image can run while another image's arithmetic runs.
+That is the whole of step 3. The model in `python/roadmap_numbers.py` schedules four jobs and gives 875 clocks an image,
+0.0885 s, 113,000 images per second.
+
+**Why it does not work today, in one sentence.** Three regions of memory are shared by every image in flight, and each one
+would be read by one image while another writes it.
+
+| Region | Today | What happens with two images in flight |
+| :--- | :--- | :--- |
+| the accumulator store | `acc_write_base` is nought in model mode, so every image's layer answers land on the same words | image 2's layer 0 overwrites the words image 1's walk is reading |
+| the encoder's output (the activation the next layer reads) | one region per layer, `ENC0 892` and `ENC1 896` | image 2's layer 0 encoder overwrites what image 1's layer 1 reads |
+| the ring window | already one window per image, by the bridge's own credit | this one is already right |
+
+**The region arithmetic, which is the good news.** All three regions are small.
+
+| Region | Size for the fixture | Four of them |
+| :--- | -: | :--- |
+| the accumulator store | `acc_words` = 12 words | 48 words of the 4,096 |
+| the encoder's output | 4 blocks per layer, two layers encoded | 32 blocks, and 900 to 959 is 60 blocks that are free today |
+| the ring | one window of 49 blocks per image, twelve windows | unchanged: the image already owns its window |
+
+So the memory is not the problem. **The control is.** Three things have to change and each one is a state machine.
+
+1. **The write base becomes a region ring.** `acc_write_base = region(image) * acc_words` with `region = image mod R`,
+   instead of nought. A region may be reused only after its walk finished, which is a credit per region.
+2. **The read out is launched per image, not per layer.** Today `ro_start = run_done` and `run_done` fires after every
+   layer's walk, with the walk blocking the layer loop (`quiet_w`). That is what serialises everything.
+3. **The layer loop holds four images at four different layers.** Today `mlayer` is one counter, one image. Four images at
+   four layers means four counters and a scheduler, and the descriptors are already a list (ADR-042), so the scheduler reads
+   the same list.
+
+**Build order, and the first build does not save a clock.**
+
+| Build | Change | Speed | What proves it |
+| :--- | :--- | :--- | :--- |
+| 98 | the region ring: store and encoder output, still one image at a time | **no change, 881 clocks** | `tb_img_batch` extended: images 0 to 3 write four distinct words, image 4 reuses image 0's, and every answer is still exact |
+| 99 | the read out is launched per image and the layer loop no longer waits for it | the first overlap | the `quiet_w` cases: two images in flight, both exact |
+| 100 | four images in flight, the scheduler | 875 clocks, 0.0885 s | the whole test set, 120,000 exact, and the walk share of the run falls from 15 per cent to nearly nought |
+
+**The falsifiers, stated now.** Build 98 must not move a clock and must not move an answer; if either moves, the region
+change is wrong. Build 99 must show the 175 walk clocks going away in `0xC8`; if they do not, the walk is still on the
+critical path and the overlap is not real. Build 100 must reach 875 clocks, give or take 20, and the twenty shape sweep must
+still fit its model, because the sweep is the only check that the cost model did not move under the scheduler.
+
+**And the thing I will not do.** I will not overlap by letting two images share one region and hoping the walk finishes first.
+That is a race whose symptom is a wrong answer on one image in a thousand, which is the worst class of fault this project
+has, and it would pass every bench.
