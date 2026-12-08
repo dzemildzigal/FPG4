@@ -5466,3 +5466,52 @@ on today and it is written down here so that it is not discovered the way fault 
 
 **The state after S1.** The three preconditions of 5.68 are met. What is not met is the scheduler: one `mlayer`, one image,
 and a loop that still waits for `quiet`. S2 is that change, predicted at 945 clocks an image from the bench's own numbers.
+
+### 5.74 What S2 must satisfy, written before the RTL
+
+The first attempt at S2 failed in simulation and I reverted it. The cause was the order of work: 5.68 gave a target and a
+cost model, and I started writing the scheduler before writing down the rules that keep two images apart. This section is
+those rules. Every one of them was missing from 5.68, and each one, when I got it wrong, produced a specific wrong answer.
+
+A **context** is the set of registers that belong to one image while it runs: its layer number, its window in the
+activation ring, its region in the accumulator store, its descriptor fields. The **epilogue** is everything after the
+arithmetic: the read out walk, the collector, the encoder.
+
+**Rule 1. One walk in flight, and that is the only limit.** The machine has one walk, one collector and one encoder, so a
+second walk cannot run. Arithmetic is not limited this way: a run may start while another image's walk runs. My first
+draft protected the walk by letting a run start only when the boundary was quiet. That rule makes arithmetic and the walk
+take turns, which removes the speed the step exists to buy, and it would have measured zero while looking correct.
+
+**Rule 2. The layer's fields are held for each image, not for each layer.** One set is safe today only because a walk
+blocks every run. The seven values are `p_exp`, `relu`, `enc_en`, `enc_up`, `bias_base`, `ac_base` and `acc_words`, and
+the last two of those do not exist yet. With two images, image A's walk reads the registers while image B's arithmetic
+wants to write them.
+
+**Rule 3. The walk reads the image that owns it, not the descriptor the loop points at.** The walk needs its base, its
+word count and its last bit. Today those come from `run_sel`, which reads the descriptor the loop is addressing. With two
+images the loop points at the next layer while the previous image's walk still reads. The base must come from the engine's
+own region register for that image, and the word count and last bit must be held beside it. This crosses a module
+boundary, `fwd_engine` to `fwd_top`, so it needs a bench at that join at the consumer's size (fault 24).
+
+**Rule 4. The pointers follow the image number, and with two contexts in rotation each steps by two.** The window index
+and the accumulator region are tied to the image: image `n` uses window `n mod win_n` and region `(n mod 4)`. If the two
+contexts run in rotation, each takes every second image, so its next image is two along and its pointers step by two. A
+draft that stepped by one ran one image twice and skipped another.
+
+**The four steps, and only the third may move a clock.**
+
+| Step | Change | Proof it is right | What it must show |
+| :--- | :--- | :--- | :--- |
+| S2a | rule 2 and rule 4: two contexts, fields held per context, pointers step by two, no overlap yet | full gate green, `tb_img_batch` exact, `tb_board_path` at 260 images | **the same numbers as S1**: 881.0 arithmetic, 0.115 s equivalent. A structure change that moves a clock is not a structure change |
+| S2b | rule 3: the walk takes its base, word count and last bit from the engine | gate green, plus a join bench at `fwd_engine` to `fwd_top` | **the same numbers again** |
+| S2c | rule 1: `ready` drops `quiet`, the walk waits for a free epilogue instead, and a context with a pending walk may not start another run | gate green, `tb_layer_seq` order with `quiet` held low shows the interleave | **945 clocks an image**, falsifier above 980 |
+| S2d | `quiet` leaves the design where nothing reads it | gate green, no lint note for an unused signal | unchanged numbers, one term removed |
+
+Step S2c needs two more registers. `ep_pend[2]` says a context has finished its run and its walk has not started, and
+`ep_slot` names the context the walk belongs to, which is the oldest of the pending ones: the only pending context when
+one is, and the smaller image number when both are. A context may not start another run while `ep_pend` holds its bit, so
+a pending walk is never more than one image old and its region cannot be written again before it is read.
+
+**Measured cost of the failed attempt.** No build. The bench caught all three faults, which are 47 (a gate that makes the
+thing safe also removes the thing), 48 (with N contexts the pointers step by N), and 49 (a loop that acts before it is
+told to start). The RTL was reverted to `4e73d5d` and the gate re-run green at 29 benches before this section was written.
