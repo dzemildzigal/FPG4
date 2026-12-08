@@ -5590,3 +5590,42 @@ last rule is `rtl-plan` 5.74's: a hang must be a named event and not a silence.
 
 **What this buys S2.** The deadlock 5.75 left open is closed. The overlap can now be attempted without a sequencer that
 can hang, so a stall in the next attempt means the overlap itself is wrong, which is a much smaller question.
+
+### 5.77 The two context loop, third attempt: what the sequencer was hiding
+
+`layer_seq` and `fwd_engine` went back to one context again, and `forward_seq` kept three changes that are correct in
+both schedules. This section records why: every deadlock in three attempts had the same shape, and it was never in the
+loop.
+
+**The shape.** The loop took a run correctly, went to its walk state, and waited for `run_done`. `ready` was low for one
+reason only, which the snapshot printed: `seq_busy` was high. The sequencer held `busy` with `running` low, nothing in
+flight and nothing to write. So the walk had ended in the sequencer's own view and the run had never been declared
+finished.
+
+**Fault 59, and it is fault 55's twin.** `forward_seq` read `kb_count`, `n_count` and `m_count` as live inputs from the
+descriptor the loop was addressing. `closing` compares the fired block against `kb_count - 1`; the last element test
+compares the column and the row against the counts. With ONE context the address cannot move during a run, so the live
+values are always the run's own. With TWO the address moves to the other context as soon as the run is taken, so the
+comparison is against another layer's counts, no closing fires, `last_pend` never rises, `busy` never clears, and every
+context is blocked. The counts and the weight base are now latched on the start edge beside the activation base.
+
+The rule these three faults add between them, and it is one rule:
+
+> Every value a run acts on belongs to the run and is latched when the run starts. A value that merely happens to be stable
+> during a run is not a value that belongs to it.
+
+`r_last` (fault 55), the answer base (fault 57) and the three counts with the weight base (fault 59) are the same fault
+found three times, in three places, because I fixed each place as the bench found it instead of sweeping the design for
+the pattern.
+
+**What is still open.** After the counts were latched the stall moved by one hundred clocks and did not go away. Three
+attempts at the overlap have now found six faults in the sequencer's read of live descriptor values and none in the
+loop's arbiter, its two contexts, or the region and window pointers, which have each been checked against their benches.
+The next attempt should not start with the loop. It should start by finding EVERY live descriptor value the run reads and
+latching the lot in one change, then re-running `tb_board_path` with one context still selected, where the answer must be
+881.0 arithmetic. If that is green, the overlap has somewhere to stand.
+
+**What the tree holds.** `forward_seq` keeps the three changes: the activation base and the three counts with the weight
+base are latched for the run, the closing compare is guarded against a nought block count, and a run with a nought block
+count, output count or row count reports `done` at once instead of hanging. Those are correct with one context and they
+are proven not to move a clock.

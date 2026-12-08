@@ -95,6 +95,17 @@ module forward_seq
     // cannot move during a run and the live wire was safe; with two it can, and `rtl-plan` 5.75 names it.
     logic [AW-1:0]         base_q;
 
+    // THE THREE COUNTS AND THE WEIGHT BASE ARE LATCHED TOO, AND THEY ARE THE SAME RULE. They arrive from the descriptor
+    // the loop is addressing, and with two contexts that address moves to the other context while this run is in flight.
+    // `closing` compares the fired block against `kb_count - 1`, and the last element test compares the column and the row
+    // against the counts. A count that moves mid run means no closing ever fires, `last_pend` never rises, `busy` never
+    // clears, and the engine waits for a `done` that cannot come. Measured at clock 21,384 of `tb_board_path`: the
+    // sequencer held `busy` with `running` low, no fire pending and counts for a layer this run was not running.
+    logic [7:0]            kb_q;
+    logic [7:0]            n_q;
+    logic [7:0]            m_q;
+    logic [AW-1:0]         wc_q;
+
     // AN EMPTY RUN MUST NOT HANG. `closing` compares against `kb_count - 1`, so a layer whose block count is nought makes
     // that comparison against two hundred and fifty five, no closing ever fires, `busy` never clears, and the engine
     // waits for a `done` that cannot come. Measured with two contexts: one run of a batch started on an address the
@@ -151,7 +162,7 @@ module forward_seq
     // read already belongs to the element that is STARTING. That is why the element travels in `f_*` beside the block.
     wire step        = running;                               // this clock advances the walk and presents a read
     wire fire        = ans_v;                                 // the memory handed this block over last clock
-    wire closing     = fire && (kb_count != 8'd0) && (f_kb == (kb_count - 8'd1));  // last block of its element
+    wire closing     = fire && (kb_q != 8'd0) && (f_kb == (kb_q - 8'd1));  // last block of its element
 
     assign phase = {last_pend[AW], running, 1'b0};
 
@@ -199,6 +210,10 @@ module forward_seq
             busy      <= 1'b0;
             done      <= 1'b0;
             base_q    <= '0;
+            kb_q      <= 8'd0;
+            n_q       <= 8'd0;
+            m_q       <= 8'd0;
+            wc_q      <= '0;
             fires     <= 8'd0;
             ans_v     <= 1'b0;
             f_kb      <= 8'd0;
@@ -243,27 +258,31 @@ module forward_seq
                     w_row     <= wc_base;
                     row_off   <= '0;
                     base_q    <= acc_base;
+                    kb_q      <= kb_count;
+                    n_q       <= n_count;
+                    m_q       <= m_count;
+                    wc_q      <= wc_base;
                 end
             end else if (running) begin
                 // THE WALK NEVER WAITS AND NEVER LEAVES A GAP. `kb` visits nought to `kb_count - 1` and the read runs on
                 // every one of them, so the memory hands over one block per clock from the first to the last. The loop
                 // used to wrap one index later, which is the clock this lever removes.
-                if ((kb + 8'd1) < kb_count) begin
+                if ((kb + 8'd1) < kb_q) begin
                     kb    <= kb + 8'd1;
-                    w_row <= w_row + AW'(n_count);
+                    w_row <= w_row + AW'(n_q);
                 end else begin
                     kb    <= 8'd0;
-                    w_row <= wc_base;
-                    if ((n0 + 8'(LANES)) < n_count) begin
+                    w_row <= wc_q;
+                    if ((n0 + 8'(LANES)) < n_q) begin
                         n0 <= n0 + 8'(LANES);
                     end else begin
                         n0 <= 8'd0;
-                        if ((m + 8'd1) < m_count) begin
+                        if ((m + 8'd1) < m_q) begin
                             m       <= m + 8'd1;
-                            ac_row  <= ac_row + AW'(kb_count);
+                            ac_row  <= ac_row + AW'(kb_q);
                             // THE SAME CLOCK AS `m`, SO THE TWO CANNOT DRIFT. `addr_c` samples them both before this
                             // edge, so the element being written uses the row it was computed in, not the next one.
-                            row_off <= row_off + 16'(n_count);
+                            row_off <= row_off + 16'(n_q);
                         end else begin
                             // ONLY THE FINAL ELEMENT raises the flag that holds `done` back until the write lands.
                             // Setting it on every element made `done` rise after the first one: measured, 2 fires and
@@ -306,7 +325,7 @@ module forward_seq
     // THE TOP BIT SAYS "THIS WAS THE LAST ELEMENT OF THE RUN". The flag rides with the address through the same pipe, so
     // the write, its address and its "am I last" answer always belong to the same element. It is read from the element of
     // the FIRE and not from the walk, which is one block ahead at the boundary.
-    wire closing_last = closing && ((f_n0 + 8'(LANES)) >= n_count) && ((f_m + 8'd1) >= m_count);
+    wire closing_last = closing && ((f_n0 + 8'(LANES)) >= n_q) && ((f_m + 8'd1) >= m_q);
 
     // THE LATCHED BASE, NOT THE LIVE ONE: an answer belongs to the image that started the run.
     assign addr_c   = { closing_last, base_q + word_off };
