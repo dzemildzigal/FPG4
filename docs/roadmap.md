@@ -410,6 +410,7 @@ dependency on training.
 | 4 | ~~step 2: no fill clock~~ | **done in build 96: 1,142 chip clocks, 0.115 s, 86,712 images per second** | 96 |
 | 4b | ~~the encoder's pick counter, which was the worst path and sits at the layer boundary~~ | **done in build 97: +0.808 ns, the encoder is out of the worst ten, 473 LUT6 spent, clocks did not move** | 97 |
 | 4c | ~~the result stream, sixty four bits and two words a beat~~ | **done in build 98: FALSIFIED. The walk still costs 5.000 clocks an address, because `max(beats, latency) + 1` and the latency is four. 87,234 images per second against 86,702. Kept for the stream's occupancy, not for the speed** | 98 |
+| 4d | ~~each image gets its own words in the accumulator store~~ | **done in build 99: no clock moved, no answer moved, 120,000 exact. It is the permission the overlap spends, not a speed change. 23 LUTs and 0.104 ns of slack** | 99 |
 | 5 | step 3: interleave, bench first at the 4 block size | 1,000 clocks or fewer with 4 images in flight | 98 and up |
 | 6 | T0 and T1: the encoder with interval 4, the tile encoder | benches, then 4 clocks an address on silicon | 100 and up |
 | 7 | T2 and T3: backward GEMMs, softmax in fabric | `dW`, `dA` and `dZ` bit exact | |

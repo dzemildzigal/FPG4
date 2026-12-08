@@ -19,6 +19,7 @@ Status on 2026-12-08, hardware build 97.
 | Ten thousand images, one transfer | 0.119 s, 84,374 images per second |
 | **The same, with the walk leaving no gap** | **0.115 s, 86,712 images per second, the same 120,000 exact logits** |
 | **The same, with a sixty four bit result stream** | **0.115 s, 87,234 images per second, the same 120,000 exact logits** |
+| **The same, with each image in its own store region** | **0.115 s, 87,311 images per second, the same 120,000 exact logits** |
 | The cost of one layer, measured at twenty shapes | **160 of 160 images exact, every shape exact to the clock**: one clock per block pair, one per output group, six per layer |
 | The same ten thousand, before batching work | 52.2 s |
 
