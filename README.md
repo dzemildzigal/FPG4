@@ -30,7 +30,7 @@ is 76 percent of the run, the idle clocks of the walks are 23 percent, and the p
 |-|-|
 | WNS at 100 MHz | +0.808 ns |
 | LUT, flip-flop, block RAM, DSP | 10,357, 10,278, 31, **0** |
-| Gate | 28 benches, 1,394,916 comparisons, 0 failures |
+| Gate | 29 benches, 1,395,255 checks, 0 failures. One bench, `tb_board_path`, reproduces the board's idle split to the clock |
 
 ## The words
 
