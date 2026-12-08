@@ -4,7 +4,7 @@ FPG4 is a 4-bit floating-point number format and an FPGA engine that computes wi
 The engine runs inference in the fabric. No float32 copy of the weights exists anywhere in the datapath.
 The target board is the PYNQ-Z2 (Zynq XC7Z020). The datapath uses logic only, and it uses 0 DSP blocks.
 
-Status on 2026-12-08, hardware build 94.
+Status on 2026-12-08, hardware build 95.
 
 ## The results
 
@@ -25,8 +25,8 @@ is 77 percent of the run, the idle clocks of the walks are 22 percent, and the p
 
 | Item | Value |
 |-|-|
-| WNS at 100 MHz | +0.383 ns |
-| LUT, flip-flop, block RAM, DSP | 9,763, 10,240, 31, **0** |
+| WNS at 100 MHz | +0.856 ns |
+| LUT, flip-flop, block RAM, DSP | 9,763, 10,247, 31, **0** |
 | Gate | 27 benches, 1,391,935 comparisons, 0 failures |
 
 ## The words

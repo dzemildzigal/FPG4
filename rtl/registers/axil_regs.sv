@@ -353,14 +353,26 @@ module axil_regs
     // its own route, so no single net has to reach across the whole die. The clear is a level the driver holds, so
     // one clock of delay changes nothing it can see.
     //
-    // `clr` stays inside the OR, so the AXI reset still clears the engine. It reaches the engine one clock later than
-    // it used to, and every bench drives `clr` for many clocks, so nothing waits on it.
+    // LEVER NINE. Build 94 measured the cost of that fix and it was 9.313 ns, the worst path in the design: the CTRL
+    // clear bit to one of the copies, with `fo=75` on ONE net and 8.857 ns of route on it and no logic at all. The
+    // copies have to sit near their loads, their loads are spread over the whole die, so the net that feeds the copies
+    // is as long as the die. Copying a register does not help when the net that FEEDS the copies is the long one.
+    //
+    // So the copies are fed by a tree and not by one net. Stage one is a small number of registers, each copied so
+    // that the CTRL bit drives a handful of loads; stage two is the many copies, each fed by one of the stage one
+    // registers. Every net in the tree is short. The cost is one more clock of latency on a signal the software holds
+    // for microseconds, and no bench and no driver can see it: nothing in the tree has a timing requirement.
+    //
+    // `clr` stays inside the OR, so the AXI reset still clears the engine. It reaches the engine two clocks later than
+    // the register write, and every bench drives `clr` for many clocks, so nothing waits on it.
     logic                     eng_clr_src;
+    (* max_fanout = 12 *) logic eng_clr_m;
     (* max_fanout = 32 *) logic eng_clr_q;
 
     assign eng_clr_src = regs[1][1] | clr;
 
-    always_ff @(posedge clk) eng_clr_q <= eng_clr_src;
+    always_ff @(posedge clk) eng_clr_m <= eng_clr_src;
+    always_ff @(posedge clk) eng_clr_q <= eng_clr_m;
 
     assign eng_clr  = eng_clr_q;
     assign relu_en  = regs[1][2];                                // CTRL bit 2: activation on. Off is a plain GEMM

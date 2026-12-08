@@ -90,7 +90,7 @@ I checked the proposal against the log. Five numbers failed. `docs/rtl-plan.md` 
 | a 64 bit result stream cuts the walk to 2.5 clocks | wrong target | only the last layer leaves on the stream, 12 of 140 words an image. The other walks end in the collector, and the encoder needs 21 clocks a block |
 | eight lanes halve the arithmetic | stands, with a better form | rows do it without more weight bandwidth. Section 5.2 |
 | packing outputs below 16 saves 37 percent of the head | withdrawn | the last layer is never encoded, so nothing packs |
-| 125 MHz saves 20 percent | stands, and it is not a setting | the worst routed path is 8.6 to 9.3 ns. 125 MHz needs 8.0 |
+| 125 MHz saves 20 percent | stands, and it is not a setting | build 95: the worst path is 8.805 ns inside the interconnect and 8.995 ns in the datapath, and the two need different answers (5.65) |
 | remove the clock at the start of each output group with a `first` flag, 120 LUT6 | withdrawn, wrong mechanism | the lanes already clear themselves. That clock is the memory's one clock of read latency, so a flag cannot remove it. `rtl-plan` 5.63 measures it at exactly one per group |
 | about 105,000 images per second after the overlap | right number, wrong mechanism | interleaving images gives 909 clocks an image in the model, which is 110,000 |
 | `engine.md` section 8 split layer 0 into 785 and 80 clocks | wrong | the parts did not sum to 913. Replaced by the table in section 3 |
@@ -208,7 +208,7 @@ costs 0.001 s for the whole run, which is one arm and one poll.
 | 2 | no fill clock: the closing fire presents the next group's first read | 1,139 | 0.115 s | 87,032 | a sequencer address change, no area estimate | gain below 30 or above 40 clocks |
 | 3 | interleave, 4 images in flight | 875 | 0.0885 s | 113,047 | regions and a sequencer change, no new memory | above 1,000 clocks with 4 in flight |
 | 4 | two rows | 438 | 0.0448 s | 223,455 | about 2,600 LUT6, one more read port, a second accumulator set | above 520 clocks |
-| 5 | clock 125 MHz | 438 | 0.036 s | 277,767 | pipeline work, about 1.3 ns off the routed paths | WNS below 0 at 8.0 ns |
+| 5 | clock 125 MHz | 438 | 0.036 s | 277,767 | TWO clocks and a crossing on the register interface, and about 1 ns off the tile memory's clock to the lane (5.65) | WNS below 0 at 8.0 ns |
 | 6 | four rows, encoder 4 values a clock, walk 2 clocks | 219 | 0.0185 s | 539,990 | about 5,200 LUT6 more, the encoder redesign | above 260 clocks |
 
 Step 6 reaches 540,000 images per second at 125 MHz and 437,000 at 100 MHz. I treat 17,500 LUT6 and about 540,000 images per
@@ -231,10 +231,21 @@ a fast walk and a fast encoder. The fixture does not show this, which is why the
 
 ### The clock
 
-100 MHz is the project setting, and it was Dzemo's decision. The worst routed path is 8.6 to 9.3 ns, 81 percent of it wire, 7 levels (`rtl-plan.md` sections 5.61
-and 5.77). 125 MHz needs 8.0 ns. Builds 63 to 73 took about 1.3 ns off the worst path with ten levers, and another 1.3 ns is
-about ten more levers of that kind. It pays 25 percent for every model. I recommend doing it last, because every RTL change in steps
-1 to 4 moves the paths again.
+100 MHz is the project setting, and it was Dzemo's decision. 125 MHz needs a period of 8.0 ns, so every routed path above 8.0 ns
+stands in its way, and **build 95 changed which paths those are** (`rtl-plan` 5.65).
+
+| Path, build 95 | Delay | Where it lives |
+| :--- | -: | :--- |
+| AXI read address into the interconnect | 8.805 ns | the interconnect's clock, not the datapath's |
+| tile memory clock to a lane register | 8.995 ns | the datapath |
+| encoder window to its scale | 9.030 ns | the datapath |
+
+The first one does not need a faster clock at all: it is an address crossing a switch, and the switch can stay at 100 MHz while
+the datapath runs at 125. **So step 5 is two clocks and a small crossing on the register interface, not a pipeline through the
+datapath.** What the datapath owes 125 MHz is about one nanosecond off the tile memory's clock to out, and that is a real job:
+one level of the lane's first decode, or a memory read address that arrives earlier. Builds 63 to 73 took about 1.3 ns off the
+worst path with ten levers, so the size of the job is known and it is ten levers again, not one. It pays 25 percent for every
+model. I recommend doing it last, because every RTL change in steps 2 to 4 moves the paths again.
 
 ## 7 Four balance rules
 
@@ -393,16 +404,33 @@ dependency on training.
 | -: | :--- | :--- | :--- |
 | 1 | shape sweep on build 93 | **done 2026-12-08**: twenty shapes, 1.0000 and 6.0000, residual nought (`rtl-plan` 5.63) | none |
 | 2 | ~~step 1: 16 bit counters, one transfer~~ | **done in build 94: 0.119 s, 84,374 images per second, 120,000 of 120,000 exact** | 94 |
-| 3 | step 2: `first` flag | chip clocks 1,139, give or take 5 | 95 |
-| 4 | step 3: interleave, bench first at the 4 block size | 1,000 clocks or fewer with 4 images in flight | 96 to 98 |
-| 5 | T0 and T1: the encoder with interval 4, the tile encoder | benches, then 4 clocks an address on silicon | 99 and up |
-| 6 | T2 and T3: backward GEMMs, softmax in fabric | `dW`, `dA` and `dZ` bit exact | |
-| 7 | step 4: two rows | 520 clocks or fewer | |
-| 8 | T4 to T6: rotation, optimizer, step controller | one step bit exact | |
-| 9 | T7, which is P4 | MNIST trained on the board | |
-| 10 | model compiler, then primitives 2 to 5 and the LeNet and GRU fixtures | every logit exact | |
-| 11 | the streaming bridge, tested with the AlexNet layers | exact logits and a time | |
-| 12 | attention fixture, then steps 5 and 6 | exact logits, then clocks | |
+| 3 | ~~the clear fanout, before anything else~~ | **done in build 95: +0.856 ns, seven more flip-flops, no LUT6, answers unchanged** | 95 |
+| 4 | step 2: no fill clock | chip clocks 1,139, give or take 5 | 96 |
+| 5 | step 3: interleave, bench first at the 4 block size | 1,000 clocks or fewer with 4 images in flight | 97 to 99 |
+| 6 | T0 and T1: the encoder with interval 4, the tile encoder | benches, then 4 clocks an address on silicon | 100 and up |
+| 7 | T2 and T3: backward GEMMs, softmax in fabric | `dW`, `dA` and `dZ` bit exact | |
+| 8 | step 4: two rows | 520 clocks or fewer | |
+| 9 | T4 to T6: rotation, optimizer, step controller | one step bit exact | |
+| 10 | T7, which is P4 | MNIST trained on the board | |
+| 11 | model compiler, then primitives 2 to 5 and the LeNet and GRU fixtures | every logit exact | |
+| 12 | the streaming bridge, tested with the AlexNet layers | exact logits and a time | |
+| 13 | attention fixture, then steps 5 and 6 | exact logits, then clocks | |
+
+**The order changed on 2026-12-08, and the reason is in the numbers.** Build 94 left the design with +0.383 ns of slack, its
+worst path 9.313 ns from the CTRL clear bit to one of seventy five copies of the clear register, and **8.857 ns of that is
+one routed net with seventy five loads and no logic on it.** That path is the clear of the engine, which the software sets
+and holds, so it has all the time in the world and it must not be the design's limit. The fanout fix comes first for three
+reasons. It touches one file and it changes no behaviour that a bench or a driver can see. It costs one clock of latency on a
+signal that is already held for microseconds. And it is **the cheapest of the three jobs that stand between this design and
+125 MHz**, which step 5 needs; a datapath pipeline would cost area and a rerun of every bench, and it would still be behind a
+9 ns net. Step 2, the fill clock, comes after it and reaches the sequencer's address path, which is easier to judge with the
+slack restored.
+
+**Build 95 confirms the reasoning and sharpens the third reason.** The clear is gone from the worst-path list, the slack is
++0.856 ns, and the list now says something the order could not say before: the design's worst path is an AXI address crossing
+the interconnect, so **the 125 MHz job is a clock domain split and about one nanosecond of the lane's first decode, which is
+two jobs and not one.** That is why the fanout came first: it was the only one of the three that could be done without
+touching arithmetic.
 
 Rows 2 to 4 are the only ones that touch no new concept. Row 1 is software only. I recommend starting with it, because it tests the
 model that every later number rests on.

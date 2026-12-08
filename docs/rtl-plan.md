@@ -4592,3 +4592,108 @@ nothing left to attack there.
 **The new ceiling on a run.** The count is sixteen bits, so one transfer carries at most 65,535 images. One image is 833
 bytes of activation and twelve words of result, so that ceiling is 54.6 MB of activation and 786 KB of results. The MNIST
 test set is ten thousand images, which is 15 per cent of the ceiling, so the next cap is not the count.
+
+## 5.65 THE CLEAR IS FANNED OUT BY A TREE, NOT BY ONE NET. BUILD 95. 2026-12-08
+
+**What build 94 measured.** The design finishes at **+0.383 ns** and its worst path is not arithmetic. It runs from
+`u_regs/regs_reg[1][1]`, which is CTRL bit one and the clear of the engine, to `u_regs/eng_clr_q_reg_rep__1`, which is one of
+**seventy five copies** of the clear register.
+
+| Reading, build 94, worst path | Value |
+| :--- | -: |
+| slack at 10 ns | +0.383 ns |
+| logic levels | **0** |
+| clock to the register's Q | 0.456 ns |
+| **the net** | **fanout 75, route 8.857 ns** |
+| setup at the copy | 0.081 ns |
+
+**Why the earlier fix made it worse, and how I know.** Build 70 found the same fault one level up: one net from the register
+file drove the clear pin of every accumulator bank, every bias bank and every output register, and it measured 9.293 ns with
+8.837 ns of route. The fix was `(* max_fanout = 32 *)` on a dedicated clear register, so synthesis builds as many copies as
+it needs and no copy carries more than thirty two loads. That fixed the load per copy. **It did not remove a long net; it moved
+the long net one stage upstream.** The copies must sit where their loads sit, their loads cover the die, so the net that feeds
+the copies is a net that covers the die. Seventy five copies, seventy five loads, one wire, 8.857 ns.
+
+The general form of that lesson is the rule this log keeps finding: **a high fanout signal needs a tree, and a tree needs a
+register at every level.** Copying a register is not a tree. It is one stage of a tree, and a tree with one stage and
+seventy five leaves still has one long trunk.
+
+**The fix.** One more register stage, in `axil_regs` only.
+
+| Stage | Copies | Loads per copy | What it drives |
+| :--- | -: | -: | :--- |
+| the register file | 1 | 12 or fewer | the stage one registers |
+| stage one, `max_fanout = 12` | a handful | 32 or fewer | the stage two registers |
+| stage two, `max_fanout = 32` | seventy five | 32 or fewer | the clear pins of the engine |
+
+Nothing else changes. Every net in the chain now carries twelve loads or fewer at the top and thirty two at the bottom, and
+each net is a short route between neighbours.
+
+**What the cost is, stated plainly.** The clear now reaches the engine **two clocks** after the register write instead of one.
+The software writes the clear and holds it: `CTRL` is a register, not a pulse, and a batch setup is about ninety register
+accesses at five to six microseconds each, so the clear is held for tens of microseconds, which is tens of thousands of
+clocks. Two clocks of latency on a held level costs nothing. No bench drives `axil_regs`; every bench drives the engine's
+`clr` port directly, so this change is invisible to the gate. That is a reason for the board run to be the check, not the
+gate.
+
+**The build, and the prediction held.**
+
+| | Build 94 | **Build 95** |
+| :--- | -: | -: |
+| WNS at 100 MHz | +0.383 ns | **+0.856 ns** |
+| levels on the worst path | **0** | **7** |
+| LUT6 | 9,763 | **9,763** |
+| flip flops | 10,240 | **10,247** |
+| block RAM, DSP | 31, 0 | **31, 0** |
+| benches, checks | 27, 1,391,935 | 27, 1,391,935 |
+
+Seven flip flops and not one LUT6: the tree needs no logic, it needs registers. The prediction was +0.700 ns or better and
+the falsifier was below +0.500 ns. **Measured +0.856 ns, a gain of 0.473 ns.**
+
+**What the design's worst path is now, and it is not ours.** The new worst path runs from `u_regs/ar_addr_q_reg[3]`, which is
+this design's own copy of the AXI read address, to `ic/xbar/inst/gen_sasd.crossbar_sasd_0/reg_slice_r/m_payload_i_reg[9]`,
+which is inside the interconnect that the block design generates.
+
+| Reading, build 95, worst path | Value |
+| :--- | -: |
+| data path delay | 8.805 ns |
+| of which route | **7.193 ns, 82 per cent** |
+| levels | 7 (five LUT6, one LUT5, one multiplexer) |
+| source | `ar_addr_q[3]`, the read address register |
+| destination | the crossbar's payload register |
+
+Eight of the ten worst paths are that same class. **One nanosecond of this design's path budget is now spent moving an AXI
+address through the interconnect**, and that is a different kind of object from an accumulator.
+
+**What that means for 125 MHz, stated before any work starts.** Step 5 of `docs/roadmap.md` section 6 needs the period to
+fall from 10 ns to 8 ns. Build 94 made that look like 1.6 ns of datapath pipelining. Build 95 shows the truth:
+
+| Path | Slack at 10 ns | Delay | At 8 ns |
+| :--- | -: | -: | :--- |
+| AXI read address to the interconnect | +0.856 ns | 8.805 ns | **minus 0.8 ns** |
+| tile memory clock to a lane register | +1.005 ns | 8.995 ns | **minus 1.0 ns** |
+| the encoder window to its scale | +0.970 ns | 9.030 ns | minus 1.0 ns |
+
+Two of those stay at 100 MHz without argument. **The AXI path is in the interconnect's clock and does not have to move**, so
+step 5 becomes two clocks and a crossing on the register interface, and not a pipeline through the datapath. The datapath's
+own limit is the tile memory's clock to the lane's first register, which is real block RAM clock-to-out plus six levels of
+decode, and that one costs about a nanosecond whichever clock it runs at.
+
+**On the board.**
+
+| Reading | Build 94 | **Build 95** |
+| :--- | -: | -: |
+| logits exact | 120,000 of 120,000 | **120,000 of 120,000** |
+| classified correctly | 9,689 of 10,000 | **9,689 of 10,000, 96.89 per cent** |
+| clocks of arithmetic | 9,130,000 | **9,130,000** |
+| wall time | 0.119 s | **0.119 s** |
+| images per second | 84,374 | **84,285** |
+| blocks, groups, drops, lost, stalls | 80,000, 320,000, 0, 0, 0 | **same** |
+
+The run is 0.05 per cent slower, which is the touch of run to run scatter on a wall clock quantised to a millisecond: the
+same 9,130,000 clocks of arithmetic, one packet, one arm, and every one of the 120,000 answers exact. **A change that only
+moves a control net's fanout cannot move arithmetic, and it did not.**
+
+**The rule this section adds.** A high fanout control signal needs **a tree, and a tree needs a register at every level**.
+Copying a register is not a tree; it is one level of a tree, and a tree with one level and seventy five leaves still has one
+long trunk. The way to check a tree is to ask what the longest net carries, not what the largest fanout is.
