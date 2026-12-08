@@ -7,7 +7,9 @@
 # file stays the architecture, `bd_top.tcl` keeps copying it and reading it, and this script runs ONCE and never again.
 #
 # WHAT IT CHANGES, in order:
-#   1  `dma` gains its memory to stream channel: S2MM, 64 bits on the memory side, 32 on the stream side, same burst
+#   1  `dma` gains its memory to stream channel: S2MM, 64 bits on the memory side, 64 on the stream side, same burst.
+#      THE STREAM SIDE WAS 32, and that made the walk spend four clocks on the four words of one address because a
+#      32 bit port carries one word a clock. `out_stream` sends two words a beat now (`rtl-plan` 5.69).
 #   2  `ps` gains a second high performance port, S_AXI_HP1, which is the memory side of that channel
 #   3  `fwdtop` is refreshed from `fwd_top_bd.v`, which grew the four `m_axis_result` ports today
 #   4  the two new interfaces and their clock and reset are connected
@@ -75,7 +77,7 @@ set_property CONFIG.c_include_s2mm {1} [get_bd_cells dma]
 # `Cannot set the parameter c_m_axis_s2mm_tdata_width on /dma. Parameter does not exist` twice.
 set_property -dict [list \
     CONFIG.c_m_axi_s2mm_data_width   {64} \
-    CONFIG.c_s_axis_s2mm_tdata_width {32} \
+    CONFIG.c_s_axis_s2mm_tdata_width {64} \
     CONFIG.c_s2mm_burst_size         {16} \
 ] [get_bd_cells dma]
 

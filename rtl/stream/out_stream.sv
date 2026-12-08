@@ -60,9 +60,12 @@ module out_stream
     input  logic                    o_valid,
     input  logic signed [ACC_W-1:0] o_data[LANES],
 
-    // the stream out
+    // the stream out. TWO WORDS PER BEAT, because the DMA's S2MM stream is sixty four bits wide: with a thirty two bit
+    // port the four words of one address took four clocks and the port carried half of what the channel can take. The low
+    // half of the beat is the lower lane, so the byte order in memory is exactly what a thirty two bit channel wrote and
+    // the software comparison does not change.
     output logic                    m_valid,
-    output logic [31:0]             m_data,
+    output logic [63:0]             m_data,
     output logic                    m_last,
     input  logic                    m_ready,
 
@@ -118,13 +121,19 @@ module out_stream
     // of the walk, and it is what returns the machine to idle. `last_word` says the last beat of the TRANSFER, and it is
     // only true when this walk is the one that ends the packet. A walk that does not end the packet still has to stop:
     // measured, the walk ran forever, `ro_sent` reached eighty seven thousand words and the boundary never went quiet.
-    assign walk_end  = (lane == 2'(LANES - 1)) && last_addr && (left == 16'd1);
+    // THE LAST BEAT OF AN ADDRESS, which is lane two now and not lane three: two words leave on every beat, so an
+    // address is two beats and the walk ends on the second of them. Left at `LANES - 1` the walk never ended: measured,
+    // `tlast` never rose, the walker stayed busy, and it asked for one address more than the walk had.
+    wire last_beat = (lane == 2'(LANES - 2));
+    assign walk_end  = last_beat && last_addr && (left == 16'd1);
     // A WALK ENDS THE BATCH WHEN IT IS ASKED TO, so a batch of B images raises `tlast` once and not once per image.
     assign last_word = walk_end && last_packet;
 
     // A WORD IS THE LOW THIRTY TWO BITS of one accumulator. The sign is carried by bit thirty one, because the
     // accumulator is narrower than the answer needs and the software sign extends it exactly as it does today.
-    assign m_data = hold[lane][31:0];
+    // THE BEAT IS TWO WORDS, and the low half is the lower lane: a sixty four bit write of {word1, word0} lands word0 at
+    // the lower address on a little endian bus, which is the order the thirty two bit channel produced byte for byte.
+    assign m_data = {hold[lane + 2'd1][31:0], hold[lane][31:0]};
 
     // `tlast` IS COMBINATIONAL, BECAUSE IT MUST BE TRUE ON THE SAME CLOCK AS THE WORD IT MARKS. Registered, it rose one
     // clock after the final word, which is the clock `m_valid` had already gone low, so the DMA channel never saw a last
@@ -209,8 +218,10 @@ module out_stream
                     // every address was skipped and the words were shifted by one: the bench read 1, 2, 3, 11, 12, 13
                     // where it wanted 0, 1, 2, 3, 10, 11. Fifty two words sent where sixty were due.
                     if (m_valid && m_ready) begin
-                        sent_q <= sent_q + 32'd1;
-                        if (lane == 2'(LANES - 1)) begin
+                        // TWO WORDS LEAVE ON EVERY BEAT NOW, so the counter that the register file reports counts words
+                        // and not beats. A reading that silently halved would look like a lost half of the run.
+                        sent_q <= sent_q + 32'd2;
+                        if (last_beat) begin
                             m_valid <= 1'b0;
                             lane    <= '0;
                             if (walk_end) st <= IDLE;
@@ -250,7 +261,10 @@ module out_stream
                                 req_in  <= last_addr ? {AW{1'b0}} : (addr_in + 1'b1);
                                 req_out <= 1'b1;
                             end
-                            lane <= lane + 2'd1;
+                            // TWO WORDS A BEAT, so the lane index steps by two: nought, then two, then the address is
+                            // done. The early request for the next address still goes out on the first beat, which is
+                            // where it always went.
+                            lane <= lane + 2'd2;
                         end
                     end
                 end

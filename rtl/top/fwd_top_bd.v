@@ -98,7 +98,7 @@ module fwd_top_bd #(
     // word: there is no partial last beat to describe.
     (* X_INTERFACE_PARAMETER = "XIL_INTERFACENAME m_axis_result, TDATA_NUM_BYTES 4, TDEST_WIDTH 0, TID_WIDTH 0, TUSER_WIDTH 0, HAS_TLAST 1, HAS_TKEEP 0, HAS_TSTRB 0, HAS_TREADY 1, PHASE 0.0, CLK_DOMAIN fwd_clk, LAYERED_METADATA undef, INSERT_VIP 0" *)
     (* X_INTERFACE_INFO = "xilinx.com:interface:axis:1.0 m_axis_result TDATA" *)
-    output wire [31:0] m_axis_result_tdata,
+    output wire [63:0] m_axis_result_tdata,
     (* X_INTERFACE_INFO = "xilinx.com:interface:axis:1.0 m_axis_result TVALID" *)
     output wire        m_axis_result_tvalid,
     (* X_INTERFACE_INFO = "xilinx.com:interface:axis:1.0 m_axis_result TREADY" *)

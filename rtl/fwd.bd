@@ -323,7 +323,7 @@
             "value": "16"
           },
           "c_s_axis_s2mm_tdata_width": {
-            "value": "32"
+            "value": "64"
           },
           "c_sg_length_width": {
             "value": "23"
@@ -1178,7 +1178,7 @@
             "vlnv": "xilinx.com:interface:axis_rtl:1.0",
             "parameters": {
               "TDATA_NUM_BYTES": {
-                "value": "4",
+                "value": "8",
                 "value_src": "constant"
               },
               "TDEST_WIDTH": {
@@ -1233,7 +1233,7 @@
               "TDATA": {
                 "physical_name": "m_axis_result_tdata",
                 "direction": "O",
-                "left": "31",
+                "left": "63",
                 "right": "0"
               },
               "TLAST": {

@@ -40,7 +40,7 @@ module tb_out_stream
   logic signed [ACC_W-1:0] o_data[LANES];
 
   logic        m_valid;
-  logic [31:0] m_data;
+  logic [63:0] m_data;
   logic        m_last;
   logic        m_ready;                  // combinational, driven by the consumer below
 
@@ -98,24 +98,33 @@ module tb_out_stream
   int t_last = 0;
   int nlast  = 0;
 
+  // THE BEAT CARRIES TWO WORDS. The stream is sixty four bits wide and one address is four words, so an address is two
+  // beats and the low half of a beat is the lower lane. The monitor unpacks both halves and keeps its own word count, so
+  // every check it had still runs on words and not on beats.
   always @(negedge clk) begin
     if (!clr && m_valid && m_ready) begin
       int want_addr, want_lane;
-      want_addr = nwords / LANES;       // in lane order: four words per address
-      want_lane = nwords % LANES;
-      checks++;
-      if (m_data !== (32'(want_addr) * 32'd10 + 32'(want_lane))) begin
-        fails++;
-        if (fails <= 8) $display("FAIL %s: word %0d got %0d want %0d (addr %0d lane %0d)",
-                                 NAME, nwords, m_data, want_addr * 10 + want_lane, want_addr, want_lane);
+      for (int h = 0; h < 2; h++) begin
+        automatic logic [31:0] w = m_data[32*h +: 32];
+        want_addr = nwords / LANES;       // in lane order: four words per address
+        want_lane = nwords % LANES;
+        checks++;
+        if (w !== (32'(want_addr) * 32'd10 + 32'(want_lane))) begin
+          fails++;
+          if (fails <= 8) $display("FAIL %s: word %0d got %0d want %0d (addr %0d lane %0d)",
+                                   NAME, nwords, w, want_addr * 10 + want_lane, want_addr, want_lane);
+        end
+        nwords++;
       end
+      // `tlast` MARKS A BEAT AND NOT A WORD, so it is checked once per beat and only on the beat that carries the last
+      // word. Checked per word it demanded tlast on one half of the final beat and not the other, which no stream can do.
       checks++;
-      if (m_last !== (nwords == TOTAL - 1)) begin
+      if (m_last !== (nwords == TOTAL)) begin
         fails++;
-        if (fails <= 8) $display("FAIL %s: word %0d tlast %0b, want %0b", NAME, nwords, m_last, nwords == TOTAL - 1);
+        if (fails <= 8) $display("FAIL %s: beat ending at word %0d tlast %0b, want %0b",
+                                 NAME, nwords - 1, m_last, nwords == TOTAL);
       end
       if (m_last) begin nlast++; t_last = $time; end
-      nwords++;
     end
   end
 

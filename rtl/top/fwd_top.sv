@@ -70,7 +70,7 @@ module fwd_top
     // ONE THIRTY TWO BIT WORD PER CLOCK, the low half of one accumulator at a time, in lane order, with `tlast` on the
     // last word of the last image. The processing system used to read four registers two thousand and forty eight times
     // and that cost twenty three point seven milliseconds against two point five milliseconds of compute.
-    output logic [31:0] m_axis_result_tdata,
+    output logic [63:0] m_axis_result_tdata,
     output logic        m_axis_result_tvalid,
     input  logic        m_axis_result_tready,
     output logic        m_axis_result_tlast

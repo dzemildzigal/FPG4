@@ -94,7 +94,7 @@ module tb_ro_join
   logic                     o_valid;
   // the stream out, taken at every clock it offers a word
   logic                     m_valid, m_last, m_ready = 1'b1;
-  logic [31:0]              m_data;
+  logic [63:0]              m_data;
   logic [AW-1:0]            o_addr_out;
   logic signed [ACC_W-1:0]  o_data[LANES];
 
@@ -184,11 +184,14 @@ module tb_ro_join
       tlast_cnt <= 0;
       tlast_at  <= -1;
     end else if (m_valid && m_ready && out_ok) begin
-      cap[cap_cnt] <= m_data;
-      cap_cnt      <= cap_cnt + 1;
+      cap[cap_cnt]     <= m_data[31:0];
+      cap[cap_cnt + 1] <= m_data[63:32];
+      cap_cnt          <= cap_cnt + 2;
       if (m_last) begin
         tlast_cnt <= tlast_cnt + 1;
-        tlast_at  <= cap_cnt;
+        // THE BEAT CARRIES TWO WORDS, so the last word of the beat is at index plus one, and that is the word
+        // `tlast` marks. Recorded as `cap_cnt` it named the first half of the final beat and read one word early.
+        tlast_at  <= cap_cnt + 1;
       end
     end
   end
