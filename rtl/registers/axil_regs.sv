@@ -488,8 +488,8 @@ module axil_regs
         else if (ar_addr_q == 8'hF0)      s_axil_rdata = {8'd0, enc_drops[7:0], enc_clips[7:0], 6'd0, acc_over, enc_pend_w};
         else if (ar_addr_q == 8'h90)      s_axil_rdata = ro_stalls;
         // THE WALK'S OWN CLOCKS. `0xC8` says how many clocks an image wastes; this says how much of that is the walk. The
-        // plan has said 175 of 261 for three builds on a model, and the descriptors say eleven addresses and not thirty
-        // five. One of the two numbers is wrong and this register decides which.
+        // simulation answered before the register was ever built: `tb_board_path` reads 199 clocks an image, 91 + 91 + 17
+        // for 16, 16 and 3 addresses at 5 clocks each, so the plan's 175 stood (`rtl-plan` 5.71 outcome, fault 45).
         else if (ar_addr_q == 8'h98)      s_axil_rdata = ro_clocks_busy;
         else if (ar_addr_q == 8'hF4)      s_axil_rdata = enc_drops;
         else if (ar_addr_q == 8'hF8)      s_axil_rdata = enc_groups;

@@ -80,11 +80,10 @@ module out_stream
     // wait was real or a measurement artefact. This counter is the cause. A stall costs exactly one of these clocks per
     // clock it holds, so `stalls` times 10 ns is the time the encoder took away from the read out, and nothing else.
     output logic [31:0]             stalls,
-    // THE WALK'S OWN CLOCKS SINCE `clr`. The run measures 261 idle clocks an image, and the plan has been aiming at that
-    // number for three builds on the strength of a model that says the walk is 175 of them. The model was built from a
-    // single layer sweep and applied to a three layer model, and the descriptors say one image walks eleven addresses and
-    // not thirty five. This counter is the measurement that settles it, and the overlap is not worth writing until it
-    // reads: a term that is not the term you are fixing spends a build and moves nothing.
+    // THE WALK'S OWN CLOCKS SINCE `clr`. The run measures about 250 idle clocks an image, and the plan aimed at them on the
+    // strength of a model that said the walk is 175 of them. A first reading of the descriptors said eleven addresses and
+    // not thirty five, and this counter was added to settle it. `tb_board_path` settled it first: the walk is 199 clocks,
+    // 16 + 16 + 3 addresses (`rtl-plan` 5.71 outcome, fault 45). The counter stays because it is the board's own reading.
     output logic [31:0]             clocks_busy
 );
 

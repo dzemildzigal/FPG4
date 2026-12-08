@@ -31,9 +31,9 @@ module tb_board_path
     parameter string DESC  = "C:/Users/dzemi/fpg4/board/desc3.txt",
     parameter string BIAS  = "C:/Users/dzemi/fpg4/board/bias3.txt",
     parameter string ACT   = "C:/Users/dzemi/fpg4/board/act256.bin",
-    parameter int unsigned NIMG   = 8,   // THE GATE RUNS EIGHT. At sixteen the run deadlocks at image eleven and the   // images in this run, the board's own transfer
-    parameter int unsigned NBATCH = 8,   // reason is written in `rtl-plan` 5.72 and is not yet solved   // images per batch: the driver clears between batches
-    parameter int unsigned NBATCH_MAX = 8,
+    parameter int unsigned NIMG   = 16,   // images in this run; the steady state is read from image four on
+    parameter int unsigned NBATCH = 16,   // images per batch: the driver clears between batches
+    parameter int unsigned NBATCH_MAX = 16,
     parameter int unsigned AW    = 12,
     parameter int unsigned DEPTH = 4096
 )();
@@ -114,6 +114,99 @@ module tb_board_path
     if (fails <= 12) $display("FAIL: BOARD_PATH %s", what);
   endtask
 
+  // ------------------------------------------------------------------ the clock, and what counts as progress
+  // A WATCHDOG COUNTS CLOCKS AND FAILS ON A LACK OF PROGRESS, NEVER ON ELAPSED TIME AGAINST A GUESS. The first version of
+  // the wait below added one hundred to a guard on every poll and gave up at four hundred thousand. A poll costs three
+  // clocks, so it gave up after twelve thousand clocks, and sixteen images need eighteen thousand. The engine was at image
+  // ten, running at full speed, and the bench printed a deadlock. Sixteen, one hundred and twenty eight and two hundred and
+  // fifty six images all "hung" at the same ninety six hundred arithmetic clocks, which no deadlock does: that number came
+  // from the guard and not from the design (`rtl-plan` 5.72, fault 44).
+  //
+  // PROGRESS is any of four events: a run starts, a run ends, the ring takes a block, the encoder lands a block. A design
+  // that is alive does one of them every few hundred clocks. Six thousand clocks with none is five images' worth.
+  localparam int STALL_LIMIT = 6000;
+  int cyc = 0;
+  int last_prog = 0;
+  bit hung = 1'b0;
+  int held_total = 0;           // clocks the stream stood still because the ring was full, which is flow control
+
+  always @(posedge clk) begin
+    cyc <= cyc + 1;
+    if (dut.u_engine.run_start || dut.u_engine.run_done || dut.u_engine.u_bridge.blk_done || dut.u_engine.enc_we)
+      last_prog <= cyc;
+  end
+
+  // WHAT THE LOOP IS WAITING FOR, at the clock the watchdog gives up. Every name here is a register the loop's own next
+  // state reads, so the dump says which condition never came true and not only that something did not.
+  int n_close = 0, n_we = 0;
+  always @(posedge clk) begin
+    if (dut.u_engine.run_start) begin n_close <= 0; n_we <= 0; end
+    else begin
+      if (dut.u_engine.lane_last) n_close <= n_close + 1;
+      if (dut.u_engine.acc_we)    n_we    <= n_we + 1;
+    end
+  end
+
+  task automatic snapshot(input string why);
+    $display("FAIL: BOARD_PATH %s: no run, block or encoder write for %0d clocks, at clock %0d", why, cyc - last_prog, cyc);
+    $display("NOTE BOARD_PATH loop: st %0d layer %0d img %0d want %b ready %b credits %0d seq_busy %b img_adv %b desc_vld %b",
+             dut.u_engine.u_layers.st, dut.mlayer, dut.u_engine.u_layers.img, dut.u_engine.want, dut.u_engine.ready,
+             dut.win_credits, dut.u_engine.busy, dut.u_engine.img_adv, dut.u_engine.desc_vld);
+    $display("NOTE BOARD_PATH seq: running %b busy %b done %b kb %0d n0 %0d m %0d ans_v %b last_pend %b closings %0d writes %0d",
+             dut.u_engine.u_seq.running, dut.u_engine.u_seq.busy, dut.u_engine.u_seq.done, dut.u_engine.u_seq.kb,
+             dut.u_engine.u_seq.n0, dut.u_engine.u_seq.m, dut.u_engine.u_seq.ans_v,
+             dut.u_engine.u_seq.last_pend[AW], n_close, n_we);
+    $display("NOTE BOARD_PATH boundary: quiet %b ro_flush %0d enc_pend %b enc_hold %b ro_busy %b enc_running %b col_groups %0d",
+             dut.quiet_w, dut.ro_flush, dut.enc_pend_w, dut.enc_hold, dut.ro_busy, dut.u_engine.enc_running,
+             dut.u_engine.col_groups);
+    $display("NOTE BOARD_PATH ring: credits %0d win_w %0d bcnt %0d s_ready %b",
+             dut.u_engine.u_bridge.credits_q, dut.u_engine.u_bridge.win_w_q, dut.u_engine.u_bridge.bcnt, dut.s_ready);
+  endtask
+
+  // ------------------------------------------------------------------ the boundary, one image, event by event
+  // THE TIMELINE OF ONE STEADY STATE IMAGE. Image zero pays the ring fill and the last image pays the tail, so the image
+  // in the middle is the one whose boundary is the design's own. Every line carries the clock it happened on, so the gaps
+  // between lines are the answer to where the idle clocks go.
+  localparam int TRACE_IMG = 5;
+  logic quiet_d = 1'b1;
+  logic rob_d   = 1'b0;
+  always @(posedge clk) begin
+    quiet_d <= dut.quiet_w;
+    rob_d   <= dut.ro_busy;
+    if (!clr && dut.u_engine.img_cnt == 16'(TRACE_IMG)) begin
+      if (dut.u_engine.run_start)  $display("TRACE %0d run_start layer %0d", cyc, dut.mlayer);
+      if (dut.u_engine.run_done)   $display("TRACE %0d run_done  layer %0d", cyc, dut.mlayer);
+      if (dut.ro_busy && !rob_d)   $display("TRACE %0d walk_begin", cyc);
+      if (!dut.ro_busy && rob_d)   $display("TRACE %0d walk_end", cyc);
+      if (dut.u_engine.col_start)  $display("TRACE %0d enc_start", cyc);
+      if (dut.u_engine.enc_done)   $display("TRACE %0d enc_done", cyc);
+      if (dut.u_engine.enc_we)     $display("TRACE %0d enc_land", cyc);
+      if (dut.quiet_w && !quiet_d) $display("TRACE %0d quiet", cyc);
+    end
+  end
+
+  // ------------------------------------------------------------------ the steady state split, from the engine's own wires
+  // THE BOARD'S NUMBERS ARE AVERAGES OVER 256 IMAGES, so the ring fill of image zero sits inside them as three clocks an
+  // image. This bench runs sixteen, where the same fill would read as forty. So it counts the four quantities itself and
+  // takes them twice: after `SLOPE_FROM` images and at the end. The difference over the remaining images is the steady
+  // state, which has no fill in it and is the number to hold against the board.
+  localparam int SLOPE_FROM = 4;
+  longint n_busy = 0, n_idle = 0, n_noreq = 0, n_wait = 0;
+  longint s_busy = 0, s_idle = 0, s_noreq = 0, s_wait = 0;
+  bit s_taken = 1'b0;
+  always @(posedge clk) begin
+    if (!clr) begin
+      if (dut.u_engine.busy)                                                  n_busy  <= n_busy  + 1;
+      if (dut.u_engine.layer_busy && !dut.u_engine.busy)                      n_idle  <= n_idle  + 1;
+      if (dut.u_engine.layer_busy && !dut.u_engine.busy && !dut.u_engine.want) n_noreq <= n_noreq + 1;
+      if (dut.u_engine.want && !dut.u_engine.ready)                           n_wait  <= n_wait  + 1;
+      if (!s_taken && dut.u_engine.img_cnt == 16'(SLOPE_FROM)) begin
+        s_taken <= 1'b1;
+        s_busy <= n_busy; s_idle <= n_idle; s_noreq <= n_noreq; s_wait <= n_wait;
+      end
+    end
+  end
+
   // ------------------------------------------------------------------ AXI4-Lite, one access at a time
   task automatic axil_wr(input int unsigned a, input logic [31:0] d);
     @(negedge clk);
@@ -173,9 +266,7 @@ module tb_board_path
         while (!s_tready) begin
           @(negedge clk);
           held++;
-          if (held == 500) $display("FAIL: BOARD_PATH the stream held at byte %0d: tready %b, engine s_ready %b, win_n %0d, credits %0d, have %b, blk_ready %b",
-                                   sent, s_tready, dut.s_ready, dut.u_engine.u_bridge.win_n,
-                                   dut.u_engine.u_bridge.credits_q, dut.u_gearbox.have, dut.u_gearbox.blk_ready);
+          held_total++;
         end
       end
       sent += 8;
@@ -273,32 +364,30 @@ module tb_board_path
     axil_wr(8'h04, 32'd1 | 32'h20);
   endtask
 
-  task automatic wait_done();
-    int guard = 0;
+  // THE WAIT ENDS ON DONE, ON A STALL, OR ON A LIMIT THAT SCALES WITH THE BATCH. It counts clocks, from `cyc`, and not polls.
+  task automatic wait_done(input int nimg);
     logic [31:0] s;
+    int t0;
+    t0 = cyc;
+    last_prog = cyc;
     axil_rd(8'h08, s);
-    while (!s[1] && guard < 400000) begin
-      @(negedge clk);
+    while (!s[1] && !hung && (cyc - t0) < (nimg * 4000 + 100000)) begin
+      repeat (8) @(negedge clk);
       axil_rd(8'h08, s);
-      guard += 100;
+      if (cyc - last_prog > STALL_LIMIT) begin
+        hung = 1'b1;
+        snapshot("the engine stopped");
+      end
     end
-    if (guard >= 400000) begin
-      note_fail("the engine never reported done");
-      $display("NOTE BOARD_PATH engine state: layers %0d img %0d want %b busy %b quiet %b, words loaded %0d, window %0d, credits %0d, walk state %0d, walk busy %b",
-               dut.u_engine.u_layers.st, dut.u_engine.u_layers.img, dut.u_engine.u_layers.want, dut.u_engine.layer_busy,
-               dut.u_engine.quiet, dut.words_loaded, dut.win_w, dut.win_credits, dut.u_out.st, dut.u_out.busy);
-      $display("NOTE BOARD_PATH out stream: tvalid %b, tready %b, tlast %b, ro_flush %0d, enc_pend %b, enc_hold %b, ro_start %b",
-               m_tvalid, m_tready, m_tlast, dut.ro_flush, dut.enc_pend_w, dut.enc_hold, dut.ro_start);
-      $display("NOTE BOARD_PATH walk internals: m_valid %b, lane %0d, ans_ok %b, req_out %b, addr %0d, w_left %0d, left %0d, o_valid %b, o_req %b, addr_in %0d, words %0d, base %0d",
-               dut.u_out.m_valid, dut.u_out.lane, dut.u_out.ans_ok, dut.u_out.req_out, dut.u_out.addr,
-               dut.u_out.w_left, dut.u_out.left, dut.u_out.o_valid, dut.u_out.o_req, dut.u_out.addr_in,
-               dut.u_out.words, dut.u_out.base);
+    if (!s[1] && !hung) begin
+      hung = 1'b1;
+      snapshot("the engine ran past its time limit");
     end
   endtask
 
   // ONE BATCH, THE DRIVER'S OWN SEQUENCE: clear, the ring's base again, the image count, the feed, the start. The clear
-  // lands between batches on the board and this bench now does the same, because a single clear over two hundred and
-  // fifty six images is a case the board never exercises and the bench hung on it at image ten.
+  // lands between batches on the board and this bench does the same, so a bench of several batches exercises the same
+  // clear-then-restart path the driver does thirty nine times in a run.
   task automatic run_batch(input int start_img, input int nimg);
     for (int i = 0; i < nimg * PER_IMG; i++) buf_b[i] = act_all[start_img * PER_IMG + i];
     axil_wr(8'h04, 32'd2);          // clear
@@ -306,7 +395,7 @@ module tb_board_path
     axil_wr(8'h18, 32'(WIN_BASE));  // where the incoming window goes, after every clear
     axil_wr(8'hBC, 32'(nimg));      // the image count
     wait_start_stream(nimg);
-    wait_done();
+    wait_done(nimg);
     repeat (300) @(negedge clk);
   endtask
 
@@ -368,6 +457,21 @@ module tb_board_path
              real'(idle_c) / real'(NIMG), real'(noreq_c) / real'(NIMG), real'(wait_c) / real'(NIMG),
              real'(stall_c) / real'(NIMG), real'(busy_c) / real'(NIMG));
     $display("NOTE BOARD_PATH words out %0d, last beats %0d", words_out, last_beats);
+    // THE STEADY STATE, which is the number to hold against the board. Arithmetic is a fact of the fixture and is checked;
+    // the three idle figures are the design's and are printed beside the board's own, build 99, 256 images.
+    begin
+      real d;
+      d = real'(NIMG - SLOPE_FROM);
+      $display("NOTE BOARD_PATH steady state, images %0d to %0d, per image: arithmetic %0.1f, idle %0.1f, no request %0.1f, ring wait %0.1f",
+               SLOPE_FROM, NIMG - 1, real'(n_busy - s_busy) / d, real'(n_idle - s_idle) / d, real'(n_noreq - s_noreq) / d,
+               real'(n_wait - s_wait) / d);
+      $display("NOTE BOARD_PATH the board, build 99, 256 images:               arithmetic 881.0, idle 253.0, no request 248.0, ring wait 3.0, encoder refusal 6.0");
+      $display("NOTE BOARD_PATH the stream stood still %0d clocks, a full ring holding it", held_total);
+      checks++;
+      if (!hung && (n_busy - s_busy) * 1 !== longint'(881) * longint'(NIMG - SLOPE_FROM))
+        note_fail($sformatf("arithmetic is %0d clocks over %0d images, the board's 881 an image says %0d",
+                            n_busy - s_busy, NIMG - SLOPE_FROM, 881 * (NIMG - SLOPE_FROM)));
+    end
 
     // THE COUNTERS MUST ADD UP TO THE RUN. Arithmetic plus idle is the whole of the 256 image batch on the board: 881 plus
     // 253 per image. A bench that reports a different split is measuring a different path.

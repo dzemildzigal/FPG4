@@ -506,10 +506,10 @@ module tb_ro_join
     $display("NOTE %s store writes %0d, bridge bytes %0d, busy clocks %0d", NAME, wr_pulses, bridge_bytes, busy_cycles);
 
     $display("");
-    // THE WALK'S OWN CLOCKS, PRINTED WHERE THE WALK LIVES. This bench is the real three layer model at the consumer's
-    // size, so these are the clocks silicon spends, and they cost ninety seconds of simulation instead of a build and a
-    // board run. The plan's "175 clocks an image" came from a single layer sweep times thirty five addresses; this bench
-    // prints `words 4` per layer, so one image walks eleven addresses and the walk cannot be 175 clocks.
+    // THE WALK'S OWN CLOCKS, PRINTED WHERE THE WALK LIVES. THIS FIXTURE IS NOT THE BOARD'S MODEL, and a first reading of
+    // this line said it was (`rtl-plan` 5.71 outcome, fault 45). It walks `words 4` per layer, which is eleven addresses
+    // an image, while the board's model walks 16, 16 and 3: thirty five addresses and 199 clocks, measured on
+    // `tb_board_path`. The clocks printed here are the clocks of THIS fixture and no other.
     $display("NOTE %s idle split over %0d images: idle %0d, of which the walk %0d, the ring %0d, no request %0d, encoder refusal %0d, unexplained %0d",
              NAME, IMG_N_TB, int'(idle_cycles_w), int'(ro_clocks_busy), int'(wait_cycles_w), int'(noreq_cycles_w),
              int'(ro_stalls), int'(idle_cycles_w) - int'(ro_clocks_busy) - int'(wait_cycles_w));

@@ -4996,6 +4996,47 @@ still fit its model, because the sweep is the only check that the cost model did
 That is a race whose symptom is a wrong answer on one image in a thousand, which is the worst class of fault this project
 has, and it would pass every bench.
 
+**Update after 5.72 (2026-12-08). The design note above stands, and its premise is now measured.** 5.71 tried to retract
+it and 5.72 shows the retraction was wrong. `tb_board_path` reproduces the board's idle split, and it splits the 251 idle
+clocks of one image into walks 199, encoder finishing the last block 42, handshakes 10. Hiding all of that behind other
+images' arithmetic is worth 251 of 1,135 clocks, **22 per cent**, not the 3.9 per cent that 5.71 computed from one wrong
+descriptor reading.
+
+The "region ring" that this note calls build 98 shipped as build 99 and moved no clock, as the note predicted. The build
+order table above no longer fits, for two reasons. Builds 98 to 100 went to other things. And a cycle count is a simulation
+fact, so every step except the last is built and measured in the gate with `tb_board_path`; only the last one needs the
+board. The steps are:
+
+| Step | Change | Bench prediction, clocks an image in steady state | Falsifier |
+| :--- | :--- | -: | :--- |
+| S1 | the epilogue context, the region stride and the per image encoder regions (the three preconditions below), still one image at a time | **1,135.1, nothing moves** | any clock moves, or any logit changes |
+| S2 | two sequencer loops share the lane array and one epilogue behind an oldest first arbiter | **945** | above 980 |
+| S3 | three loops | **900** | above 960 |
+| S4 | the board build of S3 | WNS at or above 0 at 100 MHz, 0.092 s, 109,000 images a second, 120,000 of 120,000 exact | WNS below 0, or a run above 0.100 s |
+
+Both schedule models give the same shape. `python/roadmap_numbers.py`, written before any of this, gives 972 clocks for two
+images in flight and 882 for three. A job shop sketch fed with the bench's own clocks (lanes: 792, 72, 20; epilogue: 115,
+115, 21) gives 924 and 879. The bench reads 1,135 for one image where the sketch says 1,114, so the predictions in the table
+add the 21 clocks of handshakes that the sketch leaves out.
+
+**Three preconditions that reading the RTL for this update found.** Each one is harmless today because the schedule is
+serial, and each one becomes a wrong answer on one image in a thousand with two images in flight.
+
+1. **The region is 3 addresses wide and the writes are 16 wide.** `acc_write_base` moves only when the last layer starts,
+   so layers zero and one of image `i` write 16 accumulator addresses from the base that image `i - 1` used, and a region is
+   `r_acc_words` of the last layer, which is 3. The 16 addresses run over the next five regions. Serially those regions
+   hold nothing yet. With two images in flight, image `i + 1`'s layer zero lands on the answers image `i` has not read. The
+   region stride must be the largest stride of any layer.
+2. **The walk and the encoder read the current layer's descriptor live.** `p_exp`, the activation, `enc_en`, `enc_up`, the
+   bias base and the encoder base all come from registers that follow `mlayer`. When the loop has moved on, they describe a
+   different layer than the one the walk is finishing. They must be latched when the walk starts.
+3. **The encoder's output has one region per layer** (`ENC0 892`, `ENC1 896`). Two images would write the same blocks.
+
+**What S2 does not need.** The ring already releases a window per image, the store already has four regions, and the
+epilogue (walk, collector, encoder) is one unit that serves one layer at a time. Two images in flight therefore need one
+extra loop counter, one arbiter, and the three latches above. They do not need a second encoder, a second walk or a wider
+memory.
+
 ## 5.69 THE RESULT STREAM IS SIXTY FOUR BITS, AND THE WALK DID NOT GET FASTER. BUILD 98. 2026-12-08
 
 **The measurement this builds a fix for.** The shape sweep measures the read out at 5.000 clocks per address walked,
@@ -5215,6 +5256,14 @@ walk's main `always_ff` block — **the exact fault 38 that `check_drivers.py` w
 by the same person.** `DRIVERS 1` named the two lines before the gate ran. The rule holds and the tool works: one register,
 one `always_ff` block, and the check runs before the push and not after the failure.
 
+**Outcome, found the same day in simulation, without the build (fault 45).** The falsifier fired. The walk reads **199
+clocks an image** on `tb_board_path`: 91 for layer zero, 91 for layer one, 17 for layer two, at 5.0 clocks an address. That
+is above the 120 the falsifier named, so hypothesis B holds and the plan's 175 stood. The table above read `N` as 16 for
+layers zero and one. Word 0 of the descriptors (`board/desc3.txt`) says `N` is 64, 64 and 12, and word 2 says the three
+layers write 16, 16 and 3 accumulator addresses: **35 addresses**, which is what 5.63 multiplied. The 44 clocks that
+`tb_ro_join` printed is the walk of a two layer fixture with far fewer addresses, and it never measured the real model.
+Build 100 was killed before it ran, and the number it would have printed came from a simulation that takes 17 seconds.
+
 ## 5.72 THE BENCH THAT REPRODUCES THE BOARD. BUILD 101's INSTRUMENT. 2026-12-08
 
 **Fault 42, restated because this section exists to fix it.** The board reports 253 idle clocks an image and 248 of them are
@@ -5257,14 +5306,87 @@ defined value.
 | the engine ran thirty seven clocks an image and stopped | ring constants guessed instead of read: the base is **304**, `acc_words` is **3**, the encoder base is **892** |
 | ninety six beats demanded, forty eight sent | a beat carries two words since build 98, and the monitor counts beats |
 
-**What is NOT solved, and it is written down rather than hidden.** The bench deadlocks above ten images. At sixteen it stops
-with `layer_seq` in `S_WALK`, `want` low, the boundary quiet and the walk idle: the loop is waiting for `run_done`, and
-`forward_seq` never raises it because its `done` needs the final element's accumulator write, which never arrives. The hang is
-at the twelfth window of a twelve window ring, which is the first window reused after a wrap. **The board runs two hundred and
-fifty six images per batch thirty nine times per run and does not hang**, so either the bench differs from the board in the
-feed or the board is getting away with something the bench cannot. The gate therefore runs this bench at eight images, which
-passes and which is where the numbers above come from, and the deadlock is the next thing to chase.
+**The deadlock was the bench's own timeout (fault 44).** The bench stopped with "the engine never reported done" on any run
+above ten images, and the first plan went looking for a hang at the twelfth window of the ring. There is no hang. The wait
+loop added 100 to a guard on every poll and gave up at 400,000. A poll costs three clocks, so the loop gave up after about
+12,000 clocks, and sixteen images need 18,000.
 
-**The value, stated plainly.** Two hundred and forty eight clocks an image, seventeen and a half per cent of the run, are now
-reproducible in ninety seconds of simulation instead of a build and a board run. That is what makes the next three
-experiments free.
+Three runs showed it before anyone read the loop. Runs of 16, 128 and 256 images all stopped with 9,600 arithmetic clocks
+behind them. A deadlock that depends on a window or an image stops at that image. A timer stops at a clock count, and these
+three runs stopped at a clock count. The "stream held" lines were flow control: the bench printed `FAIL` after 500 clocks
+of a full ring, and an image takes 1,135 clocks, so a full ring always holds the stream longer than that.
+
+The bench now counts clocks and fails on lack of progress: no run start, run end, ring block or encoder write for 6,000
+clocks, which is five images. When it fails it prints the loop, the sequencer, the boundary and the ring.
+
+**The bench at the board's batch size** (256 images, the board's own store, descriptors, bias and activations, one batch):
+
+| Per image | Board, build 99 | Bench, 256 images | Bench, steady state |
+| :--- | -: | -: | -: |
+| arithmetic | 881 | **881.0** | **881.0** |
+| idle | 253 | 254.6 | 254.1 |
+| no request | 248 | **248.0** | 248.1 |
+| ring wait | 3.0 | 3.6 | 3.0 |
+| encoder refusal | 6.0 | **6.0** | |
+
+Arithmetic, no request and encoder refusal match to the clock. The 1.6 clocks of extra idle are the ring fill of image
+zero: the bench starts its stream on the clock it starts the engine, and the board arms the DMA first. This table is the
+acceptance test. A number from this bench is a measurement of the board.
+
+**Where the idle clocks go.** One image in steady state (image 5), with a clock stamp on every event:
+
+| Phase | Clocks |
+| :--- | -: |
+| layer 0 arithmetic | 792 |
+| boundary after layer 0 | 115 |
+| layer 1 arithmetic | 72 |
+| boundary after layer 1 | 115 |
+| layer 2 arithmetic | 20 |
+| boundary after layer 2, up to the next image | 21 |
+| **one image** | **1,135** |
+
+A 115 clock boundary holds: 1 clock from run end to walk start; 91 clocks of walk (16 addresses at 5 clocks, plus 11 to
+start); 21 clocks while the encoder finishes the last block and lands it; 2 clocks from quiet to the next run start. The
+boundary after layer 2 has a 17 clock walk and no encoder.
+
+| Idle part | Clocks an image | Share of 251 |
+| :--- | -: | -: |
+| walks | 199 | 79 % |
+| encoder finishing the last block | 42 | 17 % |
+| handshakes | 10 | 4 % |
+
+**Fault 45: a number from a small fixture overruled a number from the real model.** `tb_ro_join` measured 44 clocks of
+walk on a two layer fixture. 5.71 then read `N` as 16 where the descriptor says 64, counted 11 addresses where the model has
+35, called 5.63's 175 "wrong by four", and rewrote the ceiling of step 3 from 21 per cent to 3.9. The real model walks 35
+addresses and 199 clocks, and 5.63 was right. This is fault 42's twin: fault 42 is a bench that ties off the resource that
+owns the cost, and fault 45 is a bench that is smaller than the thing it measures. **Rule: a measurement is as large as its
+fixture, so a number from a smaller model cannot retract a number from the real one. Before retracting, reproduce the
+contradicting measurement on the model it contradicts, and read the fields from the file the board loads.**
+
+**The encoder is not the limiter either. Two predictions, both falsified.** The timeline shows the encoder one block after
+another at 23 clocks each (21 clocks from start to landing, 2 more to the next start), which looks like the encoder sets the
+pace. I predicted that a wider quantiser would shrink the boundary to 99 clocks at 4 units and 87 at 16 units. I changed the
+`QUNITS` parameter of the encoder, ran the bench, and put the parameter back.
+
+| `QUNITS` | Quantise clocks | Start to landing | Block period | Boundary after layer 0 | Predicted |
+| :--- | -: | -: | -: | -: | -: |
+| 2 (build 99) | 8 | 21 | 23 | 115 | |
+| 4 | 4 | 17 | **23** | **111** | 99 |
+| 16 | 1 | 14 | **23** | **108** | 87 |
+
+The encoder got 7 clocks faster and the block period did not move. The walk and the collector deliver one block per 23
+clocks. Four addresses at 5 clocks is 20, and I have not yet measured where the other 3 clocks sit, probably in the
+collector's hand over. At 23 clocks a block today the encoder and the walk match, so speeding up either one moves only the
+tail of the last block, 4 to 7 clocks. Both must speed up together, and that matters once step 4 makes the arithmetic shorter
+than the 241 clocks the walk and encoder need for one image. A step that hides the boundary behind other images' arithmetic
+(5.68) removes both limits at once, which is why it comes first.
+
+**Fault 43 and fault 44, and the rules they add.**
+
+| Fault | What happened | Rule |
+| :--- | :--- | :--- |
+| 43 | five registers in `axil_regs` had no reset, and the reset sits in the hardware reset branch, not in the soft clear, so the driver's per batch clear still keeps the ring registers | a register is reset or it is a simulation trap; "it works on silicon" does not show a register has a defined value |
+| 44 | the bench's wait loop counted polls and gave up after 12,000 clocks | a watchdog counts clocks and fails on lack of progress, never on elapsed time against a guess |
+
+**What this section now gives.** A bench that reproduces the board's idle split to the clock, in 17 seconds for 16 images
+and 47 seconds for 256. Every cycle count from here on comes from it in the gate, and only wall time needs the board.
