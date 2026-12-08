@@ -218,8 +218,8 @@ as a trade, not as a win.
 
 The order of work that follows from this document:
 
-1. Define the encoder as a unit. It is steps 1 and 9, it is half the arithmetic,
-   and it is the only part of the pipeline that has never been designed.
+1. ~~Define the encoder as a unit.~~ Done. The encoder is gated, it is instantiated in `fwd_engine`, and it wrote four blocks
+   per image on the board. `docs/rtl-plan.md` section 5.62 and `docs/milestone_p2.md` record the measurements.
 2. Fill section 4 with real numbers, in the order 3, 4, 5, 6, 7, then 1, 9.
 3. Then synthesise the whole block in rung E9.
 

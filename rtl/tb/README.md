@@ -17,10 +17,10 @@ the training loop calls. A **bench** drives one line, waits for the block, and c
 Twenty three vector files. A bench that needs no vector file builds its stimulus itself, and the best of those
 are exhaustive.
 
-## The twenty benches the gate runs
+## The twenty five benches the gate runs
 
-`rtl/gate.bat` runs these twenty tops and stops the line on the first failure. The counts are from the last green
-run.
+`rtl/gate.bat` runs these twenty five tops and stops the line on the first failure. The counts are from the last green
+run, build 90, 2026-12-08.
 
 | Top | What it gates | Checks |
 |-|-|-:|
@@ -44,10 +44,21 @@ run.
 | `tb_out_stream` | walking the store onto an AXI-Stream | 127 |
 | `tb_fwd_engine` | the whole layer, engine against a reference encoder | 62 |
 | `tb_axis_gearbox` | wide beats into one byte per clock | 60 |
+| `tb_tile_mem_bank4` | four rotated banks in place of one memory, swept over every base | 55,493 |
+| `tb_desc_ram` | the descriptor table, three words per layer, one entry read per layer | 48 |
+| `tb_layer_seq` | the layer and image loop, and the quiet rule at a boundary | 56 |
+| `tb_fwd_model` | two layers joined: the engine, the shipped mux, the encoder writing a block the next layer reads | 37 |
+| `tb_ro_join` | `fwd_engine` and `out_stream` joined the way `fwd_top` joins them: a walk after every layer, one last beat per batch | 23 |
 
-**Total: 1,334,944 comparisons, 0 failures.**
+**Total: 1,390,601 comparisons, 0 failures.**
 
-## The nine benches that are not in the gate
+`tb_ro_join` is the newest of the five and it exists because of a fault no other bench could see. In model mode the read out
+is the input of the next layer, so a walk that does not run after every layer leaves every layer above zero reading stale
+memory. `tb_fwd_model` plays the read out itself, so it passes either way. The new bench instantiates both blocks with
+`fwd_top`'s own wiring and fails on the design that shipped without the walk. `docs/rtl-plan.md` section 5.62 has the
+record.
+
+## The twelve benches that are not in the gate
 
 These exist and pass when run by hand, but the gate does not run them. Some are covered indirectly, some are
 not. They are listed so nobody assumes they are running.
@@ -73,7 +84,11 @@ gate. Adding them is a small job with a large return.
 ## Where this folder sits in the engine
 
 It is outside the engine. It is the thing that says the engine is right. A bench instantiates one block
-directly, or for `tb_fwd_engine` and `tb_lane_array`, several at once.
+directly, or several at once when the contract lives between them: `tb_lane_array` for four lanes, `tb_fwd_engine` for the
+sequencer and one layer, `tb_fwd_model` for two layers, and `tb_ro_join` for the engine joined with the read out.
+
+The rule that came out of builds 82 to 89: **a contract between two blocks needs a bench at the level where they are
+joined.** A bench that plays one side of the contract itself cannot see that side being wired wrongly in the design.
 
 ## Why the lane count does not change this folder
 

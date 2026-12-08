@@ -62,7 +62,7 @@ memory does not care. The host path does not care.
 | :--- | :--- | :--- |
 | **P0 done** | one lane array, one layer, accumulators out by DMA | 128 of 128 images match the Python model. Done |
 | **P1 done** | activation in the fabric | a 784 by 16 ReLU result from the board matches Python element by element, not by argmax. Done 2026-12-04, build 58, 128 of 128 with the activation on and 128 of 128 with it off |
-| **P2** | more than one layer, loop or chain | the 784-16-16-10 logits from the board match Python, then argmax accuracy matches at 96.96 on MNIST |
+| **P2 done** | more than one layer, loop or chain | done 2026-12-07, build 80. The 784-64-64-10 logits from the board matched Python on 120,000 of 120,000 values, and 9,689 of 10,000 images classified correctly, 96.89 percent for the seed 42 checkpoint. `docs/milestone_p2.md` |
 | **P3** | loss and accuracy in the fabric | the loss and the accuracy of one batch match Python |
 | **P4** | training, piece by piece | one weight gradient matches the Python integer model bit for bit, then one whole step does |
 | **P5** | the engine is configurable | three different user choices build through one generator script, and each one passes the same gate |
@@ -71,12 +71,20 @@ memory does not care. The host path does not care.
 P1 to P3 are the inference engine. P4 is the training engine. P5 is what makes
 the work reusable. P6 is what makes the claim "cross architectural" true.
 
-## 5 What P2 needs that does not exist yet
+## 5 What the next phase needs
 
-The encoder. It is written and gated, four blocks, and it is not instantiated
-anywhere. A layer can only feed the next layer when a 48 bit answer becomes 16
-payload codes and a scale. This is the single missing link between the engine
-that exists and a network that runs.
+The encoder closed P2. A 48-bit answer now becomes sixteen payload codes and a scale, the block lands in the tile memory, and
+the next layer reads it. The engine runs three layers of the real model and the whole MNIST test set on silicon.
+
+Two jobs are next, and they belong together:
+
+| Job | Why it belongs with the other |
+| :--- | :--- |
+| a second accumulator bank | the way out reads one bank while the next image accumulates in the other. Today the two take turns |
+| the streaming design | the ring hands over one window per image. A batch of one image gives nothing to overlap, so the batch size and the stream are one decision |
+
+The board takes 0.4 s of wall time for 10,000 images, 0.113 s of which is arithmetic. `docs/milestone_batch.md` has the
+measurement.
 
 ## 6 What P5 needs, and the lesson that is already paid for
 
@@ -98,6 +106,17 @@ produces a design that cannot be connected.
 | Answers right, 128 images | 128 of 128 |
 | Area, build 58 | 7,416 LUT6, 6,976 flip flops, 35 block RAM, **0 DSP** |
 | Worst slack | +0.811 ns at 100 MHz |
+
+Build 90, the three layer model with batched read out, measured on 2026-12-08:
+
+| Item | State |
+| :--- | :--- |
+| The whole MNIST test set | **120,000 of 120,000 logits exact, 9,689 of 10,000 correct, 96.89 percent** |
+| Wall time | 0.4 s for 10,000 images in 40 batches of 250 |
+| Arithmetic | 9,130,000 clocks, 913 clocks per image, 109,529 images per second |
+| Area | 9,645 LUT6, 10,050 flip flops, 31 block RAM, **0 DSP** |
+| Worst slack | +0.889 ns at 100 MHz |
+| Gate | 25 benches, 0 failures |
 | Floats in the training loop | 0, proven by `python/audit_float.py` |
 | Non-linear block in the fabric | **ReLU, CTRL bit 2, bit identical to Python** |
 | Encoder wired in | **no** |
