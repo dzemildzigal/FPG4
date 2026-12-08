@@ -78,6 +78,10 @@ module fwd_engine
     output logic                    run_done,    // one clock per finished run, for the ring
     output logic                    img_done,    // one clock per finished image, for the ring's window release
     output logic                    batch_done,  // one clock per finished BATCH, the only thing that may start a read out
+    // THE WALK IS THE LAST IMAGE OF THE BATCH, as a level, for the walk that is running now. `img_cnt` counts images
+    // finished, and it is only ever advanced by the LAST layer of an image, so during the last layer's walk of image i
+    // it reads i. `fwd_top` needs this to raise `tlast` once per batch and not once per image.
+    output logic                    batch_last_img,
     output logic [3:0]              mlayer,      // the layer being run, which is also its descriptor index
     output logic [7:0]              stall,       // clocks the layer boundary waited, saturating at 255
     input  logic                    relu_en,     // the run time activation choice
@@ -373,9 +377,13 @@ module fwd_engine
     // uses one value that cannot move under it, and the live counter is free to step whenever it likes.
     logic [AW-1:0] acc_write_base;
 
+    // IN MODEL MODE THE BASE IS ZERO, AND THAT IS NOT THE OLD BUG COMING BACK. The read out runs after EVERY walk, so the
+    // store is emptied between images and every image may use address zero. A base that moved would put image i's answers
+    // where nothing reads them. Single layer mode keeps the step, because there the processing system reads once at the
+    // end and every image needs its own slot.
     always_ff @(posedge clk) begin
-        if (clr || start)                              acc_write_base <= '0;
-        else if (run_start && (model_en ? r_last : 1'b1)) acc_write_base <= acc_img_off;
+        if (clr || start)                                 acc_write_base <= '0;
+        else if (run_start && (model_en ? r_last : 1'b1)) acc_write_base <= model_en ? {AW{1'b0}} : acc_img_off;
     end
 
 
@@ -399,6 +407,7 @@ module fwd_engine
     end
 
     assign batch_done = img_done && ((img_cnt + 8'd1) >= ((r_img_n == 8'd0) ? 8'd1 : r_img_n));
+    assign batch_last_img = ((img_cnt + 8'd1) >= ((r_img_n == 8'd0) ? 8'd1 : r_img_n));
 
     always_ff @(posedge clk) begin
         if (clr) seq_done_d <= 1'b0;

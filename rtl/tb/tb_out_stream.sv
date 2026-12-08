@@ -53,6 +53,10 @@ module tb_out_stream
 
   out_stream #(.AW(AW), .LANES(LANES)) dut (
       .clk(clk), .clr(clr), .start(start), .stall(stall_in), .stalls(stalls_w), .img_n(img_n), .acc_words(acc_words),
+      // THIS WALK ENDS THE PACKET. One start walks every image of this case, so the last word of the last image is the
+      // last word of the transfer, which is the tie the bench used to get for free. An unconnected input here is a hole
+      // and it made `tlast` unknown: measured, four failures and a walker that never stopped.
+      .ends_packet(1'b1),
       .o_req(o_req), .o_addr(o_addr), .o_valid(o_valid), .o_data(o_data),
       .m_valid(m_valid), .m_data(m_data), .m_last(m_last), .m_ready(m_ready),
       .busy(busy), .sent(sent));

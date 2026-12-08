@@ -188,6 +188,8 @@ module fwd_top
     // only the last layer's answers reach the DMA. `quiet` is what the layer loop waits on: it says the read out has
     // drained and the encoder holds no unwritten block.
     logic          ro_start;
+    logic          ro_tlast;                     // this walk ends the packet
+    logic          batch_last_img;               // this walk is the last image of the batch
     logic [1:0]    ro_flush;
     logic          quiet_w;
     logic          out_mvalid;
@@ -244,26 +246,25 @@ module fwd_top
     // own beyond 0xE8, so it keeps the same two way choice, written once.
     assign e_enc_base = model_en ? desc_q.enc_base : enc_base;
 
-    // THE READ OUT IS STARTED BY THE WALK IN MODEL MODE. `run_done` is one clock after the walk's last accumulator write
-    // landed, so the store is complete when the read out starts. In single layer mode the processing system still asks
-    // for it with the register write it always used.
-    // THE READ OUT IS STARTED ONCE PER RUN AND IT CARRIES THE WHOLE BATCH. Build 79 forced `img_n` to one in model mode,
-    // so the stream raised its last beat at the end of every IMAGE and the direct memory access block closed its transfer
-    // once per image: the processing system then had nine microseconds to re-arm, which it cannot do, and two transfers in
-    // nine thousand five hundred reported a slave error. `out_stream` already counts `left` down from `img_n` and raises
-    // its last beat only on the last address of the last image, so the batch needs no new logic here, only the real count.
-    // THE START WAITS FOR THE LAST ACCUMULATOR WRITE TO LAND. `acc_last` is pipelined: the walk reports its end one clock
-    // after the sequencer closes, and the write it belongs to rides the same pipeline. Starting on the batch's `done`
-    // clock asked the store for addresses that were still being written, and silicon read back zeros and the bias alone.
-    // Eight clocks is longer than that pipeline and shorter than a walk: measured, the whole three layer walk is nine
-    // hundred and thirteen clocks, so this costs eight of them once per batch.
-    logic [3:0] ro_wait;
-    always_ff @(posedge clk) begin
-        if (clr)                      ro_wait <= 4'd0;
-        else if (model_en && batch_done) ro_wait <= 4'd8;
-        else if (ro_wait != 4'd0)     ro_wait <= ro_wait - 4'd1;
-    end
-    assign ro_start = model_en ? (ro_wait == 4'd1) : ro_go;
+    // ONE WALK AFTER EVERY LAYER, ONE IMAGE LONG. THIS IS THE CONTRACT, AND IT WAS BROKEN FROM BUILD 82 TO 89.
+    //
+    // In model mode a walk is not only the way the answers leave: it is the way the NEXT LAYER GETS ITS INPUT. The walk
+    // reads the accumulator store, `out_path` adds the bias and the activation, and the collector and the encoder turn
+    // that into one block that lands in the tile memory, which is what layer one reads. So a walk that does not run after
+    // layer zero leaves layer one reading stale memory, and every later layer does the same.
+    //
+    // Build 80 started a walk on every `run_done` and was bit identical to Python on one hundred and twenty eight images.
+    // Build 82 changed the start to once per batch, which reads layer zero's answers, then layer one's answers over the
+    // top of them, then layer two's - and the encoder saw one block instead of one per layer. Measured on build 89 on
+    // silicon, with the encoder counters read at the end of the run: `blocks 0, groups 0`. Build 80's own log line for
+    // the same model says four blocks.
+    //
+    // THE BATCH IS STILL ONE TRANSFER. `out_stream` walks one image per layer, and only the walk of the LAST layer of the
+    // LAST image raises `tlast` (`batch_last_img`), so the direct memory access block closes one packet for the batch and
+    // the processing system arms once. `img_n` is one here because one walk covers one image; the batch lives in the
+    // engine's own image counter, not in the walk.
+    assign ro_start  = model_en ? run_done : ro_go;
+    assign ro_tlast  = model_en ? (e_last && batch_last_img) : 1'b1;
 
     // THE BOUNDARY IS QUIET WHEN NOTHING IS IN FLIGHT. Two clocks, because the read out needs one clock to raise `busy`
     // after it is asked: testing `busy` on the asking clock would read a machine that has not started yet, and the loop
@@ -333,7 +334,7 @@ module fwd_top
     // back before the next layer starts, so the read out always walks exactly one image.
     out_stream #(.AW(AW), .LANES(LANES)) u_out (
         .clk(clk), .clr(clr),
-        .start(ro_start), .img_n(img_n), .acc_words(e_acc_words),
+        .start(ro_start), .img_n(model_en ? 8'd1 : img_n), .acc_words(e_acc_words), .ends_packet(ro_tlast),
         .stall(enc_hold), .stalls(ro_stalls),
         .o_req(ro_req), .o_addr(ro_addr), .o_addr_in(ro_addr_in), .o_valid(o_valid), .o_data(o_data),
         .m_valid(out_mvalid), .m_data(m_axis_result_tdata), .m_last(m_axis_result_tlast),
@@ -357,6 +358,7 @@ module fwd_top
         .relu_en(e_relu), .enc_en(e_enc), .enc_up(e_up), .enc_base(e_enc_base),
         .enc_blocks(enc_blocks), .enc_clips(enc_clips), .enc_drops(enc_drops),
         .enc_groups(enc_groups), .enc_lost(enc_lost), .enc_hold(enc_hold), .enc_pend(enc_pend_w),
+        .batch_last_img(batch_last_img),
         .start(start), .busy(busy), .done(done),
         .bw_en(bw_en), .bw_addr(bw_addr), .bw_data(bw_data),
         .o_req(eng_req), .o_addr(eng_addr), .o_addr_in(ro_addr_in), .o_valid(o_valid), .o_addr_out(o_addr_out),

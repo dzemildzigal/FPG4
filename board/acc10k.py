@@ -4,12 +4,17 @@
 # once, arms one transfer per BATCH of images, and reads the answers back out of memory. It writes no window per image,
 # arms no transfer per image and waits on no deadline.
 #
-# WHAT ONE RUN IS. One `start` runs `img_n` images back to back: the ring hands over one window per image, the engine
-# walks three layers for each, and the answers of image i land at `i * acc_words` in the accumulator store. When the last
-# image finishes, the read out starts once and walks `img_n * acc_words` addresses flat, four words to an address, and
-# raises its last beat on the very last one. So one packet carries one batch and the length of the packet is the length
-# of the batch, not a guess.
+# WHAT ONE RUN IS. One `start` runs `img_n` images back to back: the ring hands over one window per image and the engine
+# walks three layers for each. A walk is started after EVERY layer, because in model mode the walk is also how the next
+# layer gets its input: the answers leave through `out_path`, the collector and the encoder turn them into a block, and the
+# next layer reads that block. So each image's answers are read out of the store immediately after its own top layer, at
+# address zero, and the store is reused by the next image.
 #
+# ONE PACKET PER BATCH, AND IT IS THE `tlast` THAT MAKES IT ONE. `out_stream` raises its last beat only on the last word of
+# the last layer of the LAST image, so the direct memory access block closes its transfer at the end of the batch and the
+# processing system arms once for two hundred and fifty images. The length of the packet is `BATCH * 12` words, which is a
+# number the software knows before it starts.
+
 # WHY THE BATCH IS TWO HUNDRED AND FIFTY. `0xBC` is eight bits, so two hundred and fifty five is the ceiling. The
 # accumulator store is one thousand and twenty four words, and a batch of B images needs `B * 3` of them for the twelve
 # wide last layer, so two hundred and fifty is safe with room and forty runs cover the whole test set.
@@ -180,9 +185,11 @@ for start in range(0, N_IMG, BATCH):
     ol.dma.sendchannel.wait()
     clk_total += rd(0xA8)
     done_imgs += b
-    stats = rd(0x74)
-    print("BATCH images %d to %d done in %.3f s, ro_sent %d, write max %d count %d, clocks %d"
-          % (start, start + b - 1, time.time() - t0, rd(0xE4), (stats >> 24) & 0xFF, (stats >> 16) & 0xFF, rd(0xA8)))
+    # `ro_sent` IS THE ONE NUMBER THAT PROVES THE PACKET WAS THE WHOLE BATCH: twelve words per image, times the images in
+    # this batch, and it is thirty two bits wide so it does not wrap. The write count in `acc_stats` is eight bits and
+    # wraps after seven images, so it would only mislead here and it is not printed.
+    print("BATCH images %d to %d done in %.3f s, ro_sent %d of %d, clocks %d"
+          % (start, start + b - 1, time.time() - t0, rd(0xE4), b * STRIDE * 4, rd(0xA8)))
 
 res_buf.invalidate()
 raw = np.asarray(res_buf).astype(np.int64)

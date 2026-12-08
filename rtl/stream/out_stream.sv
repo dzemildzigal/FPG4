@@ -35,6 +35,11 @@ module out_stream
     input  logic                    start,          // one clock pulse: stream `img_n * acc_words` addresses
     input  logic [7:0]              img_n,          // images the last run produced, zero means none
     input  logic [AW-1:0]           acc_words,      // addresses one image uses
+    // DOES THIS WALK END THE TRANSFER. `tlast` marks the last word of the last image of the batch, and only that word
+    // may carry it. Model mode walks ONE IMAGE PER LAYER, so the walk that ends the batch is the last layer's walk of
+    // the last image: `fwd_top` knows which one that is and says so here, and this block latches it at `start` so the
+    // answer cannot change under the walk it belongs to.
+    input  logic                    ends_packet,
     // BACK PRESSURE FROM THE ENCODER. The collector holds one block and refuses a group while the encoder is busy, so a
     // walk that never waits loses half its groups: measured on silicon, 256 of 512 groups accepted and 1,024 values
     // dropped. While `stall` is high this block keeps its address and asks again later. It costs one clock per block and
@@ -82,6 +87,7 @@ module out_stream
     logic signed [ACC_W-1:0] hold[LANES]; // the answer, held while it is sent
     logic [31:0]        sent_q;
     logic [31:0]        stalls_q;
+    logic               last_packet;      // this walk ends the transfer, latched at `start`
 
     // NO MULTIPLY IN THIS BLOCK. `img_n * acc_words` is two variables, so the synthesiser built a DSP48 for it and the
     // area report read one digital signal processor where the rule is zero. A counter per image removes it, and the
@@ -90,9 +96,15 @@ module out_stream
     // address i * acc_words. A per image counter that reset the address walked the same four addresses three times and
     // the bench read 0 where it wanted 50. Two counters, `w_left` inside the image and `left` across images, give the
     // flat address without a multiply.
-    logic last_addr, last_word;
+    logic last_addr, walk_end, last_word;
     assign last_addr = (w_left == AW'(1));
-    assign last_word = (lane == 2'(LANES - 1)) && last_addr && (left == 8'd1);
+    // TWO DIFFERENT QUESTIONS, AND FOLDING THEM INTO ONE ENDED A WALK NOWHERE. `walk_end` says this address is the last
+    // of the walk, and it is what returns the machine to idle. `last_word` says the last beat of the TRANSFER, and it is
+    // only true when this walk is the one that ends the packet. A walk that does not end the packet still has to stop:
+    // measured, the walk ran forever, `ro_sent` reached eighty seven thousand words and the boundary never went quiet.
+    assign walk_end  = (lane == 2'(LANES - 1)) && last_addr && (left == 8'd1);
+    // A WALK ENDS THE BATCH WHEN IT IS ASKED TO, so a batch of B images raises `tlast` once and not once per image.
+    assign last_word = walk_end && last_packet;
 
     // A WORD IS THE LOW THIRTY TWO BITS of one accumulator. The sign is carried by bit thirty one, because the
     // accumulator is narrower than the answer needs and the software sign extends it exactly as it does today.
@@ -115,6 +127,7 @@ module out_stream
             o_addr <= '0;
             addr_in <= '0;
             m_valid <= 1'b0;
+            last_packet <= 1'b1;
             sent_q  <= 32'd0;
             stalls_q <= 32'd0;
             for (int k = 0; k < LANES; k++) hold[k] <= '0;
@@ -131,6 +144,7 @@ module out_stream
                         addr  <= '0;
                         addr_in <= '0;
                         lane  <= '0;
+                        last_packet <= ends_packet;
                         st    <= ASK;
                     end
                 end
@@ -167,7 +181,7 @@ module out_stream
                         if (lane == 2'(LANES - 1)) begin
                             m_valid <= 1'b0;
                             lane    <= '0;
-                            if (last_word) st <= IDLE;
+                            if (walk_end) st <= IDLE;
                             else begin
                                 st    <= ASK;
                                 addr  <= addr + 1'b1;      // flat, across every image

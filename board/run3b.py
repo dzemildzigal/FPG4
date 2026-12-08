@@ -184,6 +184,8 @@ ok = np.all(res[:, real] == wants[:, real], axis=1)
 n_ok = int(ok.sum())
 pad_ok = int(np.all(res[:, 10:] == 0, axis=1).sum())
 print("")
+print("AT COMPLETION: done 0x%08x, blocks %d, groups %d, ro_sent %d, ran %d clocks"
+      % (rd(0x08), rd(ENC_BLOCKS), rd(ENC_GROUPS), rd(0xE4), rd(0xA8)))
 print("RO SENT %d words, packet %d" % (rd(0xE4), PACKET_WORDS))
 print("BATCH PASS %d of %d images match Python, %d clocks, waited %d, %.3f s wall"
       % (n_ok, BATCH, cycles, waited, elapsed))
@@ -194,6 +196,7 @@ print("")
 for k in range(BATCH):
     print("  image %2d got %s" % (k, res[k].tolist()))
     print("           want %s" % (wants[k].tolist()))
+print("RAW_ACC 0x6C %d 0x70 %d" % (rd(0x6C), rd(0x70)))
 print("ACC STATS 0x74 0x%08x -> max %d, count %d, fires %d" % (rd(0x74), (rd(0x74)>>24)&0xFF, (rd(0x74)>>16)&0xFF, (rd(0x74)>>8)&0xFF))
 print("DBG 5C 0x%08x 60 0x%08x 64 0x%08x 68 0x%08x 44 0x%08x" % (rd(0x5C), rd(0x60), rd(0x64), rd(0x68), rd(0x44)))
 print("ENC_BLOCKS after the run %d, GROUPS %d, WNS regs flags 0x%08x" % (rd(ENC_BLOCKS), rd(ENC_GROUPS), rd(ENC_FLAGS)))
