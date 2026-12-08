@@ -5664,3 +5664,40 @@ The rule these two add:
 **State.** Gate green at the numbers S1 has held all along: 881.0 arithmetic, 255.6 idle, 249.6 no request, 3.0 ring wait,
 highest accumulator address 63, 29 benches. The sweep is in and it moved nothing, which is what a change of ownership
 must do. The overlap (S2c) is the next step and it is the only step allowed to move a clock: 945 predicted, falsifier 980.
+
+### 5.79 The fourth attempt at the loop, and what the snapshot actually said
+
+Two contexts, still serialised by `draining`, so no clock may move. It moved: arithmetic 673.7, ring wait 664.7, highest
+accumulator address 31, and a deadlock at clock 21,484. Reverted. The tree is back at `bd35079` and green.
+
+**Two readings, and the second one is the one that matters.**
+
+The first reading I took: `st 9` is both contexts' state in one number, `st[0] = 1` and `st[1] = 2`, so context one waits
+in `S_WALK` for a pulse it lost against `sel_q`. I removed that comparison, because only one context can ever be in
+`S_WALK`. The run reproduced **to the clock**, 21,484 and the same five failures. A change that does not move a number did
+not address the cause, and this one proving itself is the only useful thing it did.
+
+The second reading, from the same snapshot, is where the fault is:
+
+```
+seq: running 0 busy 1 done 0 kb 0 n0 0 m 0 ans_v 0 last_pend 0 closings 0 writes 0
+```
+
+The sequencer holds a run, reports busy, and holds **zero** for all three counts. It latched those counts when the run was
+taken, so on the edge the run was taken the descriptor's registered fields were zero while `desc_vld` was high. It then
+sits busy for ever with `closings 0` and `writes 0`, because a run with no counts has no last column to compare against
+and the closing of 5.76 never fires for it.
+
+**Fault 62. A validity flag that compares a layer NUMBER cannot tell one context's run from another's on the same layer.**
+`desc_vld` asks whether the registered descriptor copies belong to the layer the loop is offering. Two contexts on the
+same layer number answer yes, and the fields behind it belong to whichever context the descriptor address last followed.
+The flag is correct for one context by construction and silently wrong for two.
+
+The fix is not in the loop. It is in what the descriptor hands over: the run must take its counts from the fields that
+belong to the run, and the only place that knows which run it is, is the loop. Sending the layer number back to the
+engine and calling it validity is the whole bug.
+
+**What the next attempt changes before anything else.** Ask, for the ack edge, the question the bench asks of every latch:
+which descriptor fields were read on that edge, and do they belong to the context that is taking the run. Print the layer
+number, the counts, and the context on the ack edge, for two images, and read all six numbers. That is one bench line and
+it names this fault in a way four gates of guessing did not.
