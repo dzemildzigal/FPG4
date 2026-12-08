@@ -57,6 +57,9 @@ drd = lambda off: struct.unpack_from("<I", dm, off)[0]
 dwr = lambda off, v: struct.pack_into("<I", dm, off, v)
 
 S2MM_DMACR, S2MM_DMASR, S2MM_DA, S2MM_LENGTH = 0x30, 0x34, 0x48, 0x58
+# THE OTHER DIRECTION IS WRITTEN BY HAND. `sendchannel.transfer` copies nothing, but it is a Python call per batch on top of
+# the two register writes it makes, and the activation buffer is ONE buffer now, so the source address is arithmetic.
+MM2S_DMACR, MM2S_DMASR, MM2S_SA, MM2S_LENGTH = 0x00, 0x04, 0x18, 0x28
 per_img = WIN_BLK * 17
 
 
@@ -116,12 +119,17 @@ print("FCLK0 %.2f MHz, %d images, %d batches of %d" % (Clocks.fclk0_mhz, N_IMG, 
 PACKET_WORDS = BATCH * N2
 res_buf = allocate(shape=(N_IMG * N2,), dtype=np.uint32)
 res_phys = res_buf.physical_address
-# ONE BUFFER FOR THE BATCH BEING FED. A slice of the eight megabyte buffer would also work on this PYNQ version, but the
-# transfer's physical address is the one thing that must not be guessed, so each batch is copied into a buffer of exactly
-# its own size. Two hundred kilobytes of copy is nothing next to one arm of a two hundred and fifty image batch.
-act_buf = allocate(shape=(BATCH * per_img,), dtype=np.uint8)
+# ONE BUFFER FOR THE WHOLE TEST SET, FILLED ONCE. It used to be one buffer per batch, refilled and flushed inside the loop,
+# and the measurement says what that cost: 0.069 s of the 0.443 s wall was the processing system copying activations it had
+# already read from disk. The buffer is 8.33 MB and the board has 512, so the copy happens once and every batch is an
+# offset into it.
+act_buf = allocate(shape=(N_IMG * per_img,), dtype=np.uint8)
 print("MEMORY window buffer %d bytes at 0x%08x, result buffer %d bytes at 0x%08x"
       % (act_buf.nbytes, act_buf.physical_address, res_buf.nbytes, res_phys))
+act_buf[:] = np.frombuffer(acts, np.uint8)
+act_buf.flush()
+act_phys = act_buf.physical_address
+print("ACTIVATIONS %d bytes staged once at 0x%08x" % (act_buf.nbytes, act_phys))
 
 dwr(S2MM_DMACR, 0x4)
 for _ in range(1000):
@@ -144,6 +152,17 @@ print("STORE bytes %d MATCH" % len(store))
 for layer in range(3):
     write_desc(layer, desc[layer])
 print("DESCRIPTORS three, written once")
+# THE BIAS IS THE SAME FOR EVERY BATCH, so it is written here and not inside the loop. It was written inside, and that was
+# seventy one register accesses per batch out of about eighty: the measurement put 0.158 s of a 0.443 s wall in register
+# work, and most of it was rewriting constants.
+write_bias(bias)
+print("BIAS %d words, written once" % len(bias))
+wr(0x18, WIN_BASE)
+dwr(MM2S_DMACR, 0x4)
+for _ in range(1000):
+    if drd(MM2S_DMACR) & 0x4 == 0:
+        break
+dwr(MM2S_DMACR, 0x1001)
 
 wr(0xAC, WIN_BASE)
 wr(0xB0, WIN_BLK)
@@ -152,6 +171,8 @@ wr(D_ACC_WORDS, STRIDE)
 wr(ENC_BASE_REG, ENC0_BASE)
 
 t_all = time.time()
+t_copy_all = 0.0
+t_fed_all = 0.0
 clk_total = 0
 clk_mark = rd(0xA8)
 sent_mark = rd(0xE4)
@@ -160,18 +181,19 @@ for start in range(0, N_IMG, BATCH):
     b = min(BATCH, N_IMG - start)
     wr(0x04, 2)
     wr(0x04, 0)
-    write_bias(bias)
     wr(D_IMG_N, b)
-    wr(0x18, WIN_BASE)
     # THE WINDOWS ARE ALREADY IN MEMORY, IN ORDER, FLUSHED ONCE. A batch is a slice of one buffer that was written once,
     # which is the whole point: the processing system touches eight megabytes and then only arms transfers.
-    chunk = act_buf[:b * per_img]
-    chunk[:] = np.frombuffer(acts[start * per_img:(start + b) * per_img], np.uint8)
-    chunk.flush()
+    # NO COPY AND NO FLUSH INSIDE THE LOOP. The batch is an offset into the one buffer, and the flush happened once.
+    t_copy = 0.0
     dwr(S2MM_DMASR, 0x1000)
     dwr(S2MM_DA, res_phys + start * N2 * 4)
     dwr(S2MM_LENGTH, b * N2 * 4)
-    ol.dma.sendchannel.transfer(chunk)
+    t_a0 = time.time()
+    dwr(MM2S_DMASR, 0x1000)
+    dwr(MM2S_SA, act_phys + start * per_img)
+    dwr(MM2S_LENGTH, b * per_img)
+    t_arm = time.time() - t_a0
     t0 = time.time()
     wr(0x04, 1 | 0x20)
     while True:
@@ -184,12 +206,20 @@ for start in range(0, N_IMG, BATCH):
         if time.time() - t0 > 30.0:
             raise RuntimeError("batch at image %d: no completion after %.1f s, status %08x, done %08x, ro_sent %d"
                                % (start, time.time() - t0, st, rd(0x08), rd(0xE4)))
-    ol.dma.sendchannel.wait()
+
     # BOTH READINGS ARE FREE RUNNING SINCE THE LAST CLEAR, SO THE BATCH'S OWN NUMBERS ARE THE DIFFERENCES. Printed raw they
     # looked like a batch that took three milliseconds and sent half a million words, which is a reading nobody can check.
     # `0xA8` IS THE CLOCKS OF THE LAST RUN AND IT IS CLEARED AT EVERY START, so each batch's own reading is already the
     # batch and the total is their sum. `0xE4` is the opposite: it counts since the last clear, so its per batch number is
     # a difference. Getting these two backwards printed a batch that took no clocks at all.
+    t_fed_all += time.time() - t0
+    # THE FEED IS NO LONGER WAITED ON, SO IT IS CHECKED. The packet's completion implies the data arrived, but a channel that
+    # stopped on an error would be silent for every batch after the first, so the status is read once per batch and a fault
+    # names the batch it started at.
+    mst = drd(MM2S_DMASR)
+    if not (mst & 0x1000) or (mst & 0x70):
+        raise RuntimeError("the activation feed at image %d: status 0x%08x" % (start, mst))
+    t_copy_all += t_copy
     clk_batch = rd(0xA8)
     sent_now  = rd(0xE4)
     clk_total += clk_batch
@@ -197,9 +227,12 @@ for start in range(0, N_IMG, BATCH):
     # `ro_sent` IS THE ONE NUMBER THAT PROVES THE PACKET WAS THE WHOLE BATCH, and the walk sends every layer's words, so a
     # batch of B images sends B * (64 + 64 + 12) of them. The packet itself is B * 12, because only the last layer reaches
     # the stream. Both are printed, because a walk that stopped walking shows in the first and not in the second.
-    print("BATCH images %d to %d done in %.3f s, packet %d words, walk words %d, clocks %d"
+    # WHERE THE WALL TIME GOES, IN FOUR PARTS. The arithmetic is a known number of clocks; the rest is the processing
+    # system copying the batch into the buffer, flushing it, arming the transfer, and waiting. A design decision that
+    # saves clocks cannot be judged without knowing which of these dominates.
+    print("BATCH images %d to %d done in %.3f s, packet %d words, walk words %d, clocks %d, copy %.3f arm %.3f fed %.3f s"
           % (start, start + b - 1, time.time() - t0, b * STRIDE * 4,
-             (sent_now - sent_mark) - b * STRIDE * 4, clk_batch))
+             (sent_now - sent_mark) - b * STRIDE * 4, clk_batch, t_copy, t_arm, time.time() - t0))
     sent_mark = sent_now
 
 res_buf.invalidate()
@@ -216,8 +249,14 @@ for i, j in bad[:8]:
 print("ACCURACY %d of %d correct, %.2f percent" % (hit, done_imgs, 100.0 * hit / done_imgs))
 print("COUNTERS blocks %d, groups %d, drops %d, lost %d, flags 0x%08x, stalls %d"
       % (rd(ENC_BLOCKS), rd(ENC_GROUPS), rd(ENC_DROPS), rd(ENC_LOST), rd(ENC_FLAGS), rd(RO_STALLS)))
-print("TIMING %d clocks of arithmetic, %.1f images per second of arithmetic, %.1f s wall"
-      % (clk_total, done_imgs / (clk_total / 100e6), time.time() - t_all))
+wall = time.time() - t_all
+arith = clk_total / 100e6
+print("TIMING %d clocks of arithmetic, %.1f images per second of arithmetic, %.2f s wall, %.2f s arithmetic"
+      % (clk_total, done_imgs / (clk_total / 100e6), wall, arith))
+# WHERE THE WALL TIME GOES. Three parts are measured directly and the fourth is the rest, which is the processing
+# system setting up each batch: about ninety register accesses per batch through a memory mapped window.
+print("SPLIT wall %.3f s: arithmetic %.3f, copying the activations %.3f, feeding and waiting %.3f, register work %.3f"
+      % (wall, arith, t_copy_all, t_fed_all, wall - arith - t_copy_all - t_fed_all))
 print("")
 print("1 FULL TEST SET %s" % ("PASS, every logit exact and %d of %d classified correctly" % (hit, done_imgs)
                                if bad.shape[0] == 0 else "FAIL, %d logits differ" % bad.shape[0]))

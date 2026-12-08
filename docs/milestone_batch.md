@@ -153,7 +153,35 @@ Both scripts copy their fixture files, verify every copy against a local digest,
 
 The fixture files come from `python/model3_board.py`, and the window file from `python/model3_full.py`.
 
-## 7 What this does not do yet
+## 7 Where the wall time goes, measured before anything is redesigned
+
+The step after this one is the streaming design, and a design decision needs a measurement of the thing it is supposed to
+fix. So the full test set was run with the wall time cut into four parts: the arithmetic, the processing system copying the
+activations, feeding the data and waiting for the answer, and the register work around each batch.
+
+| Part | Seconds | Share |
+| :--- | -: | -: |
+| arithmetic on the chip | 0.091 | 21 % |
+| copying the activations on the processor | 0.069 | 16 % |
+| feeding and waiting | 0.125 | 28 % |
+| register work around each batch | 0.158 | 36 % |
+| **whole run, 10,000 images, 40 batches** | **0.443** | |
+
+**The chip is a fifth of the job.** The register work is the largest part, and it was almost all waste: the bias of the
+three layers was written again before every batch, seventy one register accesses out of about eighty, and the bias never
+changes. The activation copy was waste too: eight megabytes copied out of a buffer that already held them, then flushed,
+once per batch, into a per batch buffer that only existed to give the transfer an address.
+
+Both are fixed in `board/acc10k.py` and neither is a hardware change: one staging buffer of the whole test set filled once,
+the bias written once before the loop, and the feed armed by writing the three registers of the transfer directly. The
+expected wall time is about a quarter of a second, and the next run on the board will say.
+
+**What the second accumulator bank is worth, in the same units.** The idle clocks of the read out are 261 per image, and a
+thousand images of those fits in 0.026 s of the 0.443 s wall. The cross image overlap can hide at most part of that: the
+last two walks of an image can run while the next image's first layer computes, which is 111 clocks an image, or 0.011 s
+over the whole test set. The bank is worth two and a half per cent of the wall, and it is not the first thing to build.
+
+## 8 What this does not do yet
 
 The engine and the way out still take turns. The way out reads the store after the last layer of image i, and the engine
 starts image i+1 only after the boundary goes quiet. A second accumulator bank removes that turn: image i+1 accumulates in
@@ -161,3 +189,7 @@ one bank while the way out drains the other.
 
 The ring is also still fed one window per image. Batch size and the streaming design belong in one decision, because a batch
 of one image gives nothing to overlap and a batch of 250 needs the ring to hold windows the engine has not asked for yet.
+The ring holds twelve windows and a batch may be two hundred and fifty five images, because `img_n` is eight bits, so the
+ring is the limit on how far the feed can run ahead and the width of `img_n` is the limit on the batch. Those two numbers
+are the streaming decision and the measurement above says how much of the wall they can reach: register work and copies
+first, because they are three times the size of everything the hardware can still win.
