@@ -239,8 +239,15 @@ for start in range(0, N_IMG, BATCH):
         st = drd(S2MM_DMASR)
         if st & 0x1000:
             if st & 0x70:
-                raise RuntimeError("batch at image %d failed: status 0x%08x, done %08x, ro_sent %d"
-                                   % (start, st, rd(0x08), rd(0xE4)))
+                # A BRIDGE FAILURE MUST NAME ITSELF IN ONE LINE, because it is intermittent: build 96 lost one full run
+                # to `S2MM_DMASR 0x5011` (halted, internal error, completion and error IRQ) after 1540 words of a packet
+                # that asked for 120,000, and the next invocation ran all ten thousand images exact. The four numbers
+                # that separate an engine that stopped from a bridge that stopped are the engine's done, the words sent,
+                # the flags, and whether the out walker is still running.
+                raise RuntimeError("batch at image %d failed: S2MM status 0x%08x, done %08x, ro_sent %d, "
+                                   "flags 0x%08x, ro state 0x%08x, engine state 0x%08x, busy %d, img_n %d"
+                                   % (start, st, rd(0x08), rd(0xE4), rd(ENC_FLAGS), rd(0xE0), rd(0x44),
+                                      rd(0x08) & 1, rd(0xBC)))
             break
         if time.time() - t0 > 20.0:
             # A HANG MUST NAME ITSELF. Every register that could explain a stopped run is printed, once, and then the script

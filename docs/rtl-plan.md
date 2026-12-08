@@ -4840,3 +4840,18 @@ were set aside and measured again:
 the one fill clock a layer still needs for its first block. The family at K 64 across N now costs **4.000 clocks an output
 group** where it cost 5.000, which is four blocks and no fill. The read out did not move: 5.000 clocks per address and 8.9
 clocks of handshake per image.
+
+**The intermittent, tested and not reproduced.** The next full run after the failure ran all ten thousand images exact, and
+so did the exact sequence that the chain ran: `acc10k.py 10000 8` and then `acc10k.py 10000`, back to back, both exit nought,
+96 of 96 and 120,000 of 120,000. So it is **one failure in four full runs of build 96**, on the first packet of a fresh load,
+with no engine state behind it: `done` never rose, the read out had sent 1540 words, and the bridge had already halted.
+
+What follows from that is a change to the driver and not to the design. A bridge failure now prints, in one line, the four
+numbers that separate an engine that stopped from a bridge that stopped: the engine's `done`, the words sent, the flags, and
+whether the out walker is still running.
+
+    batch at image 0 failed: S2MM status 0x00005011, done 00000000, ro_sent 1540,
+    flags 0x00004b00, ro state 0x........, engine state 0x........, busy 1, img_n 10000
+
+Two of those were already in the old message. The other four are the ones the next occurrence needs and the last one did not
+have, and the cost of them is six register reads on a path that only runs when something is already wrong.
