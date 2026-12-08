@@ -105,8 +105,16 @@ ol = Overlay("fwd.bit", download=True)
 Clocks.fclk0_mhz = 100.0
 print("FCLK0 %.2f MHz, batch of %d images in one run" % (Clocks.fclk0_mhz, BATCH))
 
-STRIDE = (int(open("desc3.txt").read().split()[5], 16) >> 22) & 0x3FF
-PACKET_WORDS = BATCH * STRIDE * 4          # four words per address, whatever the layer's stride says
+# THE STRIDE MUST COME FROM THE LAST LAYER, AND IT WAS TAKEN FROM LAYER ONE. The descriptor file holds three words per
+# layer, so layer two's third word is index eight and not index five. Word five is layer ONE's stride, which is sixteen
+# addresses where layer two is three, so the packet was armed for sixty four words per image instead of twelve and the rows
+# were unpacked sixty four wide: measured on silicon, image zero matched and every image after it read nought.
+WORDS = open("desc3.txt").read().split()
+STRIDE = (int(WORDS[8], 16) >> 22) & 0x3FF
+if STRIDE * 4 != N2:
+    raise SystemExit("the last layer's stride is %d addresses, which is %d words against the %d the model has"
+                     % (STRIDE, STRIDE * 4, N2))
+PACKET_WORDS = BATCH * STRIDE * 4          # four words per address, and N2 words per image, exactly
 PACKET_BYTES = PACKET_WORDS * 4
 res_buf = allocate(shape=(PACKET_WORDS,), dtype=np.uint32)
 res_phys = res_buf.physical_address

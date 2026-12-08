@@ -4195,3 +4195,58 @@ A batch needs it to move. That turned a constant into a live value on the write 
 The rule this adds: **a value that a walk writes through is latched for that walk, never read live.** The counter may step
 whenever it likes, because nothing that writes reads it. This is the same rule that made the descriptor fields `r_*` and
 the encoder base `run_enc_base` before it, and it has now been paid for three times in three different blocks.
+
+### Builds 88 to 90: the read out IS the next layer's input, and that is what broke the batch
+
+**Fault 21, and it cost seven builds.** From build 82 to build 89 the read out started once per batch instead of once per
+layer. I believed the walk only moved answers out of the chip. In model mode it also moves them **into the next layer**:
+the walk reads the accumulator store, `out_path` adds the bias and applies the activation, the collector gathers four
+answers, and the encoder writes one block into the tile memory that layer one reads. Once per batch therefore left every
+layer above zero reading stale memory.
+
+The evidence was on the board for every one of those runs and I filtered it out of my own greps:
+
+| Reading, three layer model, one image | Build 80 | Build 89 |
+| :--- | -: | -: |
+| `COUNTERS blocks, groups` | 4 blocks, exact answers | **0 blocks, 0 groups** |
+| the twelve logits | 128 of 128 exact | the bias alone |
+
+Fixing it is a restore, not an invention: `ro_start = run_done` in model mode, `img_n` one per walk, and the answer base
+back to zero in model mode because the store is emptied between images. The batch survives because **only the last layer
+of the last image raises `tlast`** (`batch_last_img` passes that fact from the engine to the walk), so one armed transfer
+still covers the whole batch.
+
+| Build | Change | WNS | LUT | FF | BRAM | DSP |
+| -: | :--- | -: | -: | -: | -: | -: |
+| 90 | walk per layer, `ends_packet`, `batch_last_img` | **+0.889** | 9,645 | 10,050 | 31 | **0** |
+
+**Fault 22, mine, caught by the new bench.** Folding "this walk is over" into "mark the last beat" ended no walk at all:
+the walk ran forever, `ro_sent` reached 87,648 words and the boundary never went quiet. `walk_end` stops the machine,
+`last_word` marks the transfer. Two questions, two signals.
+
+**Fault 23, in the script, and it looked exactly like a design fault.** `run3b.py` read the stride from descriptor word
+**five**, which is layer **one**'s, instead of word **eight**, which is layer **two**'s. Layer one is sixteen addresses,
+layer two is three, so the packet was armed for sixty four words per image instead of twelve and the rows unpacked sixty
+four wide: image zero matched and every image after it read zero. A wrong stride in the software wears the same clothes as
+a wrong address in the hardware.
+
+**The rule this adds: a block that sits on the path to the next stage is started on that stage's schedule, and no bench
+that plays that block itself can prove it.** `tb_fwd_model` plays the read out, so all twenty four benches were green
+while the shipped design had no walk between layers. The answer is `tb_ro_join`, a bench that instantiates `fwd_engine`
+and `out_stream` with `fwd_top`'s own wiring; it passes on the corrected design and fails on builds 82 to 89. This is the
+fourth time this project has paid for proving a contract at the wrong level.
+
+### Silicon, build 90
+
+| Case | Result |
+| :--- | :--- |
+| one image, three layers | **1 of 1 exact**, 8 blocks, 32 groups, 913 clocks |
+| batch of 3 | **3 of 3 exact**, 2,739 clocks |
+| batch of 12 | **12 of 12 exact**, 10,956 clocks, 96 blocks |
+| batch of 32 | **32 of 32 exact**, 29,216 clocks, 256 blocks |
+| **the whole MNIST test set, batches of 250** | **120,000 of 120,000 logits exact, 9,689 of 10,000 = 96.89 percent** |
+
+The wall time for ten thousand images fell from **52.2 s** to **0.4 s**, and the arithmetic is unchanged at 9,130,000
+clocks, 913 per image, 109,529 images per second. The difference is that the processing system now arms forty transfers
+instead of ten thousand, and the deadline that made build 80 fragile (nine microseconds to re-arm) is gone because there is
+nothing to re-arm per image.

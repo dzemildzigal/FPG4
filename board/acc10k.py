@@ -153,6 +153,8 @@ wr(ENC_BASE_REG, ENC0_BASE)
 
 t_all = time.time()
 clk_total = 0
+clk_mark = rd(0xA8)
+sent_mark = rd(0xE4)
 done_imgs = 0
 for start in range(0, N_IMG, BATCH):
     b = min(BATCH, N_IMG - start)
@@ -183,13 +185,22 @@ for start in range(0, N_IMG, BATCH):
             raise RuntimeError("batch at image %d: no completion after %.1f s, status %08x, done %08x, ro_sent %d"
                                % (start, time.time() - t0, st, rd(0x08), rd(0xE4)))
     ol.dma.sendchannel.wait()
-    clk_total += rd(0xA8)
+    # BOTH READINGS ARE FREE RUNNING SINCE THE LAST CLEAR, SO THE BATCH'S OWN NUMBERS ARE THE DIFFERENCES. Printed raw they
+    # looked like a batch that took three milliseconds and sent half a million words, which is a reading nobody can check.
+    # `0xA8` IS THE CLOCKS OF THE LAST RUN AND IT IS CLEARED AT EVERY START, so each batch's own reading is already the
+    # batch and the total is their sum. `0xE4` is the opposite: it counts since the last clear, so its per batch number is
+    # a difference. Getting these two backwards printed a batch that took no clocks at all.
+    clk_batch = rd(0xA8)
+    sent_now  = rd(0xE4)
+    clk_total += clk_batch
     done_imgs += b
-    # `ro_sent` IS THE ONE NUMBER THAT PROVES THE PACKET WAS THE WHOLE BATCH: twelve words per image, times the images in
-    # this batch, and it is thirty two bits wide so it does not wrap. The write count in `acc_stats` is eight bits and
-    # wraps after seven images, so it would only mislead here and it is not printed.
-    print("BATCH images %d to %d done in %.3f s, ro_sent %d of %d, clocks %d"
-          % (start, start + b - 1, time.time() - t0, rd(0xE4), b * STRIDE * 4, rd(0xA8)))
+    # `ro_sent` IS THE ONE NUMBER THAT PROVES THE PACKET WAS THE WHOLE BATCH, and the walk sends every layer's words, so a
+    # batch of B images sends B * (64 + 64 + 12) of them. The packet itself is B * 12, because only the last layer reaches
+    # the stream. Both are printed, because a walk that stopped walking shows in the first and not in the second.
+    print("BATCH images %d to %d done in %.3f s, packet %d words, walk words %d, clocks %d"
+          % (start, start + b - 1, time.time() - t0, b * STRIDE * 4,
+             (sent_now - sent_mark) - b * STRIDE * 4, clk_batch))
+    sent_mark = sent_now
 
 res_buf.invalidate()
 raw = np.asarray(res_buf).astype(np.int64)
