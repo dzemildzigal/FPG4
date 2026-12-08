@@ -67,7 +67,10 @@ module fwd_engine
     input  logic signed [8:0]       d_p_exp,     // the layer point, from the descriptor
     // HOW MANY IMAGES ONE START RUNS. Zero or one means one image per start, which is the old behaviour and every
     // existing script and bench keeps it. Above one the engine advances the activation window itself.
-    input  logic [7:0]              d_img_n,
+    // THE IMAGE COUNT IS SIXTEEN BITS. Eight bits made a batch of two hundred and fifty five the largest a single
+    // transfer could carry, and the MNIST test set is ten thousand images, so the processing system paid forty one
+    // batch setups for a run that needs one.
+    input  logic [15:0]             d_img_n,
     input  logic [AW-1:0]           d_acc_words,  // accumulator words one image uses, for the offset of the next one
     // THE LAYER WALK. This block needs two facts from the descriptor that the run registers do not carry: whether the
     // entry it is running ends the model, and where this layer's bias starts in the bias store.
@@ -299,7 +302,8 @@ module fwd_engine
     // once per layer, so one clock of latency at a layer boundary is the cheapest register in the design. The fields are
     // captured on every clock and not on an edge the run chooses, so the first run of a start is never delayed: the
     // descriptor is written by the processing system before `start`, and `run_start` is at least one clock after `start`.
-    logic [7:0]        r_kb, r_n, r_m, r_img_n;
+    logic [7:0]        r_kb, r_n, r_m;
+    logic [15:0]       r_img_n;
     logic [AW-1:0]     r_ac_base, r_wc_base, r_acc_words, r_bias_base;
     logic signed [8:0] r_p_exp;
     logic              r_last;
@@ -362,7 +366,7 @@ module fwd_engine
     end
 
     // THE IMAGES FINISHED INSIDE THIS RUN, counted where the answer slot needs it.
-    logic [7:0] img_cnt;
+    logic [15:0] img_cnt;
 
     // THE ANSWER BASE IS LATCHED WHEN THE WALK THAT WRITES IT STARTS, NOT READ LIVE WHILE IT WRITES.
     //
@@ -402,12 +406,12 @@ module fwd_engine
     // `img_cnt` counts finished images inside the run. The rule for a count of zero is the same one the engine uses for
     // `img_n`: zero means one image, never none.
     always_ff @(posedge clk) begin
-        if (clr || start) img_cnt <= 8'd0;
-        else if (img_done) img_cnt <= img_cnt + 8'd1;
+        if (clr || start) img_cnt <= 16'd0;
+        else if (img_done) img_cnt <= img_cnt + 16'd1;
     end
 
-    assign batch_done = img_done && ((img_cnt + 8'd1) >= ((r_img_n == 8'd0) ? 8'd1 : r_img_n));
-    assign batch_last_img = ((img_cnt + 8'd1) >= ((r_img_n == 8'd0) ? 8'd1 : r_img_n));
+    assign batch_done = img_done && ((img_cnt + 16'd1) >= ((r_img_n == 16'd0) ? 16'd1 : r_img_n));
+    assign batch_last_img = ((img_cnt + 16'd1) >= ((r_img_n == 16'd0) ? 16'd1 : r_img_n));
 
     always_ff @(posedge clk) begin
         if (clr) seq_done_d <= 1'b0;

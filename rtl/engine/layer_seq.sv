@@ -40,7 +40,7 @@ module layer_seq
     // ------------------------------------------------------------------ from the register file
     input  logic              start,      // one clock wide, CTRL bit 0
     input  logic              model_en,   // CTRL bit 5. Zero is one layer and the image loop only, as before
-    input  logic [7:0]        img_n,      // images one start runs. Zero means one, which is the old meaning
+    input  logic [15:0]       img_n,      // images one start runs. Zero means one, which is the old meaning
 
     // ------------------------------------------------------------------ from the descriptor
     input  logic              desc_last,  // the entry the walk is on is the last layer of the model
@@ -53,7 +53,7 @@ module layer_seq
     // ------------------------------------------------------------------ out
     output logic              want,       // a run of this layer and this image is wanted, a level
     output logic [LAYER_W-1:0] layer,     // the descriptor entry, and the layer number
-    output logic [7:0]        img,        // the image being run, for the activation offset
+    output logic [15:0]       img,        // the image being run, for the activation offset
     output logic              img_adv,    // one pulse, the image counter moved
     output logic              busy,
     output logic              done,
@@ -76,14 +76,14 @@ module layer_seq
     } state_e;
 
     state_e st;
-    logic [7:0] n_img;      // images this start runs, latched at the start so a write during a run cannot move it
+    logic [15:0] n_img;     // images this start runs, latched at the start so a write during a run cannot move it
     logic       img_adv_q;
     logic [7:0] stall_q;
 
     // THE LAST ENTRY IN SINGLE LAYER MODE IS ALWAYS THE LAST ONE THERE IS. There is only one layer, so the loop must
     // not advance past it whatever the descriptor happens to say.
     wire is_last = model_en ? desc_last : 1'b1;
-    wire last_img = ((img + 8'd1) >= n_img);
+    wire last_img = ((img + 16'd1) >= n_img);
 
     assign img_adv = img_adv_q;
     assign stall   = stall_q;
@@ -95,7 +95,7 @@ module layer_seq
             layer     <= '0;
             img       <= '0;
             img_adv_q <= 1'b0;
-            n_img     <= 8'd1;
+            n_img     <= 16'd1;
             busy      <= 1'b0;
             done      <= 1'b0;
             stall_q   <= 8'd0;
@@ -109,7 +109,7 @@ module layer_seq
                         want    <= 1'b1;
                         layer   <= '0;
                         img     <= '0;
-                        n_img   <= (img_n == 8'd0) ? 8'd1 : img_n;
+                        n_img   <= (img_n == 16'd0) ? 16'd1 : img_n;
                         busy    <= 1'b1;
                         done    <= 1'b0;
                         stall_q <= 8'd0;
@@ -139,7 +139,7 @@ module layer_seq
                                 st   <= S_IDLE;
                             end else if (is_last) begin
                                 // the descriptor loop is one entry deep here, so the layer counter stays at zero
-                                img       <= img + 8'd1;
+                                img       <= img + 16'd1;
                                 img_adv_q <= 1'b1;
                                 want      <= 1'b1;
                                 st        <= S_RUN;
@@ -161,7 +161,7 @@ module layer_seq
                             st   <= S_IDLE;
                         end else if (is_last) begin
                             layer     <= '0;
-                            img       <= img + 8'd1;
+                            img       <= img + 16'd1;
                             img_adv_q <= 1'b1;
                             want      <= 1'b1;
                             st        <= S_RUN;

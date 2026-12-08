@@ -38,7 +38,7 @@ module tb_fwd_engine
 
   logic [7:0]                d_kb = '0, d_n = '0, d_m = '0;
   logic [AW-1:0]             d_ac_base = '0, d_wc_base = '0;
-  logic [7:0]                d_img_n = 8'd1;
+  logic [15:0]               d_img_n = 16'd1;
   // TWO ACCUMULATOR WORDS PER IMAGE IN THE BENCH, so the second automatic run must write words two and three.
   logic [AW-1:0]             acc_words = 10'd8;   // one image uses six words here, so eight clears it
   logic [31:0]               acc_stats_dbg;
@@ -416,7 +416,7 @@ module tb_fwd_engine
     // the bridge to refill.
     begin : auto_run
       int f1, c1, a1, r1, guard;
-      d_img_n = 8'd2;
+      d_img_n = 16'd2;
       start = 1'b1;
       @(negedge clk);
       start = 1'b0;
@@ -472,7 +472,7 @@ module tb_fwd_engine
         $display("FAIL %s: the second image wrote up to word %0d, want %0d", NAME, acc_stats_dbg[31:24],
                  maxaddr_p3 + 8);
       end
-      d_img_n = 8'd1;
+      d_img_n = 16'd1;
     end
 
     // ------------------------------------------------------------------ 8 the encoder and the memory write

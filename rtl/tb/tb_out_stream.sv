@@ -31,7 +31,7 @@ module tb_out_stream
   logic clr = 1'b1;
 
   logic          start = 1'b0;
-  logic [7:0]    img_n = 8'(NIMG);
+  logic [15:0]   img_n = 16'(NIMG);
   logic [AW-1:0] acc_words = AW'(WORDS);
 
   logic                    o_req;

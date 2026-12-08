@@ -69,7 +69,7 @@ module tb_ro_join
   // HOW MANY IMAGES ONE START RUNS. One here, because this case file is one image. The batch rule that matters to this
   // join - one last beat per batch - is `batch_last_img`, and it is checked by build 83's silicon run reaching exactly one
   // hundred and forty four words for twelve images.
-  logic [7:0]   img_n_tb   = 8'd1;
+  logic [15:0]  img_n_tb   = 16'd1;
   logic         quiet;
 
   logic         bw_en = 1'b0;
@@ -215,7 +215,7 @@ module tb_ro_join
 
   out_stream #(.AW(AW), .LANES(LANES)) u_out (
     .clk(clk), .clr(clr),
-    .start(ro_start), .img_n(8'd1), .acc_words(e_acc_words), .ends_packet(ro_tlast),
+    .start(ro_start), .img_n(16'd1), .acc_words(e_acc_words), .ends_packet(ro_tlast),
     .stall(enc_hold_w), .stalls(ro_stalls),
     .o_req(ro_req), .o_addr(ro_addr), .o_addr_in(ro_addr_in), .o_valid(o_valid), .o_data(o_data),
     .m_valid(m_valid), .m_data(m_data), .m_last(m_last), .m_ready(m_ready),

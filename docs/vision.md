@@ -83,7 +83,7 @@ Two jobs are next, and they belong together:
 | interleaving images across layers | the walk of image i runs while image i+1 computes. A second bank alone hides about 18 clocks an image, interleaving hides about 260. `docs/roadmap.md` |
 | the streaming design | the ring hands over one window per image. A batch of one image gives nothing to overlap, so the batch size and the stream are one decision |
 
-The board takes 0.157 s of wall time for 10,000 images, 0.091 s of which is arithmetic. `docs/milestone_batch.md` has the
+The board takes 0.119 s of wall time for 10,000 images, 0.091 s of which is arithmetic. `docs/milestone_batch.md` has the
 measurement.
 
 ## 6 What P5 needs, and the lesson that is already paid for

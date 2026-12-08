@@ -72,7 +72,7 @@ module tb_fwd_model
   logic [7:0]   layer_stall;
   logic         ro_drained = 1'b1;
   // HOW MANY IMAGES ONE START RUNS. One, because this file proves one image and `tb_fwd_top` is where a batch belongs.
-  logic [7:0]   img_n_tb   = 8'd1;
+  logic [15:0]  img_n_tb   = 16'd1;
   // SIXTEEN OUTPUTS IN EVERY LAYER OF THIS CASE, four lanes to an address, so four addresses and four bias words.
   localparam int N_OUT_TB = 16;
   logic         quiet;

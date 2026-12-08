@@ -28,7 +28,7 @@ def groups(n):
 MEASURED = {
     "arith_clocks_per_image": 913,       # build 93, 0xA8 summed over 10,000 images
     "idle_clocks_per_image": 261,        # build 93, rtl-plan 5.62
-    "run_seconds": 0.157,                # acc10k.py, 10,000 images, 41 batches of 248
+    "run_seconds": 0.11852,               # acc10k.py, 10,000 images, ONE transfer, build 94: 84,374.3 img/s
     "images": 10000,
     "walk_clocks_per_address": 5,        # shape sweep, 5.000 measured, rtl-plan 5.63
     "encoder_clocks_per_block": 21,      # rtl-plan 5.59, and 19.8 clocks per layer at the boundary, 5.63
@@ -138,12 +138,12 @@ def main():
     print("== the fixture ==")
     print("MACs per image %d, peak 64 MAC per clock" % m)
     print()
-    print("== one image in clocks, today (build 93) ==")
+    print("== one image in clocks, today (build 94) ==")
     rows = [("useful block pairs", d["useful"]),
             ("read fill, one clock at the start of each of %d groups" % d["tiles"], d["clear"]),
             ("layer start and drain, %.0f per layer" % d["b"], d["fill"]),
             ("read out walks, %d addresses x 5" % d["tiles"], d["walk"]),
-            ("layer boundaries and run start and stop", d["boundary"]), ("host: 41 batches, arm, poll", d["host"])]
+            ("layer boundaries and run start and stop", d["boundary"]), ("the processor: one transfer and one arm", d["host"])]
     for name, v in rows:
         print("  %-52s %7.0f  %5.1f %%" % (name, v, 100 * v / d["wall"]))
     print("  %-52s %7.0f" % ("whole run", d["wall"]))
@@ -167,16 +167,20 @@ def main():
     # THE MODEL MISSES THE END OF IMAGE WAIT, 29 clocks, so a step that keeps one image in flight carries that offset. A step
     # with several images in flight does not: the next image is already running when the last walk of this one ends.
     offset = d["chip"] - schedule(D=1, c=1)
-    ladder = [("0 now", dict(D=1, c=1, R=1), 100e6, MEASURED["run_seconds"]),
-              ("1 one transfer: host work gone", dict(D=1, c=1, R=1), 100e6, None),
+    # ROW 1 IS SPENT: build 94 runs the whole set in one transfer, so row 0 IS that measurement now.
+    ladder = [("0 now, build 94: one transfer", dict(D=1, c=1, R=1), 100e6, MEASURED["run_seconds"]),
+              ("1 one transfer: spent in build 94", None, 100e6, None),
               ("2 fill clock removed", dict(D=1, c=0, R=1), 100e6, None),
               ("3 interleave, 4 images in flight", dict(D=4, c=0, R=1), 100e6, None),
               ("4 two rows", dict(D=6, c=0, R=2), 100e6, None),
               ("5 clock 125 MHz", dict(D=6, c=0, R=2), 125e6, None),
               ("6 four rows", dict(D=8, c=0, R=4), 125e6, None)]
     for name, kw, hz, fixed in ladder:
-        if name.startswith(("0", "1")):
-            clk = d["chip"]
+        if kw is None:
+            print("  %-34s spent, measured %.4f s" % (name, MEASURED["run_seconds"]))
+            continue
+        if name.startswith("0"):
+            clk = d["chip"] + d["host"]
         else:
             clk = schedule(**kw) + (offset if kw["D"] == 1 else 0)
         run = fixed if fixed else MEASURED["images"] * clk / hz + host_after

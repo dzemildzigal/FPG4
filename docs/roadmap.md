@@ -6,9 +6,10 @@ measure it, the text says so.
 
 ## 1 The short version
 
-The arithmetic core works at 94 percent of its peak. The whole run works at 55 percent. Four things take the other 45 percent:
-the processor between batches (25 points), the read out walks (11), the layer boundaries (5), and the clock of read fill at
-the start of each output group (2). The layer start and drain takes 1.
+The arithmetic core works at 94 percent of its peak. The whole run works at 72 percent. Four things take the other 28
+percent: the read out walks (15 points), the layer boundaries (7), the clock of read fill at the start of each output group
+(3), and the layer start and drain (2). The processor is 1 point, because build 94 deleted forty of the forty one batch
+setups that used to cost 25.
 
 The cost model of one layer was a guess fitted to two runs until 2026-12-08. It is measured now, at twenty shapes from 16 by
 16 to 2048 by 16, every answer exact and every case exact to the clock (`rtl-plan` 5.63).
@@ -39,16 +40,18 @@ with the smallest model that needs it.
 
 ## 3 Where the time goes
 
-One image takes 1,570 clocks of 10 ns in the 0.157 s run.
+One image takes 1,185 clocks of 10 ns in the 0.1185 s run, which is reported as 0.119 s. Build 94 made one transfer carry the
+whole test set, so the four hundred clocks of processor work per image that the previous version of this table carried are now
+eleven.
 
 | Part | Clocks | Share | How I know |
 | :--- | -: | -: | :--- |
-| block pairs, 49 x 16 + 4 x 16 + 4 x 3 | 860 | 54.8 % | formula |
-| fill clock, one per output group, 35 groups | 35 | 2.2 % | measured, `rtl-plan` 5.63 |
-| layer start and drain, 6 per layer | 18 | 1.1 % | measured, `rtl-plan` 5.63 |
-| read out walks, 35 addresses at 5 clocks | 175 | 11.1 % | measured, `rtl-plan` 5.63 |
-| layer boundaries: 3 handshakes at 8.9, and 59 waiting for the encoder | 86 | 5.5 % | measured idle 261 minus 175 |
-| host: 41 batches, arm and poll | 396 | 25.2 % | measured 0.0396 s |
+| block pairs, 49 x 16 + 4 x 16 + 4 x 3 | 860 | 72.6 % | formula |
+| fill clock, one per output group, 35 groups | 35 | 3.0 % | measured, `rtl-plan` 5.63 |
+| layer start and drain, 6 per layer | 18 | 1.5 % | measured, `rtl-plan` 5.63 |
+| read out walks, 35 addresses at 5 clocks | 175 | 14.8 % | measured, `rtl-plan` 5.63 |
+| layer boundaries: 3 handshakes at 8.9, and 59 waiting for the encoder | 86 | 7.3 % | measured idle 261 minus 175 |
+| the processor: one transfer, one arm, one poll | 11 | 0.9 % | 0.001 s measured, which is ten register clocks, plus the arm |
 
 **The shape sweep measured the first four rows on 2026-12-08.** Twenty shapes of one layer, from 16 by 16 to 2048 by 16,
 every answer exact, and the cost model holds to the clock: one clock per output group, one clock per block pair, six per
@@ -65,12 +68,15 @@ a clock: 4 lanes times 16 products.
 | :--- | -: | -: | -: | -: |
 | arithmetic only, 784-64-64-10 | 913 | 60.1 | 94.0 % | 6.01 |
 | the chip with its idle clocks | 1,174 | 46.8 | 73.1 % | 4.68 |
-| the whole run | 1,570 | 35.0 | 54.6 % | 3.50 |
+| the whole run, build 93, forty one batches | 1,570 | 35.0 | 54.6 % | 3.50 |
+| **the whole run, build 94, one transfer** | **1,185** | **46.3** | **72.4 %** | **4.63** |
 | builds 57 and 58, one layer 784 x 16, end to end | 290 | 43.2 | 67.5 % | 4.32 |
 
 The 344,590 images per second of build 57 (`rtl-plan.md` section 5.44) and the 63,694 of today measure different jobs. The three layer model has 4.38 times
 the MACs of the one layer model and takes 5.39 times as long per image. The per MAC cost grew by 23 percent. The 109,529 images
-per second that I quoted earlier is the arithmetic ceiling of the three layer model, with the fill clock and the drain inside it.
+per second that I quoted earlier is the arithmetic ceiling of the three layer model, with the fill clock and the drain inside
+it. The whole run now reaches 84,374 images per second, so the arithmetic is 77 per cent of it and the processing system is
+one per cent.
 
 ## 4 Corrections to my earlier proposal
 
@@ -78,7 +84,7 @@ I checked the proposal against the log. Five numbers failed. `docs/rtl-plan.md` 
 
 | What I proposed | Verdict | Reason |
 | :--- | :--- | :--- |
-| 16 bit image count, one transfer, 0.157 s to 0.119 s | stands | 0.0396 s is measured. The change needs every image counter to be 16 bits: `img_n`, `img_cnt`, `n_img` in `layer_seq`, `left` in `out_stream` |
+| 16 bit image count, one transfer, 0.157 s to 0.119 s | **done, build 94: measured 0.119 s and 84,374 images per second against a prediction of 0.118 s** | 0.0396 s was measured and 0.038 of it is gone. Every image counter is sixteen bits now, and `rtl-plan` 5.64 records the build and the bench |
 | a second accumulator bank takes the idle from 0.026 s to 0.003 s | wrong | a second bank hides only the last layer's walk, about 18 clocks an image. The walks of layers 0 and 1 feed the next layer of the same image |
 | `milestone_batch.md`: the bank hides 111 clocks | wrong | same reason. Corrected in the file |
 | a 64 bit result stream cuts the walk to 2.5 clocks | wrong target | only the last layer leaves on the stream, 12 of 140 words an image. The other walks end in the collector, and the encoder needs 21 clocks a block |
@@ -192,13 +198,13 @@ writes it is part of the product. I recommend writing it before convolution, bec
 
 ## 6 The speed ladder
 
-Chip clocks come from the model of section 5.1 and the rows model of section 5.2. A run is 10,000 images. After step 1 the host
-costs about 0.001 s.
+Chip clocks come from the model of section 5.1 and the rows model of section 5.2. A run is 10,000 images, and the host now
+costs 0.001 s for the whole run, which is one arm and one poll.
 
 | Step | Change | Chip clocks an image | Run | Images per second | Cost | Falsifier |
 | -: | :--- | -: | -: | -: | :--- | :--- |
-| 0 | now | 1,174 | 0.157 s | 63,694 | | |
-| 1 | 16 bit image counters, one transfer for the set | 1,174 | 0.118 s | 84,459 | about 32 flip-flops | run above 0.125 s |
+| 0 | build 93, forty one batches | 1,174 | 0.157 s | 63,694 | | |
+| 1 | 16 bit image counters, one transfer for the set | 1,174 | **0.119 s** | **84,374** | 33 LUT6, 49 flip-flops, measured | **done**: the prediction was 0.118 s |
 | 2 | no fill clock: the closing fire presents the next group's first read | 1,139 | 0.115 s | 87,032 | a sequencer address change, no area estimate | gain below 30 or above 40 clocks |
 | 3 | interleave, 4 images in flight | 875 | 0.0885 s | 113,047 | regions and a sequencer change, no new memory | above 1,000 clocks with 4 in flight |
 | 4 | two rows | 438 | 0.0448 s | 223,455 | about 2,600 LUT6, one more read port, a second accumulator set | above 520 clocks |
@@ -386,7 +392,7 @@ dependency on training.
 | # | Work | Ends when | Build |
 | -: | :--- | :--- | :--- |
 | 1 | shape sweep on build 93 | **done 2026-12-08**: twenty shapes, 1.0000 and 6.0000, residual nought (`rtl-plan` 5.63) | none |
-| 2 | step 1: 16 bit counters, one transfer | 10,000 images in 0.125 s or less, 120,000 of 120,000 exact | 94 |
+| 2 | ~~step 1: 16 bit counters, one transfer~~ | **done in build 94: 0.119 s, 84,374 images per second, 120,000 of 120,000 exact** | 94 |
 | 3 | step 2: `first` flag | chip clocks 1,139, give or take 5 | 95 |
 | 4 | step 3: interleave, bench first at the 4 block size | 1,000 clocks or fewer with 4 images in flight | 96 to 98 |
 | 5 | T0 and T1: the encoder with interval 4, the tile encoder | benches, then 4 clocks an address on silicon | 99 and up |

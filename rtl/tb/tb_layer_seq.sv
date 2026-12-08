@@ -19,14 +19,14 @@ module tb_layer_seq;
   logic        clr     = 1'b1;
   logic        start   = 1'b0;
   logic        model_en = 1'b0;
-  logic [7:0]  img_n   = 8'd0;
+  logic [15:0] img_n   = 16'd0;
   logic        ack     = 1'b0;
   logic        run_done = 1'b0;
   logic        quiet   = 1'b1;
 
   logic        want;
   logic [3:0]  layer;
-  logic [7:0]  img;
+  logic [15:0] img;
   logic        img_adv;
   logic        busy;
   logic        done;
@@ -110,7 +110,7 @@ module tb_layer_seq;
     chk("idle done", done, 1'b0);
     chk("idle busy", busy, 1'b0);
 
-    model_en = 1'b0; img_n = 8'd0;
+    model_en = 1'b0; img_n = 16'd0;
     start <= 1'b1; @(posedge clk); start <= 1'b0;
 
     run_one(l, i);
@@ -130,7 +130,7 @@ module tb_layer_seq;
     @(posedge clk); clr <= 1'b1; @(posedge clk); clr <= 1'b0;
     repeat (2) @(posedge clk);
     runs = 0; advs = 0;
-    img_n = 8'd4;
+    img_n = 16'd4;
     start <= 1'b1; @(posedge clk); start <= 1'b0;
 
     for (int k = 0; k < 4; k++) begin
@@ -150,7 +150,7 @@ module tb_layer_seq;
     @(posedge clk); clr <= 1'b1; @(posedge clk); clr <= 1'b0;
     repeat (2) @(posedge clk);
     runs = 0; advs = 0;
-    model_en = 1'b1; img_n = 8'd2; quiet = 1'b1;
+    model_en = 1'b1; img_n = 16'd2; quiet = 1'b1;
     start <= 1'b1; @(posedge clk); start <= 1'b0;
 
     begin
@@ -174,7 +174,7 @@ module tb_layer_seq;
     @(posedge clk); clr <= 1'b1; @(posedge clk); clr <= 1'b0;
     repeat (2) @(posedge clk);
     runs = 0;
-    model_en = 1'b1; img_n = 8'd1; quiet = 1'b1;
+    model_en = 1'b1; img_n = 16'd1; quiet = 1'b1;
     start <= 1'b1; @(posedge clk); start <= 1'b0;
 
     run_one(l, i);                       // layer 0, image 0
@@ -206,7 +206,7 @@ module tb_layer_seq;
     @(posedge clk); clr <= 1'b1; @(posedge clk); clr <= 1'b0;
     repeat (2) @(posedge clk);
     runs = 0;
-    model_en = 1'b0; img_n = 8'd0;
+    model_en = 1'b0; img_n = 16'd0;
     start <= 1'b1; @(posedge clk); start <= 1'b0;
 
     wait_want();

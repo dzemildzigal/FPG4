@@ -148,7 +148,9 @@ module fwd_top
     // right and the rest were wrong. The engine now raises `run_done` once per run, including every run of a single
     // start, so the release follows the runs and not the starts.
     logic [AW-1:0] win_base, win_blk;
-    logic [7:0]    img_n;
+    // SIXTEEN BITS: 0xBC CARRIES THE IMAGE COUNT OF A RUN, and eight bits forced a transfer every two hundred and fifty
+    // five images. See `axil_regs` for the width's own reason.
+    logic [15:0]   img_n;
     logic [AW-1:0] ac_base_dbg;
     logic [AW-1:0] acc_words;
     logic [31:0]   wait_cycles;
@@ -334,7 +336,7 @@ module fwd_top
     // back before the next layer starts, so the read out always walks exactly one image.
     out_stream #(.AW(AW), .LANES(LANES)) u_out (
         .clk(clk), .clr(clr),
-        .start(ro_start), .img_n(model_en ? 8'd1 : img_n), .acc_words(e_acc_words), .ends_packet(ro_tlast),
+        .start(ro_start), .img_n(model_en ? 16'd1 : img_n), .acc_words(e_acc_words), .ends_packet(ro_tlast),
         .stall(enc_hold), .stalls(ro_stalls),
         .o_req(ro_req), .o_addr(ro_addr), .o_addr_in(ro_addr_in), .o_valid(o_valid), .o_data(o_data),
         .m_valid(out_mvalid), .m_data(m_axis_result_tdata), .m_last(m_axis_result_tlast),

@@ -15,9 +15,11 @@
 # processing system arms once for two hundred and fifty images. The length of the packet is `BATCH * 12` words, which is a
 # number the software knows before it starts.
 
-# WHY THE BATCH IS TWO HUNDRED AND FIFTY. `0xBC` is eight bits, so two hundred and fifty five is the ceiling. The
-# accumulator store is one thousand and twenty four words, and a batch of B images needs `B * 3` of them for the twelve
-# wide last layer, so two hundred and fifty is safe with room and forty runs cover the whole test set.
+# WHY THE BATCH IS NOW THE WHOLE TEST SET. `0xBC` was eight bits, so two hundred and fifty five images was the ceiling and
+# forty one transfers were the floor. Build 94 makes the image count sixteen bits, so ONE transfer carries ten thousand
+# images and the processing system costs one setup instead of forty one. The accumulator store is one thousand and twenty
+# four words and is not the limit, because in model mode every image writes its answers at address zero and the walk empties
+# them before the next image's arithmetic commits.
 #
 # THE FILES. `store3.txt`, `desc3.txt`, `bias3.txt` come from `python/model3_board.py`. `act10k.bin` holds ten thousand
 # windows of eight hundred and thirty three bytes in the order the engine eats them. `want10k.txt` holds the integer
@@ -42,11 +44,15 @@ REAL = 10
 # channel refuses to start a transfer whose address is not aligned to eight bytes. The start of a batch is `images * 833`
 # bytes into the staged buffer, so 833 and eight are coprime and the batch size carries the alignment: 248 images is
 # 206,584 bytes, which is eight times 25,823.
-BATCH = int(sys.argv[1]) if len(sys.argv) > 1 else 248
-# HOW MANY IMAGES TO RUN, ZERO FOR ALL OF THEM. The batch size is capped at two hundred and fifty five by the eight bit
-# image count, so a smoke test that runs two batches needs a limit on the images and not on the batch.
+BATCH = int(sys.argv[1]) if len(sys.argv) > 1 else 10000
+# HOW MANY IMAGES TO RUN, ZERO FOR ALL OF THEM. A smoke test limits the images, so the first run of a new bitstream costs
+# a second instead of a minute.
 LIMIT = int(sys.argv[2]) if len(sys.argv) > 2 else 0
 
+# THE ALIGNMENT RULE ONLY BITES WHEN THERE IS MORE THAN ONE BATCH. One image is 833 bytes of window, and the feed channel
+# refuses a transfer whose start address is not eight byte aligned, so every batch after the first needs a batch size that
+# is a multiple of eight (833 and eight are coprime). The first batch starts at the buffer's own page aligned address, which
+# is why a limit of a hundred images and one batch is legal.
 if BATCH % 8:
     raise SystemExit("the batch is %d images and it must be a multiple of 8, because one image is 833 bytes and the feed "
                      "channel needs an eight byte aligned start" % BATCH)

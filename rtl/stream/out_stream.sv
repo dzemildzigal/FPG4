@@ -39,7 +39,7 @@ module out_stream
     // eight lines at once. My fault for naming a new port without reading the file.
     input  logic                    stall,          // the encoder cannot take another group yet
     input  logic                    start,          // one clock pulse: stream `img_n * acc_words` addresses
-    input  logic [7:0]              img_n,          // images the last run produced, zero means none
+    input  logic [15:0]             img_n,          // images the last run produced, zero means none
     input  logic [AW-1:0]           acc_words,      // addresses one image uses
     // DOES THIS WALK END THE TRANSFER. `tlast` marks the last word of the last image of the batch, and only that word
     // may carry it. Model mode walks ONE IMAGE PER LAYER, so the walk that ends the batch is the last layer's walk of
@@ -88,7 +88,7 @@ module out_stream
     logic [AW-1:0]      addr_in;          // and the same walk with the image boundary taken out
     logic [AW-1:0]      words;            // addresses one image uses, latched at start
     logic [AW-1:0]      w_left;           // addresses left in this image
-    logic [7:0]         left;             // images still to walk, a counter and not a product
+    logic [15:0]        left;             // images still to walk, a counter and not a product
     logic [1:0]         lane;             // which of the four words is on the stream
     // THE SECOND ANSWER SLOT. One request goes out while the previous address is still being sent, so its answer arrives
     // before there is a send path free for it. `ans` holds it, and `req_out` says one request is in the air so a second
@@ -118,7 +118,7 @@ module out_stream
     // of the walk, and it is what returns the machine to idle. `last_word` says the last beat of the TRANSFER, and it is
     // only true when this walk is the one that ends the packet. A walk that does not end the packet still has to stop:
     // measured, the walk ran forever, `ro_sent` reached eighty seven thousand words and the boundary never went quiet.
-    assign walk_end  = (lane == 2'(LANES - 1)) && last_addr && (left == 8'd1);
+    assign walk_end  = (lane == 2'(LANES - 1)) && last_addr && (left == 16'd1);
     // A WALK ENDS THE BATCH WHEN IT IS ASKED TO, so a batch of B images raises `tlast` once and not once per image.
     assign last_word = walk_end && last_packet;
 
@@ -137,7 +137,7 @@ module out_stream
             addr   <= '0;
             words  <= '0;
             w_left <= AW'(1);
-            left   <= 8'd1;
+            left   <= 16'd1;
             lane   <= '0;
             req_in <= '0;
             ans_ok <= 1'b0;
@@ -170,7 +170,7 @@ module out_stream
                         req_out <= 1'b0;
                         words  <= acc_words;
                         w_left <= acc_words;
-                        left   <= (img_n == 8'd0) ? 8'd1 : img_n;
+                        left   <= (img_n == 16'd0) ? 16'd1 : img_n;
                         addr  <= '0;
                         addr_in <= '0;
                         lane  <= '0;
@@ -219,7 +219,7 @@ module out_stream
                                 if (last_addr) begin
                                     addr_in <= '0;          // back to the first address of the next image
                                     w_left <= words;
-                                    left   <= left - 8'd1;
+                                    left   <= left - 16'd1;
                                 end else begin
                                     addr_in <= addr_in + 1'b1;
                                     w_left <= w_left - 1'b1;
@@ -244,7 +244,7 @@ module out_stream
                         end else begin
                             // ONE REQUEST WHILE THE SEND PATH IS STILL SENDING. It goes out when the FIRST word of the
                             // address is taken, which is two clocks before the answer is needed.
-                            if (lane == 2'd0 && !req_out && !stall && !(last_addr && left == 8'd1)) begin
+                            if (lane == 2'd0 && !req_out && !stall && !(last_addr && left == 16'd1)) begin
                                 o_req   <= 1'b1;
                                 o_addr  <= addr + 1'b1;
                                 req_in  <= last_addr ? {AW{1'b0}} : (addr_in + 1'b1);

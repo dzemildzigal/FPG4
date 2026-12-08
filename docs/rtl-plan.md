@@ -4491,3 +4491,104 @@ clears.
 
 Nothing in the speed ladder's numbers changes. Every one of them rests on this model, and the model now has twenty points
 under it.
+
+## 5.64 THE IMAGE COUNT IS SIXTEEN BITS, AND TEN THOUSAND IMAGES TAKE ONE TRANSFER. BUILD 94. 2026-12-08
+
+**The problem, in the numbers it cost.** Build 93 runs ten thousand images in 0.157 s, and 0.038 s of that is the
+processing system setting up forty one batches. A batch setup is about ninety register accesses at five to six
+microseconds each, and forty one of them exist for one reason: `0xBC` carried the image count in eight bits, so a single
+transfer could not carry more than two hundred and fifty five images. The road map predicted 0.157 s to 0.118 s from a
+sixteen bit count and named the falsifier: a run above 0.125 s.
+
+**What changed, and it is only widths.**
+
+| File | Change |
+| :--- | :--- |
+| `axil_regs` | the count register and its output, eight bits to sixteen |
+| `fwd_top` | the count's own wire |
+| `fwd_engine` | the registered copy of the count, and the counter of finished images |
+| `layer_seq` | the latched count, the image counter, and the compare that ends an image |
+| `out_stream` | the counter of images still to walk. Model mode gives it one, and single layer mode gives it the register, and a cap that exists on one of two paths is the kind of trap this log keeps |
+| benches | every driving signal widened, and one new bench, `tb_img_batch` |
+
+**The bench, and why the count needed one at all.** Every bench in the tree before today ran ONE image, which `tb_ro_join`
+says in its own header. `tb_img_batch` joins `fwd_engine`, `out_stream`, `run_sel` and `desc_ram` the way `fwd_top` joins
+them, and runs **two hundred and sixty images in one start**: one layer, four outputs, one block along the reduction axis,
+and every image reads its own activation block, whose scale code is `40 + (m mod 4)`. So the answers rise in a repeating
+group of four, and an image that is skipped, repeated or read from the wrong block changes the pattern. Measured: **1,040
+words, one last beat on the last word, 1,049 checks, 0 failures.** The gate is now twenty seven benches and 1,391,935 checks.
+
+**The falsifier was run, and it fails the narrow design.** With the count port narrowed to eight bits again, the bench does
+not pass. It does not fail cleanly either: it never finishes.
+
+| Reading, one run of 260 images, count port eight bits | Value |
+| :--- | -: |
+| `done` | never rose |
+| the loop state | 2, which is waiting for a walk that had already finished |
+| `n_img` inside `layer_seq` | **Z in its top eight bits** |
+| the image counter | 50,746 and still counting |
+| words sent | 727,272 in four million clocks |
+
+The mechanism is a width mismatch and not a truncation: the narrowed port leaves the top half of `layer_seq`'s sixteen
+bit input **unconnected**, and this flow reads an unconnected input as Z. `last_img` compares against Z, is never true, and
+the loop has no end. A faithful eight bit count would not hang that way; it would truncate ten thousand to sixteen images
+(10,000 and 255 is 16), end the run after sixteen, and leave a 480,000 byte packet unfilled, which is a hang on the board
+and a timeout in the driver. Both are the same verdict: the widening is required, and no measurement on silicon was needed
+to learn it.
+
+**Fault 31: the bench left the bias store unwritten.** `acc_store` has no reset on its banks, which is right for a block
+RAM, so an unwritten word is X in simulation. Every answer came back wrong, and the one number that named the fault was
+`raw_acc`, the lane's own accumulator before the bias: it read 4096, which is exactly what the model says. **The rule: a
+bench writes every memory its block reads, even with zeros.**
+
+**Fault 32: a check compared four words that were four outputs of one image.** The check asked for three differences among
+the first four words, and the four words of an image are its four outputs, which are equal by construction. **The rule: a
+check states its unit, and pixels, words, images and packets are four different units.**
+
+**The build.**
+
+| | Build 93 | **Build 94** |
+| :--- | -: | -: |
+| WNS at 100 MHz | +0.756 ns | **+0.383 ns** |
+| LUT6 | 9,730 | **9,763** |
+| flip flops | 10,191 | **10,240** |
+| block RAM, DSP | 31, 0 | **31, 0** |
+| benches, checks | 26, 1,390,886 | **27, 1,391,935** |
+
+Thirty three LUT6 and forty nine flip flops, which is the width of four counters and their compares. **The critical path is
+not one of them.** It is 9.313 ns from `u_regs/regs_reg[1][1]`, which is CTRL bit one, the clear, to
+`u_regs/eng_clr_q_reg_rep__1`, and it is **95 per cent route with zero logic levels and a replicated load.** A path with no
+logic on it is a fanout and placement problem, so the answer to it is fewer loads per net or a second copy of the driver,
+not a pipeline stage. That matters for the 125 MHz question in `docs/roadmap.md` section 6, because a control net is not
+made faster by cutting the datapath.
+
+**The board, one transfer for the whole test set.**
+
+| Reading | Build 93, forty one batches | **Build 94, one transfer** |
+| :--- | -: | -: |
+| logits exact | 120,000 of 120,000 | **120,000 of 120,000** |
+| classified correctly | 9,689 of 10,000 | **9,689 of 10,000, 96.89 per cent** |
+| clocks of arithmetic | 9,130,000 | 9,130,000 |
+| **wall time** | 0.157 s | **0.119 s** |
+| **images per second** | 63,878 | **84,374** |
+| values dropped, blocks lost, stalls | 0, 0, 0 | **0, 0, 0** |
+
+| Part of the run | Build 93 | **Build 94** |
+| :--- | -: | -: |
+| arithmetic on the chip | 0.091 | 0.091 |
+| waiting for the chip beyond its arithmetic | 0.028 | 0.026 |
+| register work in the processing system | 0.038 | **0.001** |
+| copying activations | 0.000 | 0.000 |
+| total | 0.157 | **0.119** |
+
+**The prediction was 0.118 s and 84,459 images per second. The measurement is 0.119 s and 84,374.** One millisecond, one
+per cent, inside the falsifier of 0.125 s. The arithmetic did not move by one clock, which is the point: the whole gain is
+forty batch setups that no longer exist.
+
+**The chip is now 77 per cent of the run and the processing system is one per cent**, with the remaining 22 per cent the
+idle clocks of the walks and the layer boundaries. Build 93 was 58 and 42. The next software cost is 0.001 s and there is
+nothing left to attack there.
+
+**The new ceiling on a run.** The count is sixteen bits, so one transfer carries at most 65,535 images. One image is 833
+bytes of activation and twelve words of result, so that ceiling is 54.6 MB of activation and 786 KB of results. The MNIST
+test set is ten thousand images, which is 15 per cent of the ceiling, so the next cap is not the count.

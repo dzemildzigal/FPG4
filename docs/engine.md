@@ -256,10 +256,11 @@ The measured engine takes 913 clocks of arithmetic and 261 idle clocks for one i
 clocks a block, so the two numbers are the same measurement from two sides. A layer boundary cannot be shorter than the
 encoder, which is why section 5 of `docs/roadmap.md` makes the encoder the first thing training needs.
 
-Two measurements give the two inferred rows. Build 58 ran one layer of 784 by 16 in 206 clocks, which is 4 output groups and
-10 clocks over the 196 block pairs. Build 93 ran three layers of 35 output groups in 913 clocks, which is 53 over the 860 block
-pairs. The equations `4a + b = 10` and `35a + 3b = 53` have the answer `a = 1` and `b = 6`. A counter per layer would confirm
-it. I did not measure it.
+Two measurements gave the two rows above them until 2026-12-08. Build 58 ran one layer of 784 by 16 in 206 clocks, which is 4
+output groups and 10 clocks over the 196 block pairs. Build 93 ran three layers of 35 output groups in 913 clocks, which is 53
+over the 860 block pairs. The equations `4a + b = 10` and `35a + 3b = 53` have the answer `a = 1` and `b = 6`. Two equations fit
+any two numbers, so `python/shape_sweep.py` ran twenty shapes of one layer on the board and measured `1.0000` and `6.0000` with
+a residual of nought (`rtl-plan` 5.63).
 
 An earlier version of this section listed layer zero as 785 clocks of arithmetic and 80 of read out, and stated a share of 83
 percent. Those numbers did not add up to 913 or to 1,174. `docs/rtl-plan.md` records the correction.

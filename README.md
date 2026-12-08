@@ -4,7 +4,7 @@ FPG4 is a 4-bit floating-point number format and an FPGA engine that computes wi
 The engine runs inference in the fabric. No float32 copy of the weights exists anywhere in the datapath.
 The target board is the PYNQ-Z2 (Zynq XC7Z020). The datapath uses logic only, and it uses 0 DSP blocks.
 
-Status on 2026-12-08, hardware build 93.
+Status on 2026-12-08, hardware build 94.
 
 ## The results
 
@@ -15,18 +15,19 @@ Status on 2026-12-08, hardware build 93.
 | One layer on the board | 128 of 128 test images match the Python model, 0 DSP |
 | Three layers on the board, 784-64-64-10 | 128 of 128 logits exact, 8 of 8 encoder blocks bit exact |
 | The whole MNIST test set on the board | **120,000 of 120,000 logits exact, 9,689 of 10,000 correct, 96.89 percent** |
-| Ten thousand images, batched | **0.157 s, 63,878 images per second, the same 120,000 exact logits** |
+| Ten thousand images, forty one transfers | 0.157 s, 63,878 images per second |
+| **Ten thousand images, ONE transfer** | **0.119 s, 84,374 images per second, the same 120,000 exact logits** |
 | The cost of one layer, measured at twenty shapes | **160 of 160 images exact, every shape exact to the clock**: one clock per block pair, one per output group, six per layer |
 | The same ten thousand, before batching work | 52.2 s |
 
 The engine spends **913 clocks on one image**, 9.13 microseconds. That alone is 109,529 images per second, so the arithmetic
-is now 58 percent of a batched run and the software around it is the other 42 percent.
+is 77 percent of the run, the idle clocks of the walks are 22 percent, and the processor is 1 percent.
 
 | Item | Value |
 |-|-|
-| WNS at 100 MHz | +0.756 ns |
-| LUT, flip-flop, block RAM, DSP | 9,730, 10,191, 31, **0** |
-| Gate | 26 benches, 1,390,886 comparisons, 0 failures |
+| WNS at 100 MHz | +0.383 ns |
+| LUT, flip-flop, block RAM, DSP | 9,763, 10,240, 31, **0** |
+| Gate | 27 benches, 1,391,935 comparisons, 0 failures |
 
 ## The words
 

@@ -12,6 +12,8 @@
 // or at the wrong address changes the logits instead of passing unseen.
 //
 // THE CASE FILE COMES FROM `python/model3_wide.py` AND NOWHERE ELSE.
+`timescale 1ns/1ps
+
 module tb_ro_join_wide;
   tb_ro_join #(
     .VEC("tb/vec_wide.txt"),

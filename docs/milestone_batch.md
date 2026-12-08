@@ -177,16 +177,19 @@ the bias written once before the loop, and each batch fed straight out of that b
 
 Measured after the change, same bitstream, same answers:
 
-| Part | Before | After |
-| :--- | -: | -: |
-| arithmetic on the chip | 0.091 | 0.091 |
-| copying the activations on the processor | 0.069 | **0.000** |
-| waiting for the chip beyond its arithmetic | 0.034 | 0.028 |
-| register work around each batch | 0.158 | **0.038** |
-| **10,000 images, start to last completion** | **0.443** | **0.157** |
-| logits exact | 120,000 | **120,000** |
+| Part | Before | After | Build 94 |
+| :--- | -: | -: | -: |
+| arithmetic on the chip | 0.091 | 0.091 | 0.091 |
+| copying the activations on the processor | 0.069 | **0.000** | 0.000 |
+| waiting for the chip beyond its arithmetic | 0.034 | 0.028 | 0.026 |
+| register work around each batch | 0.158 | **0.038** | **0.001** |
+| **10,000 images, start to last completion** | **0.443** | **0.157** | **0.119** |
+| logits exact | 120,000 | **120,000** | **120,000** |
+| images per second | 22,574 | 63,878 | **84,374** |
 
-The chip is now **58 per cent** of the run and the processing system is 42 per cent, where it was 21 and 79.
+The chip was 58 per cent of the run after the harness was fixed and the processing system 42. **Build 94 makes the image count
+sixteen bits, so one transfer carries the whole test set: the chip is 77 per cent, the idle clocks of the walks are 22, and the
+processor is 1.** `docs/rtl-plan.md` section 5.64 has the build and the bench that proved the count.
 
 **What the second accumulator bank is worth, in the same units.** The idle clocks are 261 per image, which is 0.026 s over the
 test set. A second bank lets the walk of image i run while image i+1 computes. It hides only the last layer's walk, which is
