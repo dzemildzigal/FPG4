@@ -5688,7 +5688,12 @@ taken, so on the edge the run was taken the descriptor's registered fields were 
 sits busy for ever with `closings 0` and `writes 0`, because a run with no counts has no last column to compare against
 and the closing of 5.76 never fires for it.
 
-**Fault 62. A validity flag that compares a layer NUMBER cannot tell one context's run from another's on the same layer.**
+**Fault 62, WITHDRAWN.** I named a fault here and never checked it against the code: the claim was that `desc_vld` cannot
+tell two contexts apart because it compares layer numbers. The measurement in 5.80 disproves it. The descriptor address
+was wrong because `layer` followed `any_want`, and `desc_vld` reported exactly what it measures. Keeping a withdrawal in
+the record costs one paragraph. Keeping a wrong fault in the record costs every future reader who trusts the number.
+
+**Fault 62 (withdrawn). A validity flag that compares a layer NUMBER cannot tell one context's run from another's on the same layer.**
 `desc_vld` asks whether the registered descriptor copies belong to the layer the loop is offering. Two contexts on the
 same layer number answer yes, and the fields behind it belong to whichever context the descriptor address last followed.
 The flag is correct for one context by construction and silently wrong for two.
