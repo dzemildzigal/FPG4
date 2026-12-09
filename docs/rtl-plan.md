@@ -6041,3 +6041,74 @@ zero and captures `draw_dbg`, with the reason written at the line.
 | 2 | the row sum and the reciprocal | **the one unmeasured cost**: `s` reaches `10 * 2^30`, a 34 bit divisor. Measure the restoring divider against a normalise plus reciprocal table before choosing |
 | 3 | `dz = p - onehot`, the divide by the batch | exact integer operations only |
 | 4 | the loss and the `log2` table | reported only, never in the gradient |
+
+## 5.86 Softmax is in the fabric: the whole row, against the function the ladder ran
+
+`docs/rtl-plan.md` 5.84d steps 1 to 4, done. Step 5, the loss and its `log2` table, is **not** built: the loss never
+enters `dz` and it is reported only.
+
+### What exists now
+
+| File | What it is | Gate |
+| :--- | :--- | :--- |
+| `rtl/number/exp2_rom.sv` | the 257 entry table, **generated** from `fixp_softmax.EXP2` | every entry driven |
+| `rtl/number/exp2_neg.sv` | `2^(-k/65536)` in Q30, signed interpolation, octave shift, zero above the limit | 942 vectors |
+| `rtl/number/div_seq.sv` | an exact restoring divider, one quotient bit per clock | 467 vectors, quotient and remainder |
+| `rtl/number/softmax_row.sv` | the whole row: maximum, `k`, exponentials, exact division, `dz` | 48 rows, 1,056 checks |
+| `python/exp2_vectors.py`, `div_vectors.py`, `softmax_vectors.py` | the vectors, from `fixp_softmax` and Python's own `//` | — |
+
+### The reference, exactly
+
+`python/fixp_softmax.py : softmax_ce_int`, called as `python/fixp_train.py:602` calls it: `frac = 16`, the batch of the
+step, one row per image. The bench compares `p` in Q30 and `dz` in Q30 after the batch divide, plus the two flags the
+reference reports, `dead` and `tiny_true`. **1,056 checks, 0 failures.**
+
+The reference's own contract, which the vectors stay inside: `softmax_ce_int` raises on a logit spread wider than
+`(1 << 46) // 94548`, about 743 million Q16 units, because its int64 product would wrap. The fabric saturates the count
+at 64 octaves instead, which answers zero for every spread above the limit, so the two agree everywhere the reference
+is defined.
+
+### The design choice that decided the area
+
+**Sixteen parallel restoring dividers, not a reciprocal table.** `p = (e << 30) / s` must equal the reference's floor
+exactly. A reciprocal `floor(2^60 / s)` multiplied back is off by up to `e / 2^30`, which is up to **ten units** at
+sixteen classes, so it needs a correction step and a proof that one correction is enough. Sixteen narrow dividers
+sharing one denominator cost about what one 35 by 35 multiplier costs, and they are exact by construction with no
+correction, no second multiply and nothing to prove.
+
+**The measurement, not the argument:** 90 clocks per row, fixed, for ten classes:
+
+| Stage | Clocks |
+| :--- | :--- |
+| the maximum and the thirty two counts | 2 |
+| the exponentials, one class per clock, through one shared unit | 10 |
+| the division, 65 steps | 65 |
+| the probabilities and the gradients | 10 |
+| the state transitions | 3 |
+| **total per row** | **90** |
+
+The engine spends 199 clocks per image, so a row fits inside one image of arithmetic with 109 clocks to spare, and
+the unit is pipelined by register at every stage boundary so a second row can be offered while the first is read.
+
+### The faults, five of them in one module
+
+| # | Fault | Rule it adds |
+| :--- | :--- | :--- |
+| **78** | the divider's dividend was declared 61 bits, reasoned from the quotient's size, while `e << 30` reaches `10 * 2^60`, which is 64 | size a datapath from the largest **operand**, never from the largest result |
+| **79** | an intermediate `quot` array was read by the probability stage and driven by nothing, so the whole row came out as zero probabilities | an undriven signal reads as zero and looks exactly like a rounding fault. Drive it or delete it, and let the gate fail on it |
+| **80** | `p - onehot` was done in 31 unsigned bits, so the negative difference wrapped and the shift produced `p >> shift` with the subtract gone, on the one entry that carries the whole loss | a subtraction whose result is negative needs a width and a sign that can hold the negative result |
+| **81** | the bench passed the batch divisor where the port takes its shift, so a batch of 8 divided by 256 | a divisor and a shift are different numbers; the port name says which one it wants |
+| **82** | the generator wrote six class rows for some cases and ten for others while the block has one width | a fixture with two shapes for one port tests the fixture |
+| **83** | a full gate was started and then `push.sh` ran while it was still going, so the rsync changed `gate.bat` under it and the run reported `GATES FAILED` with no failing bench | never push while a gate is running: the gate reads the tree that push replaces |
+
+Faults 79 and 80 both produced a wrong `dz` that would still train: a missing onehot subtract is a gradient that
+never learns the true class, and a zero row is a gradient of zero. Neither shows up as a crash and neither is visible
+in an accuracy number without the reference beside it.
+
+### Still missing for a training step
+
+| Piece | State |
+| :--- | :--- |
+| the loss and the `log2` table | not built, reported only, never in `dz` |
+| a `logits -> softmax_row` connection in `fwd_top` | not built; the row unit stands alone and is benched |
+| the backward pieces of 5.84: `db`, `dA`, the rotation, `dW`, the update | not started |
