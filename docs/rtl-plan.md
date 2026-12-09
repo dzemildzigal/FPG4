@@ -5799,3 +5799,48 @@ that treatment, because with a serial schedule it never needed it.
 
 Without step 1 to 3 the overlap buys 21 clocks, which is 1.9 per cent and not worth a queue. With them it buys up to 199,
 which is 17.5 per cent and worth the change. The order is not negotiable: the regions first, the loop second.
+
+## 5.82 Stochastic rounding comes into the fabric, and seven faults on the way
+
+The training path needed a random draw in the quantiser. Python had the rule all along: `fixp.payload_codes_sr`, the
+integer rule with a sixteen bit draw. Nothing in Python changed. What follows happened in the RTL and in the benches.
+
+### What is in silicon now
+
+| Block | Change | Gate |
+| :--- | :--- | :--- |
+| `rtl/engine/rng.sv` | `SEED` is a parameter, not a constant | 1,153 checks, two seeds and two step schedules |
+| `rtl/number/payload_quant.sv` | `draw`, `frac16`, `frac_nz` inputs and a `STOCH` build parameter | 28,871 and 25,076 checks against exact rational arithmetic |
+| `python/payload_quant_vectors.py` | a stochastic section, reference is `Fraction` | 5,774 and 5,015 vectors |
+| `rtl/tb/tb_payload_quant.sv` | two more instances, `STOCH` on, a draw on every line | — |
+
+`STOCH = 0` is the default, so the inference path is unchanged: the nearest benches re-run at 28,331 and 27,941 checks
+and no other bench moved.
+
+### The seven faults
+
+| # | Fault | Rule it adds |
+| :--- | :--- | :--- |
+| 66 | `tb_rng.sv` existed and `gate.bat` never compiled it | A bench outside the gate is not a test. `rng.sv` had zero instances and zero coverage and both facts were separately true |
+| 67 | `g_lo = a << 1 + b << 2` parsed as `a << (1 + b) << 2` | Shift binds looser than addition in SystemVerilog. Bracket every term of a sum of shifts. The grid point came out 1024 where it is 60 |
+| 68 | the grid was indexed by `cnt`, the NEAREST code | The nearest code is not the lower grid point: a value just above code zero has passed one midpoint and still sits below the next grid point. The rounding rule needs its own comparisons, six of them, `>=` and not `>` |
+| 69 | no `span > 0` guard at the top code | The top code has no neighbour. With a span of zero the left side of the compare is zero and zero is below every positive remainder, so every value at the top of the grid rolled over to code zero. `fixp.py` has the guard; the RTL did not |
+| 70 | sixteen fractional bits cannot see a remainder of 2^-56 of a window unit | A truncated fraction is not the same as a zero fraction. The compare needs the value of the low bits AND a flag saying whether anything lies below them, because the value can be almost a whole unit and the flag settles the equality case. One without the other was wrong in a different direction |
+| 71 | the bench computed `low_x << 16` in 32 bits | A harness width bug blames the design. `mag` is 48 bits and `sft` reaches 56, so the harness needs 128. Simulation widths are free |
+| 72 | a debug print had fourteen arguments for thirteen specifiers | Every field after the gap shifted by one, and the bench reported a threshold of 10378 that was really the draw. Count the arguments against the format before believing the print |
+
+### What the numbers say
+
+The stochastic benches pass 53,947 checks with zero failures against exact rational arithmetic, in both scale formats.
+That is the first time the backward rounding rule of ADR-034 exists in silicon and is proven against the reference the
+ladder ran, rather than against a second reading of the same document.
+
+### What is still missing before a training run
+
+| Piece | State |
+| :--- | :--- |
+| sixteen seed registers, one per quantiser, latched per run | not built |
+| the shared shifter that produces `frac16` and `frac_nz` once per block | not built; the bench models it |
+| `stoch` and the seed table in `axil_regs` | not built |
+| the backward path itself: `dx = W dy`, `dW = dy x` | not built |
+| error compensation into `m` | not built, and it carries 9.88 of the 10.72 points |
