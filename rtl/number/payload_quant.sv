@@ -43,7 +43,11 @@
 module payload_quant
   import fpg4_pkg::*;
 #(
-    parameter scale_fmt_e        FMT   = SCALE_UE6M2    // the scale format of the layer
+    parameter scale_fmt_e        FMT   = SCALE_UE6M2,   // the scale format of the layer
+    // STOCHASTIC ROUNDING IS A BUILD PARAMETER, NOT A PORT, and that is a hardware decision. The rule needs a
+    // sixteen by seven multiply in every quantiser, about two hundred LUT6 each, so an inference build that never
+    // trains must not pay for it. The training build sets STOCH = 1 and every quantiser carries the multiply.
+    parameter bit                STOCH = 1'b0
 )(
     input  logic                    clk,
     input  logic                    in_valid,   // 1 when v and code carry a value
@@ -66,6 +70,23 @@ module payload_quant
     input  logic        [ACC_W-1:0] mag,        // |value| at the point of its layer, unsigned
     input  logic                    sign,       // the sign of the same value, bit 47 of it
     input  scale_t                  code,       // the 8 bit scale code of its block
+    // THE DRAW ARRIVES, AND IT IS ONE PER QUANTISER.
+    //
+    // THE FRACTION IS COMPUTED HERE, NOT HANDED IN. `sft` is one value for the whole block but `mag` is not, so a
+    // single shared shifter cannot produce it: sixteen values need sixteen shifts with a common shift amount. That is
+    // why this block does its own arithmetic and the widest thing in it is one barrel shifter, pruned away when
+    // STOCH is off.
+    //
+    // TWO PIECES, AND BOTH ARE NEEDED:
+    //
+    //     frac16 = (mag mod 2^sft) * 2^16 >> sft       the value of the bits below the shift, sixteen bits
+    //     frac_nz = (mag mod 2^sft) * 2^16 mod 2^sft   whether anything lies below those sixteen
+    //
+    // The compare is then exact: `lhs` and `rem * 2^16 + frac16` are integers, so the answer is below, above, or
+    // EQUAL, and equality turns on `frac_nz`. With the value alone the deep case (a remainder of 2^-56 of a window
+    // unit) went the wrong way; with the flag alone the ordinary case went the wrong way, because the value can be
+    // almost a whole unit.
+    input  logic        [15:0]      draw,
     output payload_t                p,          // the 4 bit payload code, sign in bit 3
     output logic                    clip,       // 1 means the magnitude is above 6 scale units
     output logic                    nan,        // 1 means the scale code is the NaN code
@@ -79,11 +100,26 @@ module payload_quant
     logic        sticky, high;
     norm_window u_win (.x(mag), .sft(sft), .win(win), .sticky(sticky), .high(high));
 
+    // ONE HUNDRED AND TWENTY EIGHT BITS OF INTERMEDIATE, and it is simulation and synthesis free when STOCH is off
+    // because nothing downstream reads it. `sft` reaches fifty six in this design and `mag` is forty eight.
+    logic [127:0] low_x, mask_x, low_x16;
+    always_comb begin
+        mask_x  = (sft <= 0) ? 128'd0 : ((128'd1 << sft) - 128'd1);
+        low_x   = 128'(mag) & mask_x;
+        low_x16 = low_x << 16;
+    end
+    logic [15:0] frac16_w;
+    logic        frac_nz_w;
+    assign frac16_w  = (sft <= 0) ? 16'd0 : 16'(low_x16 >> sft);
+    assign frac_nz_w = (sft <= 0) ? 1'b0  : ((low_x16 & mask_x) != 128'd0);
+
     // ---------------------------------------------------------------- the register between the two stages
     logic [10:0] r_win;
     logic        r_sticky, r_high;
     scale_t      r_code;
     logic        r_sign, r_valid;
+    logic [15:0] r_frac, r_draw;
+    logic        r_nz;
 
     always_ff @(posedge clk) begin
         if (in_valid) begin
@@ -92,6 +128,9 @@ module payload_quant
             r_high   <= high;
             r_code   <= code;
             r_sign   <= sign;
+            r_frac   <= frac16_w;
+            r_nz     <= frac_nz_w;
+            r_draw   <= draw;
             r_valid  <= 1'b1;
         end
         else r_valid <= 1'b0;
@@ -181,9 +220,102 @@ module payload_quant
     assign cnt = 3'(ge_q[0]) + 3'(ge_q[1]) + 3'(ge_q[2]) + 3'(ge_q[3])
                + 3'(ge_q[4]) + 3'(ge_q[5]) + 3'(ge_q[6]);
 
+    // ---------------------------------------------------------------- STOCHASTIC ROUNDING, spec 4.4 and ADR-034
+    //
+    // THE COUNT IS NOT THE LOWER GRID POINT, and the first version of this code assumed it was. `cnt` counts the
+    // MIDPOINTS the value passed, which is the code nearest to it. The rule needs the grid point at or below it,
+    // which is a different number: a value six tenths of a window unit above code zero has passed one midpoint and
+    // sits below the NEXT grid point, so the nearest code is one and the lower grid point is still zero. Measured:
+    // `v=6 code=1c` gave `rem` as a negative number that wrapped to 2046.
+    //
+    // SO THE GRID GETS ITS OWN SEVEN COMPARISONS. The grid points are 0, 2n, 4n, 6n, 8n, 12n, 16n and 24n, so the
+    // count of those at or below the value IS the lower index, and `>=` and not `>` is the rule: a value exactly on a
+    // grid point belongs to that point.
+    //
+    // THE RULE, exactly as `python/fixp.py` writes it and as the vectors of `python/payload_quant_vectors.py`
+    // expect it:
+    //
+    //     up  when   draw * (grid[lo+1] - grid[lo])  <  (value - grid[lo]) * 2^16
+    //
+    // In this block every span is `n << j` with j in {1,2,3}: a shift of a shared value, and the multiply is sixteen
+    // bits by seven.
+
+    // The value and its low bits, registered once more so they line up with the grid comparisons.
+    logic [10:0] r_win_q;
+    logic [9:0]  n_q;
+    logic [15:0] draw_q, frac_q;
+    logic        nz_q;
+
+    always_ff @(posedge clk) begin
+        if (r_valid) begin
+            r_win_q <= r_win;
+            n_q     <= n;
+            draw_q  <= r_draw;
+            frac_q  <= r_frac;
+            nz_q    <= r_nz;
+        end
+    end
+
+    logic [10:0] g1, g2, g3, g4, g5, g6;
+    assign g1 = 11'(n_q) << 1;                      // 2n
+    assign g2 = 11'(n_q) << 2;                      // 4n
+    assign g3 = (11'(n_q) << 1) + (11'(n_q) << 2);  // 6n
+    assign g4 = 11'(n_q) << 3;                      // 8n
+    assign g5 = (11'(n_q) << 2) + (11'(n_q) << 3);  // 12n
+    assign g6 = 11'(n_q) << 4;                      // 16n
+
+    logic [5:0] gpass;
+    assign gpass[0] = (r_win_q >= g1);
+    assign gpass[1] = (r_win_q >= g2);
+    assign gpass[2] = (r_win_q >= g3);
+    assign gpass[3] = (r_win_q >= g4);
+    assign gpass[4] = (r_win_q >= g5);
+    assign gpass[5] = (r_win_q >= g6);
+
+    logic [2:0] lov;
+    assign lov = 3'(gpass[0]) + 3'(gpass[1]) + 3'(gpass[2])
+               + 3'(gpass[3]) + 3'(gpass[4]) + 3'(gpass[5]);
+
+    // THE GRID POINT OF `lo`, and the span above it, both by a case on that index. Code seven has no neighbour,
+    // which is the clip point, so the span is zero there and no draw can move it.
+    //
+    // THE PARENTHESES ARE NOT COSMETIC. `a << 2 + b << 3` parses as `a << (2 + b) << 3` in SystemVerilog, because
+    // shift binds looser than addition, so the sum of two shifts has to be written with brackets on every term.
+    logic [10:0] g_lo, span;
+    always_comb begin
+        unique case (lov)
+            3'd0:    begin g_lo = 11'd0;                          span = 11'(n_q) << 1; end
+            3'd1:    begin g_lo = 11'(n_q) << 1;                  span = 11'(n_q) << 1; end
+            3'd2:    begin g_lo = 11'(n_q) << 2;                  span = 11'(n_q) << 1; end
+            3'd3:    begin g_lo = (11'(n_q) << 1) + (11'(n_q) << 2); span = 11'(n_q) << 1; end  // 6n
+            3'd4:    begin g_lo = 11'(n_q) << 3;                  span = 11'(n_q) << 2; end        // 8n
+            3'd5:    begin g_lo = (11'(n_q) << 2) + (11'(n_q) << 3); span = 11'(n_q) << 2; end  // 12n
+            3'd6:    begin g_lo = 11'(n_q) << 4;                  span = 11'(n_q) << 3; end        // 16n
+            default: begin g_lo = (11'(n_q) << 3) + (11'(n_q) << 4); span = 11'd0;          end  // 24n, no neighbour
+        endcase
+    end
+
+    // `rem` is the value above the lower grid point, in window units, and `frac_q` carries the part below the shift.
+    logic [26:0] thr16;
+    logic [22:0] lhs23;
+    logic        up;
+    assign thr16 = ({16'd0, (r_win_q - g_lo)} << 16) + {11'd0, frac_q};
+    assign lhs23 = 23'(draw_q) * 23'(span);
+    // THE TOP CODE HAS NO NEIGHBOUR, so there is nothing to move up to and no draw may move it. `up &= span > 0`
+    // is the guard in `fixp.payload_codes_sr` and it has to be here as well: with a span of zero the left side is
+    // zero, and zero is less than any positive remainder, so without this line every value at the top of the grid
+    // would roll over to code zero. Measured: the bench reported `v=9 code=0e p got 0 want 7`.
+    assign up  = (span != 11'd0) && ((27'(lhs23) < thr16) || (27'(lhs23) == thr16 && nz_q));
+
+    logic [2:0] idx;
+    assign idx = up ? 3'(lov + 3'd1) : lov;
+
     // ---------------------------------------------------------------- the answers, from the same clock
     assign nan   = nan_q;
     assign clip  = ~nan_q & clp_q;
-    assign p     = nan_q ? payload_t'(4'd0) : {sign_q, clp_q ? 3'd7 : cnt};
+    // WITH STOCHASTIC ROUNDING OFF THE ANSWER IS THE COUNT, bit for bit what this block did before. With it on the
+    // answer is the count or one above it, and a clipped value is code seven either way.
+    assign p     = nan_q ? payload_t'(4'd0)
+                 : {sign_q, clp_q ? 3'd7 : (STOCH ? idx : cnt)};
 
 endmodule

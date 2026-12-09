@@ -6,6 +6,7 @@ usage: python runs_l10a.py DATASET WIDTH WORKERS ARM CELLS CONFIGS SEEDS [EPOCHS
        xs24     xorshift64*, high 24 bits
        xs53     xorshift64*, high 53 bits
        lfsr24   a 64-bit Galois LFSR, 24 output bits per draw, one bit per step
+       lfsr16   the register the fabric carries, `rtl/engine/rng.sv`: 16 bits, one shift per draw
 
 The configuration is EXACTLY the L8 `had0` control, because that arm already carries the `pcg` number on the
 ruler at 87.08 and on MNIST at 97.41. Pinning the configuration is what lets the three new arms be compared
@@ -36,7 +37,7 @@ CONFIGS = sys.argv[6].split(",")
 SEEDS = [int(s) for s in sys.argv[7].split(",")]
 EPOCHS = int(sys.argv[8]) if len(sys.argv) > 8 else 10
 
-ARMS = ("pcg", "xs24", "xs53", "xs24nm", "lfsr24")
+ARMS = ("pcg", "xs24", "xs53", "xs24nm", "lfsr24", "lfsr16")
 assert ARM in ARMS, f"unknown L10a arm {ARM}, choose one of {ARMS}"
 MASTER, HAD, SIGN = "ecosr", "0", "1"
 

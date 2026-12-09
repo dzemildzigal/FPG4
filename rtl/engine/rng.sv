@@ -20,23 +20,65 @@
 
 module rng
   import fpg4_pkg::*;
-(
+#(
+    // THE SEED IS A PARAMETER, NOT A CONSTANT, AND THAT IS WHAT MAKES BIT IDENTITY POSSIBLE. Python derives two
+    // streams from the run seed: `[seed, 1]` for the backward pass and `[seed, 9]` for the weight store, and both go
+    // through the same mixing in `python/bitsrng.py`. The host computes the same two 16 bit values and writes them
+    // into two registers, and each run latches one. Without a seed on this module the two sides cannot agree on a
+    // sequence, and a training step on the fabric could not be compared with a training step in Python.
+    //
+    // THE DEFAULT IS THE OLD CONSTANT, so a build that does not override it behaves exactly as before.
+    parameter logic [15:0] SEED = 16'hACE1,
+    // HOW MANY STATES THE REGISTER ADVANCES PER DRAW. One is what Python models; four leaves a lag-1 correlation of
+    // 0.0625 between consecutive draws instead of 0.50, and costs three more exclusive-or levels in one clock. The
+    // draws of one block are compared once each, so the lag is the only property that moves, and four is the value
+    // the L10 measurement supports.
+    parameter int          STEP = 1
+)(
     input  logic        clk,
     input  logic        clr,    // 1 reloads the seed, one clock, synchronous
-    input  logic        en,     // 1 advances the sequence by one state
+    // THE SEED IS A PORT SO THE HOST CAN SET IT. Python derives `[seed, 1]` for the backward pass and `[seed, 9]` for
+    // the weight store; the host computes the same two values and writes them into two registers, and the run latches
+    // one. A zero seed falls back to the constant, because a register at zero can never leave it.
+    input  logic [15:0] seed,
+    input  logic        en,     // 1 advances the sequence by STEP states
     output logic [15:0] q       // the current draw
 );
 
-    localparam logic [15:0] SEED = 16'hACE1;    // any non zero value will do, this one is a tradition
 
-    logic fb;
-    assign fb = q[15] ^ q[13] ^ q[12] ^ q[10];
+
+    // STEP STATES IN ONE CLOCK, which is a chain of STEP exclusive-ors and no extra state. The generate keeps STEP=1
+    // falling back to exactly the line that was here before, so a build that does not ask for more pays nothing.
+    function automatic logic [15:0] advance(input logic [15:0] x);
+        logic fb;
+        fb = x[15] ^ x[13] ^ x[12] ^ x[10];
+        return {x[14:0], fb};
+    endfunction
+
+    logic [15:0] s0, s1, s2, s3, nxt;
+
+    assign s0 = advance(q);
+    assign s1 = advance(s0);
+    assign s2 = advance(s1);
+    assign s3 = advance(s2);
+
+    always_comb begin
+        unique case (STEP)
+            1:       nxt = s0;
+            2:       nxt = s1;
+            4:       nxt = s3;
+            default: nxt = s3;
+        endcase
+    end
+
+    logic [15:0] seed_load;
+    assign seed_load = (seed == 16'd0) ? SEED : seed;
 
     always_ff @(posedge clk) begin
-        if (clr)             q <= SEED;
+        if (clr)             q <= seed_load;
         else if (en) begin
-            if (q == 16'd0)  q <= SEED;         // the lock up guard
-            else             q <= {q[14:0], fb};
+            if (q == 16'd0)  q <= seed_load;    // the lock up guard
+            else             q <= nxt;
         end
     end
 

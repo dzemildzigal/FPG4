@@ -36,10 +36,19 @@ module enc_block
 #(
     parameter scale_fmt_e FMT    = SCALE_UE6M2,
     parameter int unsigned LANES = BLOCK,      // values per block, sixteen
-    parameter int unsigned QUNITS = 2          // payload units, LANES/QUNITS clocks to quantise
+    parameter int unsigned QUNITS = 2,         // payload units, LANES/QUNITS clocks to quantise
+    // STOCHASTIC ROUNDING, AND THE DRAW THAT FEEDS IT. Off is the inference path and behaves exactly as before.
+    // On, each quantiser owns one register of its own, because two quantisers sharing a register in the same clock
+    // would take the SAME draw for two different values, and a rounding error that repeats is not a rounding error.
+    parameter bit          STOCH  = 1'b0,
+    parameter int          STEP   = 4          // register states per draw
 )(
     input  logic                    clk,
     input  logic                    clr,
+    // ONE SEED PER QUANTISER, packed into one bus so it crosses the port without an unpacked array. The host writes
+    // Python's own derived values: `mix([run_seed, 1], i)` for the backward pass, `mix([run_seed, 9], i)` for the
+    // store. A run that never draws leaves this unconnected and nothing reads it.
+    input  logic [16*QUNITS-1:0]    seed_bus,
     input  logic signed [8:0]       p_exp,      // the layer point, the same register the lanes read at 0x20
     input  logic                    start,      // 1 for one clock: the sixteen values in `v` are ready
     input  logic                    up,         // the scale rule, 0 nearest, 1 at or above. ADR-032
@@ -155,12 +164,23 @@ module enc_block
     // ONE QUANTISER PER VALUE PER CLOCK. Each answers one payload, pipelined, with its own valid.
     payload_t pq[QUNITS];
     logic     pclip[QUNITS], pnan[QUNITS], pq_valid[QUNITS];
+    logic [15:0] qdraw[QUNITS];
 
     genvar q;
     generate
         for (q = 0; q < QUNITS; q++) begin : g_quant
-            payload_quant #(.FMT(FMT)) u_quant (
+            // ONE REGISTER PER QUANTISER, seeded by the host and advanced once per value. With STOCH off there is no
+            // register at all: synthesis prunes it, and the quantiser takes a zero draw which its own STOCH parameter
+            // makes irrelevant.
+            if (STOCH) begin : g_draw
+                rng #(.STEP(STEP)) u_rng (
+                    .clk(clk), .clr(clr), .seed(seed_bus[16*q +: 16]), .en(pv_d), .q(qdraw[q]));
+            end else begin : g_nodraw
+                assign qdraw[q] = 16'd0;
+            end
+            payload_quant #(.FMT(FMT), .STOCH(STOCH)) u_quant (
                 .clk(clk), .in_valid(pv_d), .sft(sft_q), .mag(sel[q]), .sign(sel_s[q]), .code(scale_q),
+                .draw(qdraw[q]),
                 .p(pq[q]), .clip(pclip[q]), .nan(pnan[q]), .out_valid(pq_valid[q]));
         end
     endgenerate

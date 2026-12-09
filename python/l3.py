@@ -39,6 +39,7 @@ import inspect
 import json
 import os
 import sys
+import time
 
 import numpy as np
 
@@ -767,11 +768,26 @@ def train_l3(seed, epochs, batch_size, X, y, X_test, y_test, config, cell, verbo
         res = None if MASTER in ("none", "sr", "eco", "ecosr") else {k: np.zeros_like(p[k]) for k in WEIGHTS}
         p, res = to_store(p, res)
 
+    # PROGRESS. A run is tens of minutes and silence is indistinguishable from a hang, so FPG4_PROGRESS=1
+    # prints one line per ten steps with the step, the epoch, elapsed time and an estimate of the remainder.
+    prog = os.environ.get("FPG4_PROGRESS") == "1"
+    total_steps = (X.shape[0] + batch_size - 1) // batch_size
+    t0 = time.time()
+
     for epoch in range(epochs):
         ep = {"vanished": {}, "cos": {}, "sqnr": {}}
         indices = np.arange(X.shape[0])
         rng.shuffle(indices)
         for start in range(0, X.shape[0], batch_size):
+            if prog:
+                step = start // batch_size + 1
+                if step == 1 or step % 10 == 0 or step == total_steps:
+                    done = epoch * total_steps + step
+                    allsteps = epochs * total_steps
+                    el = time.time() - t0
+                    eta = el / done * (allsteps - done)
+                    print(f"    step {step:3d}/{total_steps} epoch {epoch + 1:2d}/{epochs} "
+                          f"elapsed {el:6.1f}s eta {eta:6.1f}s", flush=True)
             batch = indices[start:start + batch_size]
             X_batch, y_batch = X[batch], y[batch]
             # The forward pass. With FWD = "float" this is the float forward of L3 and L4: nothing is
@@ -917,7 +933,8 @@ def run_cell(cell, config, seed, data, X_test, y_test):
         with open(path, encoding="utf-8") as f:
             return json.load(f)
     print(f"  {cell} {config} seed {seed}: training", flush=True)
-    p, history = train_l3(seed, EPOCHS, BATCH, data[0], data[1], X_test, y_test, config, cell)
+    p, history = train_l3(seed, EPOCHS, BATCH, data[0], data[1], X_test, y_test, config, cell,
+                          verbose=os.environ.get("FPG4_PROGRESS") == "1")
     obj = {"cell": cell, "config": config, "seed": seed, "width": WIDTH, "tile": TILE, "fwd": FWD,
            "fwd_payload": FWD_PAYLOAD, "scale_rounding": q.SCALE_ROUNDING, "master": MASTER,
            "m_bits": M_BITS, "v_bits": V_BITS,

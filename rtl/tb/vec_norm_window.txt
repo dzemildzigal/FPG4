@@ -1,3 +1,4 @@
+// vec_norm_window.txt: x sft win sticky high, from python/small_blocks_vectors.py
 12d7109b0a0f 0 20f 0 1
 1216e278424e 0 24e 0 1
 6de93da86144 0 144 0 1

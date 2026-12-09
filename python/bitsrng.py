@@ -16,6 +16,8 @@ Three sources are offered, and `pcg` is the numpy control:
   xs24     xorshift64*, high 24 bits
   xs53     xorshift64*, high 53 bits
   lfsr24   a 64-bit Galois LFSR, 24 output bits per draw, one bit per step
+  lfsr16   the register the fabric actually carries, `rtl/engine/rng.sv`: a 16-bit Fibonacci LFSR,
+           one shift per draw, the whole 16-bit state is the draw, 65535 values before it repeats
 
 HOW MANY PARALLEL STREAMS, AND WHY IT IS NOT A CHEAT
 
@@ -39,7 +41,8 @@ import numpy as np
 M64 = np.uint64(0xFFFFFFFFFFFFFFFF)
 XS_MUL = np.uint64(2685821657736338717)          # the xorshift64* multiplier
 LFSR_TAP = np.uint64(0xD800000000000000)         # x^64 + x^63 + x^61 + x^60, maximal length
-MODES = ("pcg", "xs24", "xs53", "xs24nm", "lfsr24")
+MODES = ("pcg", "xs24", "xs53", "xs24nm", "lfsr24", "lfsr16")
+LFSR16_SEED = 0xACE1                              # rtl/engine/rng.sv SEED, and it is not zero on purpose
 
 
 def _splitmix64(state, n):
@@ -69,7 +72,7 @@ class BitsRNG:
     LANES = 65536
 
     def __init__(self, seed, mode, lanes=None):
-        assert mode in ("xs24", "xs53", "xs24nm", "lfsr24"), mode
+        assert mode in ("xs24", "xs53", "xs24nm", "lfsr24", "lfsr16"), mode
         self.mode = mode
         if isinstance(seed, (list, tuple)):
             # The same mixing the rest of the project uses: [seed, 9] must not collide with [seed, 8].
@@ -80,6 +83,11 @@ class BitsRNG:
             s = int(seed)
         self.n_lanes = int(lanes or self.LANES)
         self.state = _splitmix64(s, self.n_lanes)
+        if self.mode == "lfsr16":
+            # A 16-bit register has no room for a 64-bit seed. Every lane keeps a different 16-bit value, and
+            # zero is replaced because the register can never leave it.
+            self.state = (self.state & np.uint64(0xFFFF)) | np.uint64(0x0100)
+            self.state = np.where(self.state == np.uint64(0), np.uint64(LFSR16_SEED), self.state)
         self.buf = np.empty(0, dtype=np.float64)
         self.pos = 0
 
@@ -100,6 +108,17 @@ class BitsRNG:
             if self.mode == "xs24":
                 return (out >> np.uint64(40)).astype(np.float64) * (2.0 ** -24)
             return (out >> np.uint64(11)).astype(np.float64) * (2.0 ** -53)
+
+        # lfsr16: the fabric's own register, bit for bit. One shift per draw, the state IS the draw, and the
+        # zero state reloads the seed, which is the RTL's lock up guard on the same line.
+        if self.mode == "lfsr16":
+            q = self.state & np.uint64(0xFFFF)
+            fb = ((q >> np.uint64(15)) ^ (q >> np.uint64(13)) ^ (q >> np.uint64(12))
+                  ^ (q >> np.uint64(10))) & np.uint64(1)
+            q = ((q << np.uint64(1)) & np.uint64(0xFFFF)) | fb
+            q = np.where(q == np.uint64(0), np.uint64(LFSR16_SEED), q)
+            self.state = q
+            return q.astype(np.float64) * (2.0 ** -16)
 
         # lfsr24: one output bit per step, 24 steps per draw. That is what the hardware costs too.
         x = self.state

@@ -16,7 +16,12 @@ module tb_payload_quant
     parameter scale_fmt_e        FMT   = SCALE_UE6M2,
     parameter logic signed [8:0] P_EXP = 9'sd40,
     parameter string             VEC   = "tb/vec_pquant_UE6M2.txt",
-    parameter string             NAME  = "PQUANT UE6M2"
+    parameter string             NAME  = "PQUANT UE6M2",
+    // TWO MODES, ONE BLOCK. With `SR` low the vectors carry five fields and the block runs with STOCH off, which is
+    // the inference path and must stay bit identical to what it was. With `SR` high the vectors carry a draw as a
+    // sixth field, the block is built with STOCH on, and the expected code is the stochastic one from the same exact
+    // rational reference.
+    parameter bit                SR    = 1'b0
 );
 
   logic                    clk = 1'b0;
@@ -43,7 +48,22 @@ module tb_payload_quant
   assign mag  = v[ACC_W-1] ? (ACC_W'(~v) + 1'b1) : ACC_W'(v);
   assign sign = v[ACC_W-1];
 
-  payload_quant #(.FMT(FMT)) dut (.clk(clk), .in_valid(in_valid), .sft(sft), .mag(mag), .sign(sign), .code(code),
+  // THE FRACTION BELOW THE SHIFT. In the encoder one barrel shifter computes this for the whole block and hands it to
+  // all sixteen quantisers, so the bench models that split here: it computes the same value from `mag` and `sft`, and
+  // if the block and the bench disagreed the stochastic vectors would say so on nearly every line.
+  //
+  //     frac16 = (mag mod 2^sft) * 2^16 >> sft
+  //
+  // A negative or zero shift loses no bits, so the fraction is zero there.
+  // THE TWO PIECES THE ENCODER COMPUTES ONCE PER BLOCK: the value of the low bits scaled to sixteen bits, and whether
+  // anything was lost below those sixteen.
+  // THE BLOCK COMPUTES THE FRACTION ITSELF, from `mag` and `sft`, so the bench only supplies the draw. The first
+  // version of this bench computed it outside and got the width wrong twice, which is exactly the class of fault
+  // that puts a harness bug in the fault record.
+  logic [15:0] draw = 16'd0;
+
+  payload_quant #(.FMT(FMT), .STOCH(SR)) dut (.clk(clk), .in_valid(in_valid), .sft(sft), .mag(mag), .sign(sign),
+                                                  .code(code), .draw(draw),
                                                   .p(p), .clip(clip), .nan(nan), .out_valid(out_valid));
 
   always #5 clk = ~clk;
@@ -51,6 +71,7 @@ module tb_payload_quant
   int          fd, n;
   logic [47:0] vv;
   logic [7:0]  vc;
+  logic [15:0] vd;
   int          vp, vclip, vnan;
   int          checks = 0, fails = 0, k = 0;
 
@@ -59,8 +80,10 @@ module tb_payload_quant
     if (fd == 0) $fatal(1, "%s: cannot open %s. Run it from the rtl/ directory.", NAME, VEC);
     @(negedge clk);
     while (!$feof(fd)) begin
-      n = $fscanf(fd, "%h %h %h %d %d\n", vv, vc, vp, vclip, vnan);
-      if (n == 5) begin
+      vd = 16'd0;
+      n = SR ? $fscanf(fd, "%h %h %h %h %d %d\n", vv, vc, vd, vp, vclip, vnan)
+             : $fscanf(fd, "%h %h %h %d %d\n", vv, vc, vp, vclip, vnan);
+      if (n == (SR ? 6 : 5)) begin
         // ONE VALUE PER TRANSACTION AND THE ANSWER IS POLLED FOR, NOT COUNTED AT.
         //
         // The first version held `in_valid` high on every clock and read the answer exactly one clock later, because
@@ -72,6 +95,7 @@ module tb_payload_quant
         // sixteen payloads of every block, so back-to-back operation is gated there.
         v        = signed'(vv);
         code     = vc;
+        draw     = vd;
         in_valid = 1'b1;
         @(negedge clk);
         in_valid = 1'b0;
@@ -96,7 +120,14 @@ module tb_payload_quant
           checks += 4;
           if (p !== payload_t'(vp)) begin
             fails++;
-            if (fails <= 10) $display("FAIL %s: v=%h code=%h p got %h want %h", NAME, vv, vc, p, vp);
+            if (fails <= 10) $display("FAIL %s: v=%h code=%h draw=%h p got %h want %h", NAME, vv, vc, vd, p, vp);
+            // FOURTEEN ARGUMENTS FOR THIRTEEN SPECIFIERS SHIFTED EVERY FIELD BY ONE on the first version of this
+            // line, so the bench reported a threshold of 10378 that was really the draw. Count the arguments against
+            // the format before believing a debug print.
+            if (SR && fails <= 3) $display("  NOTE sft=%0d n_q=%0d cnt=%0d g_lo=%0d span=%0d r_win_q=%0d rem=%0d thr16=%0d lhs=%0d up=%b clp=%b frac16=%h nz=%b draw=%h",
+                                           sft, dut.n_q, dut.cnt, dut.g_lo, dut.span, dut.r_win_q,
+                                           dut.r_win_q - dut.g_lo, dut.thr16, dut.lhs23, dut.up, dut.clp_q,
+                                           dut.frac_q, dut.nz_q, dut.draw_q);
           end
           if (clip !== (vclip != 0)) begin
             fails++;
@@ -141,4 +172,15 @@ endmodule
 module tb_pquant_ue5m3;
   tb_payload_quant #(.FMT(fpg4_pkg::SCALE_UE5M3), .P_EXP(9'sd24), .VEC("tb/vec_pquant_UE5M3.txt"),
                      .NAME("PQUANT UE5M3")) t();
+endmodule
+
+// THE TWO STOCHASTIC BENCHES, built with STOCH on and reading a draw on every line.
+module tb_pquant_sr_ue6m2;
+  tb_payload_quant #(.FMT(fpg4_pkg::SCALE_UE6M2), .P_EXP(9'sd40), .VEC("tb/vec_pquant_sr_UE6M2.txt"),
+                     .NAME("PQUANT SR UE6M2"), .SR(1'b1)) t();
+endmodule
+
+module tb_pquant_sr_ue5m3;
+  tb_payload_quant #(.FMT(fpg4_pkg::SCALE_UE5M3), .P_EXP(9'sd24), .VEC("tb/vec_pquant_sr_UE5M3.txt"),
+                     .NAME("PQUANT SR UE5M3"), .SR(1'b1)) t();
 endmodule

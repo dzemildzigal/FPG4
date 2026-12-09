@@ -59,6 +59,89 @@ def expect(v, code, fmt, p_exp):
     return idx | (8 if v < 0 else 0), clip, 0
 
 
+def expect_sr(v, code, fmt, p_exp, draw):
+    """The payload code under STOCHASTIC ROUNDING, by exact rational arithmetic.
+
+    The rule of spec 4.4 and ADR-034, written the way the fabric will do it and the way `fixp.payload_codes_sr`
+    does it: the value `a` sits between two grid points, `lo` below and `hi` above, and it takes the upper one
+    with probability (a - lo) / (hi - lo). A sixteen bit draw decides, exactly:
+
+        draw * (hi - lo)  <  (a - lo) * 2^16      takes the upper code
+
+    The reference is `Fraction`, so this file does not depend on the fixed point trick inside the RTL, and it does
+    not depend on `fixp.py` either. Three of them agree or the gate says which line.
+    """
+    if code == 0xFF:
+        return 0, 0, 1
+    s = scale_value(code, fmt, p_exp)
+    a = abs(Fraction(int(v)))
+    gp = [Fraction(h, 2) * s for h in HALVES]
+    lo = 0
+    for i in range(len(gp)):
+        if gp[i] <= a:
+            lo = i
+    hi = min(lo + 1, len(gp) - 1)
+    span = gp[hi] - gp[lo]
+    up = span > 0 and Fraction(draw) * span < (a - gp[lo]) * (1 << 16)
+    idx = hi if up else lo
+    clip = 1 if a > 6 * s else 0
+    return idx | (8 if v < 0 else 0), clip, 0
+
+
+def lines_for_sr(fmt, rng):
+    """The same coverage as `lines_for`, plus a draw on every line. Five fields become six.
+
+    The draws are chosen on purpose, not at random only: zero and 65535, the two ends; a draw exactly at the
+    fraction, which is the boundary the rule turns on; and one either side of it. A random draw would pass a block
+    that compares with `<=` instead of `<`, and that one character is the whole difference between an unbiased
+    rounding and a rounding that always takes the upper code on an exact fraction.
+    """
+    p_exp = POINT[fmt]
+    out = []
+
+    def emit(v, code, draw):
+        v = max(-(1 << 47), min((1 << 47) - 1, int(v)))
+        p, clip, nan = expect_sr(v, code, fmt, p_exp, draw)
+        out.append(f"{v & ((1 << 48) - 1):012x} {code:02x} {draw:04x} {p:01x} {clip} {nan}")
+
+    codes = list(range(0, 255, 7))[:12]
+    for code in codes:
+        s = scale_value(code, fmt, p_exp)
+        gp = [Fraction(h, 2) * s for h in HALVES]
+        for i in range(len(gp) - 1):
+            span = gp[i + 1] - gp[i]
+            for num, den in ((0, 1), (1, 4), (1, 2), (3, 4), (1, 1)):
+                m = gp[i] + span * Fraction(num, den)
+                if m.denominator != 1:
+                    continue
+                frac = int(Fraction(num, den) * (1 << 16))
+                for draw in (0, 1, 65535, max(0, frac - 1), frac, min(65535, frac + 1)):
+                    emit(int(m), code, draw)
+                    emit(-int(m), code, draw)
+
+    # THE EXACT GRID POINT IS THE HARD CASE. There `lo` is that point and the remainder is zero, so every draw
+    # must keep the lower code, except the draw zero, which takes the upper one under `draw * span < 0`... it does
+    # not, because the remainder is zero and the test is false for every draw. Both must agree on that.
+    for code in codes[:6]:
+        s = scale_value(code, fmt, p_exp)
+        for h in HALVES[1:]:
+            m = Fraction(h, 2) * s
+            if m.denominator == 1:
+                for draw in (0, 32768, 65535):
+                    emit(int(m), code, draw)
+
+    for _ in range(2000):
+        code = rng.randrange(0, 255)
+        bits = rng.randrange(1, 48)
+        v = rng.randrange(-(1 << bits), (1 << bits) + 1)
+        emit(v, code, rng.randrange(0, 1 << 16))
+    for v in (-(1 << 47), (1 << 47) - 1, 0, 1, -1):
+        for code in (0, 1, 63, 127, 254, 0xFF):
+            for draw in (0, 1, 32768, 65535):
+                emit(v, code, draw)
+    return out
+
+
 def lines_for(fmt, rng):
     p_exp = POINT[fmt]
     M = im.FORMATS[fmt]["M"]
@@ -127,3 +210,7 @@ if __name__ == "__main__":
         path = OUT / f"vec_pquant_{fmt}.txt"
         path.write_text("\n".join(rows) + "\n")
         print(f"{fmt}: {len(rows)} values, point {POINT[fmt]} -> {path.name}")
+        sr = lines_for_sr(fmt, rng)
+        path_sr = OUT / f"vec_pquant_sr_{fmt}.txt"
+        path_sr.write_text("\n".join(sr) + "\n")
+        print(f"{fmt}: {len(sr)} stochastic values -> {path_sr.name}")

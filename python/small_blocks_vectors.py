@@ -108,15 +108,25 @@ def write_amax16(rng):
 
 
 def write_rng(rng):
-    lines = ["// vec_rng.txt: the seed, then the state after each enable, from small_blocks_vectors.py"]
-    seed = 0xACE1
-    lines.append(f"{seed:04x}")
-    q = seed
-    for _ in range(512):
-        q = lfsr_step(q)
-        lines.append(f"{q:04x}")
+    """Two seed sections, because the seed is a parameter and the bench must prove it is honoured.
+
+    THE SECOND SEED IS NOT A COPY OF THE FIRST ONE SHIFTED. It is a different non zero value, so if the module
+    ignored its parameter both sections would still pass against the default. The bench instantiates one module per
+    section with the seed from the file, and the sequences differ, so a hardcoded seed fails.
+    """
+    lines = ["// vec_rng.txt: seed, step and the state after each enable, from small_blocks_vectors.py",
+             "// each section is a header line 'seed step count' then count states"]
+    total = 0
+    for seed, step, count in ((0xACE1, 1, 512), (0x1D7B, 1, 512), (0xACE1, 4, 512)):
+        lines.append(f"{seed:04x} {step} {count}")
+        q = seed
+        for _ in range(count):
+            for _ in range(step):
+                q = lfsr_step(q)
+            lines.append(f"{q:04x}")
+        total += count
     (OUT / "vec_rng.txt").write_text("\n".join(lines) + "\n")
-    return 512
+    return total
 
 
 def main():

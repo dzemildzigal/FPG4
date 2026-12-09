@@ -1,3 +1,4 @@
+// vec_mag48.txt: v mag, from python/small_blocks_vectors.py
 000000000000 000000000000
 000000000001 000000000001
 ffffffffffff 000000000001
