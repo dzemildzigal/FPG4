@@ -222,7 +222,6 @@ module softmax_row
             for (int i = 0; i < N; i++) begin
                 z_q[i] <= '0;
                 k_q[i] <= '0;
-                num_q[i] <= '0;
                 dq[i] <= '0;
                 qq[i] <= '0;
                 r[i]  <= '0;
@@ -233,8 +232,8 @@ module softmax_row
             target_q <= '0;
             frac_q <= '0;
             batch_shift_q <= '0;
-            dead_q <= 1'b0;
-            tiny_q <= 1'b0;
+            // `num_q`, `dead_q` AND `tiny_q` ARE CLEARED IN THEIR OWN BLOCKS AND NOT HERE. Two blocks driving one
+            // signal is fault 38, and the check found three of them in this file: the clear here plus the clear there.
             busy <= 1'b0;
             done <= 1'b0;
             dead <= 1'b0;

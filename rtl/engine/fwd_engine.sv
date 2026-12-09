@@ -680,6 +680,22 @@ module fwd_engine
     // and `d_acc_words` of four. With eight outputs the block would hold the last eight answers of one image and the
     // first eight of the next, and the scale would cover both. The processing system must refuse to raise `enc_en` for
     // any other width. A ten output class layer is padded to sixteen and that is fine, a thirteen output layer is not.
+    // ------------------------------------------------------------------ the tap's select
+    // THE ENCODER IS THE LOOPBACK CONVERTER AND THAT IS THE ONLY REASON IT EXISTS. A layer's answers are forty eight
+    // bit sums, the lanes take four bit codes with a scale, and the store read path returns codes. So a layer's output
+    // cannot become another layer's input without passing through a quantiser. That is the encoder's job, and it is
+    // also the reason the LAST layer must not use it: nothing loops back from the last layer. Its block is written to
+    // the tile memory and no consumer ever reads it, and the read out pays for it in stalls while it is made.
+    //
+    // THE SELECT IS THE RUN'S OWN LAST FLAG, not the descriptor's live one. The collector taps the WALK, and the walk
+    // happens after the run has finished, when the descriptor's live value may already be the next layer's (faults 63,
+    // 64 and 65 are one fault: every wire that names WHICH run is in flight must come from the run).
+    //
+    // ONE LAYER IN ONE RUN IS NOT THE SAME AS THE LAST LAYER OF A MODEL. In one layer mode `model_en` is low and there
+    // is no next layer either way, but that path has its own measured numbers and this select leaves them alone.
+    logic                     feed_enc;
+    assign feed_enc = w_enc_en[slot] && !(model_en && run_last_q);
+
     logic                     col_full, col_start, col_send, enc_done;
     logic signed [ACC_W-1:0]  col_q[BLOCK];
     // THE SIGNS TRAVEL BESIDE THE MAGNITUDES. The collector computes |v| on arrival and keeps the sign, so the
@@ -693,7 +709,8 @@ module fwd_engine
     logic                     col_amax_ok, enc_amax_take;
 
     collector #(.LANES(LANES), .BLOCK(BLOCK)) u_col (
-        .clk(clk), .clr(clr | ~w_enc_en[slot]), .v_valid(o_valid), .v_data(o_data), .q(col_q), .qs(col_qs),
+        .clk(clk), .clr(clr | ~w_enc_en[slot]), .v_valid(o_valid && feed_enc), .v_data(o_data),
+        .q(col_q), .qs(col_qs),
         .amax(col_amax), .amax_ok(col_amax_ok), .amax_take(enc_amax_take),
         .full(col_full), .start(col_start), .done(enc_done), .send(col_send),
         .groups(col_groups), .drops(enc_drops));
@@ -723,7 +740,7 @@ module fwd_engine
     // say whether the groups never arrived or were refused.
     always_ff @(posedge clk) begin
         if (clr)                              enc_groups_q <= 32'd0;
-        else if (o_valid && w_enc_en[slot] && !col_full) enc_groups_q <= enc_groups_q + 32'd1;
+        else if (o_valid && feed_enc && !col_full) enc_groups_q <= enc_groups_q + 32'd1;
     end
     assign enc_groups = enc_groups_q;
 

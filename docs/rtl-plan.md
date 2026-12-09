@@ -6141,6 +6141,74 @@ because a bubble leaves the data correct and only the clock count knows.
 | pipelining two rows in flight | the hand off costs no idle clock, but the unit still holds one row while it works |
 | the backward pieces of 5.84: `db`, `dA`, the rotation, `dW`, the update | not started |
 
+## 5.88 WHAT SOFTMAX TAKES, AND WHY IT IS NEVER A CODE, 2026-12-07
+
+### The tap gets a select
+
+The encoder is the **loopback converter**, and that is the only reason it exists. A layer's answers are forty eight bit
+sums; the lanes take four bit codes with a scale; the store gives codes back. So a layer's output cannot become another
+layer's input without a quantiser. Nothing loops back from the last layer, so the collector now taps the walk through
+one named select:
+
+```
+feed_enc = w_enc_en[slot] && !(model_en && run_last_q)
+```
+
+**The select is the run's own last flag** and not the descriptor's live one, because the collector taps the walk and the
+walk happens after the run finished. Faults 63, 64 and 65 are one fault: every wire that names WHICH run is in flight
+must come from the run.
+
+**The prediction, and its falsification.** I said the last layer's block costs the 42 clocks an image that an earlier
+reading of the idle split put on the encoder's last block. Measured after the change, `tb_board_path` steady state:
+**arithmetic 881.0, idle 255.6, no request 249.6, ring wait 3.0**, every figure unchanged, and the encoder refusal term
+is **6.0** clocks and unchanged. The 42 clocks was a reading of the end of a batch and not a per image cost. The encoder
+had slack, so removing work from it shortens nothing: the walk is the slow side of that handshake.
+
+The change stays because it is correct, not because it is fast. The block had no consumer, and a block with no consumer
+is a store region and a quantiser held open for nobody.
+
+### Would softmax ever take a code
+
+`python/fp4_sm_probe` (throwaway, in `/tmp/s3/`) encodes the last layer's sums exactly as the fabric encodes them, decodes
+them back, and runs `softmax_ce_int` on both rows. Two thousand test images, one block of sixteen covering a whole row:
+
+| Number | Value |
+| :--- | :--- |
+| row spread | **5.30 nats** mean, which is a factor 39 |
+| FP4 error of a logit | **2.45 %** of the row spread mean, **13.05 %** max |
+| probability error | **0.81 %** of a probability mean, **21.3 %** max |
+| argmax accuracy | 95.95 % exact, **95.60 %** through FP4 |
+| loss | **+0.0101 nats per row**, about 2 % of the mean row |
+| `dz` error | 4,370 Q30 mean, 114,454 max |
+| clipped blocks | none |
+
+**The mechanism, and it is not a tolerance question.** A code carries a magnitude **relative to the row's largest value**
+on a grid of `0, 2n, 4n, 6n, 8n, 12n, 16n, 24n`. Softmax reads **differences**, so what it needs is absolute precision,
+and it needs it most near the two largest logits, which sit at the coarse end of that grid (12n, 16n, 24n). The format
+and the function want opposite things.
+
+**And the reason that decides it is bit identity.** Every gate in this project compares a fabric number with a Python
+number and demands equality. `fixp_train.py:615` computes the softmax from the raw sum. A softmax fed from codes would
+differ from the reference on every row, and the project would need a tolerance, which is the one thing it refuses.
+
+### Why the port does not need a mux either
+
+A decoded block at point `P` and an accumulator sum at point `P` are **the same kind of number**: signed integers at a
+known point. So the interface is one row of integers plus one shift amount. A data mux would switch between two
+representations of the same thing; the shift input already carries the only difference. Decoding a block in front of
+softmax would be a second `enc_block` sized block to undo the first one.
+
+**FP4 in front of a softmax has one honest use: when the softmax is not in the fabric.** Ten logits at forty eight bits
+are 60 bytes an image, which is 600 KB for the whole test set, about 6 ms of link against 88 ms of arithmetic. A code
+would cut that to 68 bits and save 0.06 % of the run. There is no case where it pays.
+
+### Fault 92, and the check that caught it
+
+`check_drivers.py` found **three signals in `softmax_row` driven by two `always_ff` blocks**: `num_q`, `dead_q` and
+`tiny_q` were cleared in the walk's reset branch and again in their own blocks. Fault 38, the same fault, in a file
+written after fault 38 was named. The rule stands and the check is what enforces it: **one signal, one `always_ff`
+block**, and the check runs over the whole tree and not over the file being edited.
+
 ## 5.87 The loss, and the last piece of softmax
 
 `fixp_softmax.log2_q24` in the fabric, and the row's cross entropy with it. This is 5.84d step 5, the piece the plan
@@ -6222,6 +6290,74 @@ it measured before the loss existed.
 
 Faults 85, 86 and 90 all produce a plausible number rather than a crash. The loss was zero, or one byte long, or one
 octave out, and a training loop would have printed it and moved on.
+
+## 5.88 WHAT SOFTMAX TAKES, AND WHY IT IS NEVER A CODE, 2026-12-07
+
+### The tap gets a select
+
+The encoder is the **loopback converter**, and that is the only reason it exists. A layer's answers are forty eight bit
+sums; the lanes take four bit codes with a scale; the store gives codes back. So a layer's output cannot become another
+layer's input without a quantiser. Nothing loops back from the last layer, so the collector now taps the walk through
+one named select:
+
+```
+feed_enc = w_enc_en[slot] && !(model_en && run_last_q)
+```
+
+**The select is the run's own last flag** and not the descriptor's live one, because the collector taps the walk and the
+walk happens after the run finished. Faults 63, 64 and 65 are one fault: every wire that names WHICH run is in flight
+must come from the run.
+
+**The prediction, and its falsification.** I said the last layer's block costs the 42 clocks an image that an earlier
+reading of the idle split put on the encoder's last block. Measured after the change, `tb_board_path` steady state:
+**arithmetic 881.0, idle 255.6, no request 249.6, ring wait 3.0**, every figure unchanged, and the encoder refusal term
+is **6.0** clocks and unchanged. The 42 clocks was a reading of the end of a batch and not a per image cost. The encoder
+had slack, so removing work from it shortens nothing: the walk is the slow side of that handshake.
+
+The change stays because it is correct, not because it is fast. The block had no consumer, and a block with no consumer
+is a store region and a quantiser held open for nobody.
+
+### Would softmax ever take a code
+
+`python/fp4_sm_probe` (throwaway, in `/tmp/s3/`) encodes the last layer's sums exactly as the fabric encodes them, decodes
+them back, and runs `softmax_ce_int` on both rows. Two thousand test images, one block of sixteen covering a whole row:
+
+| Number | Value |
+| :--- | :--- |
+| row spread | **5.30 nats** mean, which is a factor 39 |
+| FP4 error of a logit | **2.45 %** of the row spread mean, **13.05 %** max |
+| probability error | **0.81 %** of a probability mean, **21.3 %** max |
+| argmax accuracy | 95.95 % exact, **95.60 %** through FP4 |
+| loss | **+0.0101 nats per row**, about 2 % of the mean row |
+| `dz` error | 4,370 Q30 mean, 114,454 max |
+| clipped blocks | none |
+
+**The mechanism, and it is not a tolerance question.** A code carries a magnitude **relative to the row's largest value**
+on a grid of `0, 2n, 4n, 6n, 8n, 12n, 16n, 24n`. Softmax reads **differences**, so what it needs is absolute precision,
+and it needs it most near the two largest logits, which sit at the coarse end of that grid (12n, 16n, 24n). The format
+and the function want opposite things.
+
+**And the reason that decides it is bit identity.** Every gate in this project compares a fabric number with a Python
+number and demands equality. `fixp_train.py:615` computes the softmax from the raw sum. A softmax fed from codes would
+differ from the reference on every row, and the project would need a tolerance, which is the one thing it refuses.
+
+### Why the port does not need a mux either
+
+A decoded block at point `P` and an accumulator sum at point `P` are **the same kind of number**: signed integers at a
+known point. So the interface is one row of integers plus one shift amount. A data mux would switch between two
+representations of the same thing; the shift input already carries the only difference. Decoding a block in front of
+softmax would be a second `enc_block` sized block to undo the first one.
+
+**FP4 in front of a softmax has one honest use: when the softmax is not in the fabric.** Ten logits at forty eight bits
+are 60 bytes an image, which is 600 KB for the whole test set, about 6 ms of link against 88 ms of arithmetic. A code
+would cut that to 68 bits and save 0.06 % of the run. There is no case where it pays.
+
+### Fault 92, and the check that caught it
+
+`check_drivers.py` found **three signals in `softmax_row` driven by two `always_ff` blocks**: `num_q`, `dead_q` and
+`tiny_q` were cleared in the walk's reset branch and again in their own blocks. Fault 38, the same fault, in a file
+written after fault 38 was named. The rule stands and the check is what enforces it: **one signal, one `always_ff`
+block**, and the check runs over the whole tree and not over the file being edited.
 
 ## 5.87 The loss, and the last piece of softmax
 
