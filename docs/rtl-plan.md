@@ -6202,6 +6202,32 @@ softmax would be a second `enc_block` sized block to undo the first one.
 are 60 bytes an image, which is 600 KB for the whole test set, about 6 ms of link against 88 ms of arithmetic. A code
 would cut that to 68 bits and save 0.06 % of the run. There is no case where it pays.
 
+### The hotwire: what connecting the last layer to softmax actually costs
+
+| Piece | Cost | State |
+| :--- | :--- | :--- |
+| the tap select that keeps the encoder off the last layer | one comparator and one AND | **built**, `feed_enc` |
+| the wire itself | `o_data` on `o_valid`, four forty eight bit sums a beat, the same wire the collector taps | exists |
+| a ten entry row buffer, because the unit wants all ten logits on one clock | ten words of forty eight bits | to build |
+| the logits' output point, per run | **descriptor word two, bits 31 to 9 are unused**; `desc_ram` already stores all ninety six bits, so no new word and no new register | to wire |
+| the shift to Q16 nats, `shift_rn(z, P_out - OFFSET + 16)` | one shared shift and one rounding add for ten values | to build |
+| `target` and `batch_shift` | two register fields | to build |
+| a decode path for FP4 input | a 4 by 3 multiplier, one common shift, a sign, and a bench against `fixp.decode` | **not built, and not needed** |
+
+### The scale convention is the first thing to prove, and it is not settled
+
+Three numbers disagree about where this fixture's logits sit:
+
+| Source | Number |
+| :--- | :--- |
+| the descriptor's `p_exp` for layer two | **62** |
+| `fixp_train.gemm_point` for layer two's output | **64** |
+| the shift that makes a row physically sensible | **0**, which reads the integers as Q16 nats and gives a 5.30 nat spread |
+
+All three cannot be right. So the first build step is a **join bench** that takes one image's ten sums and the Python
+`zq` for the same image and proves the shift. This is the rule about a contract needing a bench at the join, at the
+consumer's size, and it is the cheapest place to be wrong.
+
 ### Fault 92, and the check that caught it
 
 `check_drivers.py` found **three signals in `softmax_row` driven by two `always_ff` blocks**: `num_q`, `dead_q` and
@@ -6351,6 +6377,32 @@ softmax would be a second `enc_block` sized block to undo the first one.
 **FP4 in front of a softmax has one honest use: when the softmax is not in the fabric.** Ten logits at forty eight bits
 are 60 bytes an image, which is 600 KB for the whole test set, about 6 ms of link against 88 ms of arithmetic. A code
 would cut that to 68 bits and save 0.06 % of the run. There is no case where it pays.
+
+### The hotwire: what connecting the last layer to softmax actually costs
+
+| Piece | Cost | State |
+| :--- | :--- | :--- |
+| the tap select that keeps the encoder off the last layer | one comparator and one AND | **built**, `feed_enc` |
+| the wire itself | `o_data` on `o_valid`, four forty eight bit sums a beat, the same wire the collector taps | exists |
+| a ten entry row buffer, because the unit wants all ten logits on one clock | ten words of forty eight bits | to build |
+| the logits' output point, per run | **descriptor word two, bits 31 to 9 are unused**; `desc_ram` already stores all ninety six bits, so no new word and no new register | to wire |
+| the shift to Q16 nats, `shift_rn(z, P_out - OFFSET + 16)` | one shared shift and one rounding add for ten values | to build |
+| `target` and `batch_shift` | two register fields | to build |
+| a decode path for FP4 input | a 4 by 3 multiplier, one common shift, a sign, and a bench against `fixp.decode` | **not built, and not needed** |
+
+### The scale convention is the first thing to prove, and it is not settled
+
+Three numbers disagree about where this fixture's logits sit:
+
+| Source | Number |
+| :--- | :--- |
+| the descriptor's `p_exp` for layer two | **62** |
+| `fixp_train.gemm_point` for layer two's output | **64** |
+| the shift that makes a row physically sensible | **0**, which reads the integers as Q16 nats and gives a 5.30 nat spread |
+
+All three cannot be right. So the first build step is a **join bench** that takes one image's ten sums and the Python
+`zq` for the same image and proves the shift. This is the rule about a contract needing a bench at the join, at the
+consumer's size, and it is the cheapest place to be wrong.
 
 ### Fault 92, and the check that caught it
 
