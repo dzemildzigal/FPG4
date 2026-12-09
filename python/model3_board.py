@@ -114,20 +114,27 @@ def reference(wc, ws, bb, pp):
         raise SystemExit("layer zero saturated in Python, so the store is not usable here")
     y0 = np.maximum(acc0 + bb[0][None, :], 0)
 
-    e0c, e0s, _ = F.encode_blocks(y0, pp[0], "nearest", FMT)
+    # THE ONE REQUANTISATION BETWEEN LAYERS, AND IT WAS MISSING. `y0` sits at layer zero's point. Layer one reads its
+    # input at layer ONE's point, and `block_gemm` decodes the activation with the point it is told. Without this shift
+    # the codes written at 52 are read at 61, so every activation of layer one is 2^9 times the value it should be.
+    # `fixp_train.forward_int` has always done this; this file did not, and it is the chain `want10k.txt` holds.
+    a1 = F.requant(y0, pp[0], pp[1])
+    e0c, e0s, _ = F.encode_blocks(a1, pp[1], "nearest", FMT)
     acc1, o1, n1 = block_gemm.block_gemm(e0c, e0s, wc[1], ws[1], pp[1], FMT)
     if o1.any() or n1.any():
         raise SystemExit("layer one saturated in Python")
     y1 = np.maximum(acc1 + bb[1][None, :], 0)
 
-    e1c, e1s, _ = F.encode_blocks(y1, pp[1], "nearest", FMT)
+    a2 = F.requant(y1, pp[1], pp[2])
+    e1c, e1s, _ = F.encode_blocks(a2, pp[2], "nearest", FMT)
     acc2, o2, n2 = block_gemm.block_gemm(e1c, e1s, wc[2], ws[2], pp[2], FMT)
     if o2.any() or n2.any():
         raise SystemExit("layer two saturated in Python")
     logits = acc2 + bb[2][None, :]
     if np.abs(logits).max() >= 2 ** 31:
         raise SystemExit("the logits reach %d, which does not fit the thirty two bit read out" % np.abs(logits).max())
-    marks = {"a0c": a0c, "a0s": a0s, "y0": y0, "y1": y1, "e0": (e0c, e0s), "e1": (e1c, e1s), "p_in": p_in}
+    marks = {"a0c": a0c, "a0s": a0s, "y0": y0, "y1": y1, "e0": (e0c, e0s), "e1": (e1c, e1s), "p_in": p_in,
+             "a1": a1, "a2": a2}
     return logits, marks
 
 
