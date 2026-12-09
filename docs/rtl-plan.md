@@ -5885,3 +5885,82 @@ have been fine, which is the whole reason the bench exists.
 | draw order, both formats, both formats' clip paths | **proven**, 7,488 checks |
 | `STOCH = 0` inference path | unchanged, proven by the full gate |
 | backward pass | not started, and the exploration plan is agreed before the first line |
+
+## 5.84 What the backward pass needs, and the decision to build softmax first
+
+The exploration of `python/fixp_train.py:585` (`backward_fp4`), `:484` (`rot_fwd`), `:494` (`rot_bwd`), `:502`
+(`encode_tiles`), `:526` (`gemm_point`) and `python/block_gemm.py` is complete. This section records what the Python
+record says the backward pass is, what the fabric has of it, and the order of work.
+
+### The ten pieces of one backward layer
+
+`dZ` is the loss gradient. `A` is the forward-quantised input. `W` is the store. `db` is the bias gradient.
+
+| Piece | What it is | In the fabric | Cost |
+| :--- | :--- | :--- | :--- |
+| `dz` from softmax cross entropy | `p - onehot`, divided by the batch | **missing** | the exp table and the reciprocal; see 5.84b |
+| tile amax over 256 values | the largest magnitude of a 16 by 16 tile, which sets one scale code for the tile | **partly**: `amax16p` measures 16 | a 16 way maximum added above the existing tree |
+| encoder at the tile code | 256 values encoded with one scale code | **present, no change needed**: `enc_block` computes its code from whatever `amax` it is handed, so handing it the tile amax produces the tile code | 0 |
+| Hadamard rotation, forward and back | `butterfly16` followed by sixteen signs, exact, re-pointed to P-2, no shift | **missing** | 64 adders of 48 bits over 4 levels |
+| `dW = A^T dZ` | contraction over the batch axis, output one value per weight | **missing** | **256 accumulators per tile** |
+| `dA = dZ W^T` | contraction over the feature axis, output one value per activation | **missing as wired**, same output shape as the forward | 0 accumulators; needs a swapped stream order |
+| transposed read of the store | `wtc.T`, the store read along its block axis | **missing** | an address pattern or a bank rewrite; **unmeasured** |
+| `db` | the exact column sum of the unrounded `dz` | **missing** | one accumulator per output, no encoder, no draw |
+| `gemm_point` | `max(min(ea)+min(ew), max(ea)+max(ew) - 24)` from the two operands' scale codes | **missing** | a small integer minimum and maximum unit |
+| Adam update and injection | read, modify, write the weight store | **missing** | a state machine plus a memory read-modify-write run |
+
+**Seven of ten pieces do not exist.** The cheapest finding: the tile scale needs no new encoder mode. `enc_block`
+already computes its scale from the `amax` port, so a 256-value maximum is the whole change.
+
+### 5.84a What softmax is, and how much of it exists
+
+The reference is `python/fixp_softmax.py`. It is integer only and 52 checks gate it. `p` and `dz` are Q30.
+
+| Step | The reference does | The fabric has |
+| :--- | :--- | :--- |
+| 1 | `d = z - max(z)`, so every exponential is at most one | a 16 way maximum tree (`amax16p`) covers a 10 class row |
+| 2 | `k = ((-d) * 94548) >> frac`, the count of 1/65536 octave | no constant multiply for this; a constant multiply is a shift and add and costs no DSP |
+| 3 | `whole = k >> 16`, `frac = k & 0xFFFF`, `hi = frac >> 8`, `w = frac & 0xFF` | no shifter wired for this |
+| 4 | `e = EXP2[hi] + ((EXP2[hi+1] - EXP2[hi]) * w) >> 8`, a 257 entry table in Q30 over one octave | **missing**: the table and an 8 by 31 multiply |
+| 5 | `e = 0` when `whole > 32`, else `e >> whole` | no barrel shifter for this |
+| 6 | `s = sum(e)` over the row | `block_sum16` covers a 10 class row |
+| 7 | `p = (e << 30) / s` | **missing**: the reciprocal. `s` reaches `10 * 2^30`, a 34 bit divisor |
+| 8 | `dz = p - onehot`, then `dz // batch` | missing; both are exact integer operations |
+| 9 | `loss = (log2(s) - log2(e_true)) * ln 2`, reported only, never in the gradient | **missing**: a second 257 entry table. Lowest priority, because it does not enter `dz` |
+| 10 | statistics: dead rows, tiny true class, spread | diagnostics; the board can carry counters |
+
+`LOG2E_Q16 = 94548`, `OCTAVE_LIMIT = 32`, `FRAC_BITS = 8`, `Q = 30`, `LN2_Q24 = 11629080`.
+
+**Unmeasured, and it must be measured before the RTL choice:** the cost of step 7. A 34 bit integer division in
+LUTs is large. Two candidates: a restoring divider, or a normalise plus a 256 entry reciprocal table plus one
+multiply, the same shape as the exp unit. The gate decides, not the argument.
+
+### 5.84b The decision
+
+**Softmax comes first.** Dzemo, 2026-12-07: *"softmax must be implemented first. softmax will have to be implemented
+anyways because of CNN in the future after the MLP we build now."*
+
+The reason is structural and not a preference. Every future path in this repository — MLP training, the small CNN,
+continual learning — needs a normalised output and a loss gradient. The backward GEMMs need `dz`, and `dz` is
+`p - onehot`. A host that supplies `dz` would put the largest missing piece outside the fabric and hide it behind a
+working demonstration, so this repository does not take that route.
+
+### 5.84c The order of work from here
+
+| Order | Piece | Gate |
+| :--- | :--- | :--- |
+| 1 | `exp_neg`: the 257 entry table, the interpolation, the octave shift, against `fixp_softmax.exp_neg` | vectors from the reference, every table entry and every interpolation weight |
+| 2 | the row maximum and the `log2e` constant multiply, against steps 1 and 2 of `softmax_ce_int` | vectors at several `frac` values, including `frac = 16` |
+| 3 | the reciprocal and `p = e * 2^30 / s` | the candidate measured first, then benched |
+| 4 | `dz` and the `onehot` subtract, then the whole row against `softmax_ce_int` | one bench at the consumer's size, a whole row |
+| 5 | `loss` and the log2 table | reported only, last |
+| 6 | then the backward pieces of the table above, in the order `db`, `dA`, the rotation, `dW` | one bench each, against Python, on real blocks |
+
+Order 6 is provisional: it is the order that proves the cheapest pieces first and puts the 256 accumulator tile
+last. `db` and `dA` reuse shapes the fabric already has.
+
+### 5.84d The state of the gate when this was written
+
+34 benches print `PASS`, zero failures, `GATES DONE`. Board path per image: arithmetic 881.0, idle 255.6, no
+request 249.6, ring wait 3.0. Store: highest address 63, 48 writes. The stochastic draw path and the draw order are
+proven in both scale formats.
