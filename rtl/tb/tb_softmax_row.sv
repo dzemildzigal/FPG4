@@ -116,6 +116,14 @@ module tb_softmax_row;
         negs += neg_here;
     endtask
 
+    // THE FIRST TWO ROWS, KEPT FOR THE BACK TO BACK TEST. A unit that restarts cleanly on its own is not the same as a
+    // unit that hands off to the next row without a bubble, and only a pair of real rows in sequence shows it.
+    logic signed [ZW-1:0] pair_z[2][N];
+    logic [Q:0]           pair_p[2][N];
+    logic signed [Q+1:0]  pair_dz[2][N];
+    int                   pair_tgt[2], pair_fr[2], pair_bs[2];
+    logic                 pair_dead[2], pair_tiny[2];
+
     int fd;
     string line;
     int ncl, tgt, fr, bs, wd_i, wt_i;
@@ -126,6 +134,49 @@ module tb_softmax_row;
     // the string cut after each token, and the cut depends on the width of the field. Ten conversions in one call has
     // no such failure mode.
     logic [63:0] r0, r1, r2, r3, r4, r5, r6, r7, r8, r9;
+
+    // ONE ROW OF THE PAIR: offered, waited for, compared, and its clocks returned. It differs from `one` in one way
+    // only: it starts the row on the clock after `done` with no idle clock, which is the point of the test.
+    task automatic run_pair_row(input int k, output int clocks);
+        int t, bad;
+        for (int i = 0; i < N; i++) z[i] = pair_z[k][i];
+        target      = 8'(pair_tgt[k]);
+        frac        = 8'(pair_fr[k]);
+        batch_shift = 8'(ilog2(pair_bs[k]));
+        @(negedge clk);
+        start = 1'b1;
+        @(negedge clk);
+        start = 1'b0;
+        t = 0;
+        while ((done !== 1'b1) && (t < 400)) begin
+            @(negedge clk);
+            t++;
+        end
+        clocks = t + 2;
+        checks++;
+        if (done !== 1'b1) begin
+            fails++;
+            $display("FAIL: pair row %0d never finished", k);
+            return;
+        end
+        bad = 0;
+        for (int i = 0; i < N; i++) begin
+            checks += 2;
+            if (p[i] !== pair_p[k][i]) begin
+                fails++;
+                bad++;
+                if (fails <= 20) $display("FAIL: pair row %0d p[%0d] got %08h want %08h", k, i, p[i], pair_p[k][i]);
+            end
+            if (dz[i] !== pair_dz[k][i]) begin
+                fails++;
+                bad++;
+                if (fails <= 20) $display("FAIL: pair row %0d dz[%0d] got %08h want %08h", k, i, dz[i], pair_dz[k][i]);
+            end
+        end
+        checks += 2;
+        if (dead !== pair_dead[k]) begin fails++; bad++; $display("FAIL: pair row %0d dead", k); end
+        if (tiny_true !== pair_tiny[k]) begin fails++; bad++; $display("FAIL: pair row %0d tiny", k); end
+    endtask
 
     initial begin
         for (int i = 0; i < N; i++) begin
@@ -177,6 +228,18 @@ module tb_softmax_row;
                 $display("FAIL: flag line [%s]", line);
                 $fatal(1);
             end
+            if (nrows < 2) begin
+                for (int i = 0; i < N; i++) begin
+                    pair_z[nrows][i]  = zz[i];
+                    pair_p[nrows][i]  = wp[i];
+                    pair_dz[nrows][i] = wdz[i];
+                end
+                pair_tgt[nrows]  = tgt;
+                pair_fr[nrows]   = fr;
+                pair_bs[nrows]   = bs;
+                pair_dead[nrows] = wd_i[0];
+                pair_tiny[nrows] = wt_i[0];
+            end
             one(zz, tgt, fr, bs, wp, wdz, wd_i[0], wt_i[0]);
         end
         $fclose(fd);
@@ -192,6 +255,21 @@ module tb_softmax_row;
         if (tinies < 2) begin
             $display("FAIL: only %0d tiny true classes", tinies);
             fails++;
+        end
+
+        // BACK TO BACK: two real rows, the second offered on the clock `done` rises, with no idle clock between them.
+        // A handoff with a bubble would report `pair clocks` above twice the single row count, and the two rows would
+        // still be right, which is exactly why the clock count is the check and not the data.
+        begin
+            int t_a, t_b;
+            run_pair_row(0, t_a);
+            run_pair_row(1, t_b);
+            checks++;
+            if (t_b != 90) begin
+                fails++;
+                $display("FAIL: the second row of a pair took %0d clocks, want 90: a bubble between rows", t_b);
+            end
+            $display("NOTE SOFTMAX pair: row A %0d clocks, row B %0d clocks, no idle clock between them", t_a, t_b);
         end
 
         $display("SOFTMAX clock per row: %0d worst, %0d mean, engine 199 per image", clk_max, clk_sum / nrows);

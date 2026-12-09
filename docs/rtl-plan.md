@@ -6105,10 +6105,38 @@ Faults 79 and 80 both produced a wrong `dz` that would still train: a missing on
 never learns the true class, and a zero row is a gradient of zero. Neither shows up as a crash and neither is visible
 in an accuracy number without the reference beside it.
 
+### Measured on the part, not argued
+
+`vivado -mode batch -source syn.tcl -tclargs softmax_row`, out of context, clock constrained to 8.000 ns (125 MHz):
+
+| Number | Value | Against |
+| :--- | :--- | :--- |
+| LUT6 | **1,562** | 2.9 % of the 53,200 on the part |
+| FF | **1,418** | 1.3 % of the 106,400 |
+| DSP48E1 | **0** | the rule |
+| BRAM | **0** | the two 257 entry tables map into distributed logic |
+| WNS | **+1.692 ns** | 8.000 ns required, so about 158 MHz implied |
+
+The worst path is 6.301 ns of data delay, 3.904 of it route, and it is inside the division stage where thirty seven
+bit residual compares and subtracts sit beside each other.
+
+### The hand off between rows, measured
+
+Two real rows, the second offered on the clock `done` rises:
+
+```
+NOTE SOFTMAX pair: row A 90 clocks, row B 90 clocks, no idle clock between them
+```
+
+The first version of the unit accepted `start` only in `S_IDLE`, which costs four clocks of nothing between rows. It
+now accepts in `S_IDLE` and in `S_DONE`, and the bench checks the second row's clock count rather than its data,
+because a bubble leaves the data correct and only the clock count knows.
+
 ### Still missing for a training step
 
 | Piece | State |
 | :--- | :--- |
 | the loss and the `log2` table | not built, reported only, never in `dz` |
 | a `logits -> softmax_row` connection in `fwd_top` | not built; the row unit stands alone and is benched |
+| pipelining two rows in flight | the hand off costs no idle clock, but the unit still holds one row while it works |
 | the backward pieces of 5.84: `db`, `dA`, the rotation, `dW`, the update | not started |

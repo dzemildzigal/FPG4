@@ -189,7 +189,11 @@ module softmax_row
         end else begin
             done <= 1'b0;
             case (st)
-                S_IDLE: begin
+                // A ROW IS ACCEPTED IN `S_IDLE` AND IN `S_DONE`. The second one removes the bubble between rows: a
+                // caller that sees `done` and offers the next row on the very next clock finds the machine in
+                // `S_DONE`, and a machine that only accepts in `S_IDLE` costs four clocks of nothing per row. With
+                // both states accepting, back to back rows cost ninety clocks each and no more.
+                S_IDLE, S_DONE: begin
                     c <= 0;
                     if (start) begin
                         for (int i = 0; i < N; i++) z_q[i] <= z[i];
@@ -198,6 +202,8 @@ module softmax_row
                         batch_shift_q <= batch_shift;
                         busy          <= 1'b1;
                         st            <= S_K;
+                    end else if (st == S_DONE) begin
+                        st <= S_IDLE;
                     end
                 end
                 // ONE CLOCK: the maximum and the thirty two counts land in registers here, so the multiplier and the
@@ -269,9 +275,6 @@ module softmax_row
                     end else begin
                         c <= c + 1;
                     end
-                end
-                S_DONE: begin
-                    st <= S_IDLE;
                 end
                 default: st <= S_IDLE;
             endcase
