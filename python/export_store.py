@@ -45,6 +45,8 @@ import sys
 
 import numpy as np
 
+import fixp
+import fixp_softmax
 import fixp_train as ft
 import mnist
 
@@ -69,10 +71,31 @@ def export(dataset, seed, width, fmt="UE6M2"):
     z = np.load(path, allow_pickle=True)
     Ws = [z["W1"], z["W2"], z["W3"]]
     bs = [z["b1"], z["b2"], z["b3"]]
-    X, _ = mnist.get_x_y_test(mnist.DATA)
-    xi = ft.input_int(np.asarray(X)[:256])
-    pits, _, _ = ft.forward_int(xi, Ws, bs)
+    # THE POINTS COME FROM THE TRAINING SET AND NOT FROM THE TEST SET. The points depend on the scale codes, the scale
+    # codes depend on the data, so computing them on the test set lets the test set choose a constant of the model.
+    # Measured: the full training set and the full test set give the same three points, so this costs nothing and the
+    # number stops depending on data the model is not allowed to see.
+    #
+    # TEN THOUSAND AND NOT TWO HUNDRED AND FIFTY SIX. The first 256 images of the test set put layer one one bit high
+    # against the full set, because a small sample is not a sample.
+    X, _ = mnist.get_x_y_train(mnist.DATA)
+    xi = ft.input_int(np.asarray(X)[:10000])
+    pits, _, caches = ft.forward_int(xi, Ws, bs)
     store = ft.build_store(Ws, bs, pits, fmt)
+
+    # THE SOFTMAX'S INPUT SHIFT, AND IT IS A RULE, NOT A CONSTANT OF THIS MODEL. `softmax_ce_int` accepts a row only
+    # while its span stays under `GUARD_Q16`, and the span belongs to the data: a row whose true class is hopeless is
+    # wide. So the compiler scales the row INTO the contract and publishes the one shift that does it.
+    #
+    # The net shift is what a caller applies to the RAW logits, `shift_rn(z, net)`. It is the point conversion minus
+    # the guard correction: the conversion is `P - OFFSET + 16`, which can be a left shift, and the correction is a
+    # right shift. Nothing here knows what the model is: change the dataset and it recomputes.
+    off = fixp.fields(fmt)[2]
+    z_last = np.asarray(caches[-1]["z"])
+    p_last = int(caches[-1]["p"])
+    zq = ft.shift_rn(z_last, p_last - off + 16)
+    guard_shift, span_q16, span_nats = fixp_softmax.row_shift(zq)
+    softmax_shift = (p_last - off + 16) - guard_shift
 
     arrays = {}
     for i, lay in enumerate(store):
@@ -99,6 +122,9 @@ def export(dataset, seed, width, fmt="UE6M2"):
         f.write(bytes(img))
 
     header = {"dataset": dataset, "seed": seed, "format": fmt, "points": [int(p) for p in pits],
+              "softmax": {"shift": int(softmax_shift), "guard_shift": int(guard_shift),
+                          "point": p_last, "span_q16": int(span_q16), "span_nats": float(span_nats),
+                          "guard_q16": int(fixp_softmax.GUARD_Q16)},
               "shapes": [[int(x) for x in np.asarray(l["wc"]).shape] for l in store],
               "image_bytes": len(img),
               "layers": [{"K": int(np.asarray(l["wc"]).shape[0]), "N": int(np.asarray(l["wc"]).shape[1]),
@@ -121,6 +147,10 @@ def main():
     for L in h["layers"]:
         print(f"EXPORT layer {L['K']}x{L['N']} P_EXP {L['P_EXP']} payloads {L['payload_bytes']} scales {L['scale_bytes']}")
     print(f"EXPORT image {h['image_bytes']} bytes = {h['image_bytes'] / 1024:.1f} KiB")
+    sm = h["softmax"]
+    conv = sm["point"] - fixp.fields(args.fmt)[2] + 16
+    print(f"EXPORT softmax shift {sm['shift']:+d} = point conversion {conv:+d} minus guard {sm['guard_shift']}, "
+          f"widest row {sm['span_nats']:.0f} nats against a guard of {sm['guard_q16'] / 65536.0:.0f}")
     return 0
 
 

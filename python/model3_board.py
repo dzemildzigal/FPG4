@@ -98,10 +98,16 @@ def load_store():
     return wc, ws, bb, pp
 
 
-def reference(wc, ws, bb, pp):
-    """The whole model in the integer path, from the pixels to the logits. Returns (logits, codes, scales, marks)."""
+def reference(wc, ws, bb, pp, n=None):
+    """The whole model in the integer path, from the pixels to the logits. Returns (logits, marks).
+
+    `n` is how many images to run and defaults to the module's `IMAGES`. It exists because `model3_full` needs the whole
+    test set and this file needs a slice, and the two used to hold a COPY of this function each: fixing the missing
+    requantisation in one of them left the other one writing `want10k.txt` with the old chain, which is how a fixed
+    fault kept reaching the board.
+    """
     X, _ = mnist.get_x_y_test(mnist.DATA)
-    X = np.asarray(X)[:IMAGES]
+    X = np.asarray(X)[:IMAGES if n is None else int(n)]
     a = F.input_int(X)                                  # the pixels at the input point, 52 for this package
     p_in = F.input_point(FMT)
     if p_in != pp[0]:

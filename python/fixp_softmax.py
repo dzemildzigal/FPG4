@@ -30,6 +30,13 @@ FRAC_BITS = 8                             # the table holds 256 entries over one
 FRAC_N = 1 << FRAC_BITS
 MASK = FRAC_N - 1
 LOG2E_Q16 = 94548                         # log2(e) * 2^16 = 94548.46, rounded. The value here was 94570
+
+# THE WIDEST ROW THIS FUNCTION ACCEPTS, IN Q16 OF A NAT. The check below multiplies the row's span by LOG2E_Q16 and
+# keeps the product in an int64, so the span must stay under 2^46 to leave room for the sum of the exponentials. Named
+# here because two other places need the same number: the compiler chooses the input shift from it, and the fabric's
+# guard is the same bound.
+GUARD_Q16 = (1 << 46) // LOG2E_Q16
+GUARD_NATS = GUARD_Q16 / float(1 << 16)
                                           # until 2026-11-30, 22 units too large, a 0.023% error on the
                                           # temperature of every softmax. Opus found it, on the record.
 LN2_Q24 = 11629080                        # ln(2) * 2^24, rounded
@@ -161,7 +168,7 @@ def softmax_ce_int(z, target, batch=None, frac=0):
 
     # STEP 2. exp(d) = 2^(d log2 e), with the exponent counted in Q16 of an octave. With `frac` fraction bits on
     # d, the product carries 16 + frac fraction bits, so it is shifted down by frac to land in Q16 octaves.
-    if np.any(-d > (1 << 46) // LOG2E_Q16):
+    if np.any(-d > GUARD_Q16):
         raise ValueError("a logit spread this wide overflows the exponent product in int64")
     k = ((-d) * LOG2E_Q16) >> int(frac)
     e = exp_neg(k)
@@ -197,3 +204,30 @@ def softmax_ce_int(z, target, batch=None, frac=0):
     # The mean loss as an integer division. `loss.mean()` returns a float, which the audit does not catch because
     # it is a method call, so it is written out in integers here.
     return p, dz, (int(loss.sum()) // max(int(n), 1)), stats
+
+
+def row_shift(z, frac=16, margin=2):
+    """The right shift a caller applies to a whole ROW before softmax, so every row fits this function's contract.
+
+    WHY THIS EXISTS AND WHY IT IS NOT A FITTED NUMBER. The contract above is a bound on the row's span. The span is a
+    property of the data: a row whose true class is hopeless is arbitrarily wide. So the caller must scale the row INTO
+    the contract, and the scale is one shift for the whole run. The rule is `widest span over the training set, divided
+    by the guard with a margin`, and the margin is stated rather than tuned: at two, the widest row the compiler ever
+    saw lands at half the guard and the tail has a factor two in hand.
+
+    A model trained on raw pixels has spans near the guard by itself. A model trained on fractions has spans a couple
+    of hundred times smaller and gets a shift of zero. The rule gives each model its own number and nothing about it
+    knows what the model is.
+
+    Returns (shift, span_q16, nats) where span_q16 is the widest span seen, so a caller can print what it based the
+    shift on. A shift of zero means the rows already fit.
+    """
+    z = np.asarray(z, dtype=np.int64)
+    span = int((z.max(axis=1) - z.min(axis=1)).max())
+    target = GUARD_Q16 // int(margin)
+    if span <= target:
+        return 0, span, span / float(1 << 16)
+    shift = 0
+    while (span >> shift) > target:
+        shift += 1
+    return shift, span, span / float(1 << 16)

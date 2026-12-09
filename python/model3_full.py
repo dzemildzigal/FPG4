@@ -32,34 +32,12 @@ BRD = HERE.parent / "board"
 
 
 def chain(wc, ws, bb, pp, n):
-    """The integer forward pass over the first `n` test images, exactly as `model3_board.reference` does it."""
-    X, y = mnist.get_x_y_test(mnist.DATA)
-    X = np.asarray(X)[:n]
+    """The integer forward pass over the first `n` test images. THERE IS ONE COPY OF THIS CHAIN AND IT LIVES IN
+    `model3_board.reference`; this function only asks for a slice and hands back what the writer needs."""
+    logits, marks = M3.reference(wc, ws, bb, pp, n=n)
+    _, y = mnist.get_x_y_test(mnist.DATA)
     labels = np.asarray(y)[:n].astype(np.int64)
-    a = F.input_int(X)
-    if F.input_point(FMT) != pp[0]:
-        raise SystemExit("the input point and layer zero's point differ, so a requantisation is missing")
-
-    a0c, a0s, _ = F.encode_blocks(a, pp[0], "nearest", FMT)
-    acc, ovf, nan = block_gemm.block_gemm(a0c, a0s, wc[0], ws[0], pp[0], FMT)
-    if ovf.any() or nan.any():
-        raise SystemExit("layer zero saturated on the full test set")
-    y0 = np.maximum(acc + bb[0][None, :], 0)
-
-    e0c, e0s, _ = F.encode_blocks(y0, pp[0], "nearest", FMT)
-    acc, ovf, nan = block_gemm.block_gemm(e0c, e0s, wc[1], ws[1], pp[1], FMT)
-    if ovf.any() or nan.any():
-        raise SystemExit("layer one saturated on the full test set")
-    y1 = np.maximum(acc + bb[1][None, :], 0)
-
-    e1c, e1s, _ = F.encode_blocks(y1, pp[1], "nearest", FMT)
-    acc, ovf, nan = block_gemm.block_gemm(e1c, e1s, wc[2], ws[2], pp[2], FMT)
-    if ovf.any() or nan.any():
-        raise SystemExit("layer two saturated on the full test set")
-    logits = acc + bb[2][None, :]
-    if np.abs(logits).max() >= 2 ** 31:
-        raise SystemExit("the logits reach %d, which does not fit the thirty two bit read out" % np.abs(logits).max())
-    return logits, labels, a0c, a0s
+    return logits, labels, marks["a0c"], marks["a0s"]
 
 
 def act_bytes(a0c, a0s, n):

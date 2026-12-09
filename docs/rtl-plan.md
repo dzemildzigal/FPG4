@@ -6141,288 +6141,6 @@ because a bubble leaves the data correct and only the clock count knows.
 | pipelining two rows in flight | the hand off costs no idle clock, but the unit still holds one row while it works |
 | the backward pieces of 5.84: `db`, `dA`, the rotation, `dW`, the update | not started |
 
-## 5.88 WHAT SOFTMAX TAKES, AND WHY IT IS NEVER A CODE, 2026-12-07
-
-### The tap gets a select
-
-The encoder is the **loopback converter**, and that is the only reason it exists. A layer's answers are forty eight bit
-sums; the lanes take four bit codes with a scale; the store gives codes back. So a layer's output cannot become another
-layer's input without a quantiser. Nothing loops back from the last layer, so the collector now taps the walk through
-one named select:
-
-```
-feed_enc = w_enc_en[slot] && !(model_en && run_last_q)
-```
-
-**The select is the run's own last flag** and not the descriptor's live one, because the collector taps the walk and the
-walk happens after the run finished. Faults 63, 64 and 65 are one fault: every wire that names WHICH run is in flight
-must come from the run.
-
-**The prediction, and its falsification.** I said the last layer's block costs the 42 clocks an image that an earlier
-reading of the idle split put on the encoder's last block. Measured after the change, `tb_board_path` steady state:
-**arithmetic 881.0, idle 255.6, no request 249.6, ring wait 3.0**, every figure unchanged, and the encoder refusal term
-is **6.0** clocks and unchanged. The 42 clocks was a reading of the end of a batch and not a per image cost. The encoder
-had slack, so removing work from it shortens nothing: the walk is the slow side of that handshake.
-
-The change stays because it is correct, not because it is fast. The block had no consumer, and a block with no consumer
-is a store region and a quantiser held open for nobody.
-
-### Would softmax ever take a code
-
-`python/fp4_sm_probe` (throwaway, in `/tmp/s3/`) encodes the last layer's sums exactly as the fabric encodes them, decodes
-them back, and runs `softmax_ce_int` on both rows. Two thousand test images, one block of sixteen covering a whole row:
-
-| Number | Value |
-| :--- | :--- |
-| row spread | **5.30 nats** mean, which is a factor 39 |
-| FP4 error of a logit | **2.45 %** of the row spread mean, **13.05 %** max |
-| probability error | **0.81 %** of a probability mean, **21.3 %** max |
-| argmax accuracy | 95.95 % exact, **95.60 %** through FP4 |
-| loss | **+0.0101 nats per row**, about 2 % of the mean row |
-| `dz` error | 4,370 Q30 mean, 114,454 max |
-| clipped blocks | none |
-
-**The mechanism, and it is not a tolerance question.** A code carries a magnitude **relative to the row's largest value**
-on a grid of `0, 2n, 4n, 6n, 8n, 12n, 16n, 24n`. Softmax reads **differences**, so what it needs is absolute precision,
-and it needs it most near the two largest logits, which sit at the coarse end of that grid (12n, 16n, 24n). The format
-and the function want opposite things.
-
-**And the reason that decides it is bit identity.** Every gate in this project compares a fabric number with a Python
-number and demands equality. `fixp_train.py:615` computes the softmax from the raw sum. A softmax fed from codes would
-differ from the reference on every row, and the project would need a tolerance, which is the one thing it refuses.
-
-### Why the port does not need a mux either
-
-A decoded block at point `P` and an accumulator sum at point `P` are **the same kind of number**: signed integers at a
-known point. So the interface is one row of integers plus one shift amount. A data mux would switch between two
-representations of the same thing; the shift input already carries the only difference. Decoding a block in front of
-softmax would be a second `enc_block` sized block to undo the first one.
-
-**FP4 in front of a softmax has one honest use: when the softmax is not in the fabric.** Ten logits at forty eight bits
-are 60 bytes an image, which is 600 KB for the whole test set, about 6 ms of link against 88 ms of arithmetic. A code
-would cut that to 68 bits and save 0.06 % of the run. There is no case where it pays.
-
-### The hotwire: what connecting the last layer to softmax actually costs
-
-| Piece | Cost | State |
-| :--- | :--- | :--- |
-| the tap select that keeps the encoder off the last layer | one comparator and one AND | **built**, `feed_enc` |
-| the wire itself | `o_data` on `o_valid`, four forty eight bit sums a beat, the same wire the collector taps | exists |
-| a ten entry row buffer, because the unit wants all ten logits on one clock | ten words of forty eight bits | to build |
-| the logits' output point, per run | **descriptor word two, bits 31 to 9 are unused**; `desc_ram` already stores all ninety six bits, so no new word and no new register | to wire |
-| the shift to Q16 nats, `shift_rn(z, P_out - OFFSET + 16)` | one shared shift and one rounding add for ten values | to build |
-| `target` and `batch_shift` | two register fields | to build |
-| a decode path for FP4 input | a 4 by 3 multiplier, one common shift, a sign, and a bench against `fixp.decode` | **not built, and not needed** |
-
-### The softmax input scale, measured, and my three wrong guesses
-
-The sum is an integer at a point `P`. In Q16 nats it is `shift_rn(z, P - OFFSET + 16)`. Three candidates were tried and
-**all three are wrong**:
-
-| Candidate shift | Where it came from | What it does |
-| :--- | :--- | :--- |
-| **+10** | the store's own `p_exp` for layer two, 62, minus OFFSET 68 plus 16 | **the reference refuses the whole batch**: median row spread 5,387 nats, and some rows pass its 11,300 nat guard |
-| **+11 or +12** | `fixp_train.gemm_point`, which is data dependent and returned 63 for 1,000 images and 64 for 2,000 | the same refusal, at double the spread |
-| **0** | a throwaway I used in the FP4 probe so the row would look sane | accepted, and meaningless |
-
-**The right one comes from the training contract and not from a scale argument.** The ladder ran this exact model, seed 42,
-and recorded its loss: `out/fixp_train_mnist_s42.json` holds `loss_last` **17,053,918 in Q24 = 1.0165 nats**. Sweeping the
-shift on 2,000 test images:
-
-| shift | -2 | **-1** | 0 | +1 | +2 |
-| :--- | ---: | ---: | ---: | ---: | ---: |
-| loss, nats | 1.6094 | **1.0901** | 0.5085 | 0.1901 | 0.1417 |
-| accuracy | 95.95 % | 95.95 % | 95.95 % | 95.95 % | 95.95 % |
-
-**Shift minus one is the answer.** The ladder's 1.0165 nats is a *training* figure and 1.0901 is the *test* figure on the
-same model, and test loss sits slightly above train loss. Two rows either side are off by more than 50 %.
-
-And the instructive part: **the lowest loss is not the right criterion.** The loss falls to 0.1417 nats at shift +2 and
-rises again, because scaling the logits up makes a confident model more confident. Only the recorded number pins the
-scale, which is why the training record is the reference for this and a loss curve is not.
-
-### Which numbers are data and which are decisions
-
-The question is worth pinning, because two of the three look like data and only one of them is.
-
-| Number | Data or decision | Why |
-| :--- | :--- | :--- |
-| the **point** of the logits, `P` | **a decision per run**, computed from the data | `layer_point(sa_codes, sw_codes)` takes the smallest raw exponent sum among the blocks that carry data. The scale codes come from the data's own maxima, so the point moves with a batch, usually by a bit and never per image |
-| the **row spread** of the logits | **data**, per image | a confident image has a wide row and a dead one has none. That is the softmax's input, not its scale |
-| the **block scale inside a layer** | **data**, per block | chosen from `amax`, and it never reaches softmax. Softmax sees sums |
-| the **shift to Q16 nats** | **derived, and only from `P`** | `P - OFFSET + 16`, a constant offset from a number the compiler already has |
-
-**So the scale is not data dependent in the way it looked.** It is one number per layer per run, computed by the same
-rule the training path uses, and the fabric freezes it in a descriptor.
-
-### The export is what is wrong, and my fitted shift hid it
-
-`solve_point` picks the **highest** point where no term truncates. That is a choice made for the accumulator's headroom,
-and it has nothing to do with nats. Measured on the exported store: at its own declared point the median row spread is
-**5,387 nats**, while the same rows at the point the training record implies span **2.59 nats**. A factor of two thousand.
-
-That is why the reference refuses the batch at the store's point. **The export is over scaled, and a fitted shift of
-minus one made the symptom go away without naming the cause.**
-
-**The rule this adds: the logit point is never fitted to a loss.** `export_store.py` must write the last layer's logit
-point, computed with the same `layer_point` rule the training path uses, into the descriptor, and the fabric derives the
-shift by a constant. A shift chosen to reproduce a recorded loss is indistinguishable from a fudge, and the project
-refuses those.
-
-### What this does to the hotwire's cost
-
-My earlier line "the descriptor already carries the point, no new field" is **withdrawn**. The softmax's input point is
-not `p_exp` and not derivable from it: the store says 62, the measurement says the equivalent of 51 or 52. So the
-exporter must write the softmax input point into the descriptor as its own number, which fits because word two's bits 31
-to 9 are unused and `desc_ram` already stores all ninety six bits.
-
-### The P measurement: 256 images is not a sample, and the export loses the nat scale
-
-`export_store.py` computes `P` once, from the final weights and **the first 256 images of the test set**. Measured against
-larger samples of both sets:
-
-| Sample | `P` for layers 0, 1, 2 |
-| :--- | :--- |
-| `test[:256]`, what the export uses | **52, 61, 62** |
-| `test[:2000]` | 52, 60, 62 |
-| `test[:10000]` | 52, 60, 62 |
-| `train[:256]` | 52, 60, **64** |
-| `train[:2000]` | 52, 60, 62 |
-| `train[:10000]` | 52, 60, 62 |
-
-Three findings.
-
-**1. 256 images gives the wrong `P`.** Layer one is one bit high, and `train[:256]` puts layer two **two bits high**. A
-sample of 256 is not a sample. The cost on this model happened to be zero: accuracy is **9689 of 10000 = 96.89 %** with
-`P = 52 61 62` and the same 9689 with `P = 52 60 62`. So no argmax moves, and the reason to fix it is that the number is
-not defensible, not that it is measurably wrong here.
-
-**2. The test set is not needed.** The full training set gives exactly the same `P` as the full test set, 52, 60, 62. So
-the export can stop reading the test set and lose nothing. That removes the bias question entirely: computing `P` on data
-the model is allowed to see costs zero.
-
-**3. The export does not carry the nat scale, and this is the real fault.** At the point Python itself computes for the
-last layer, the ten logits of a row span **11,192 nats** (median), against a softmax that refuses above **11,297**. The
-whole test set is refused. The float model's logits span about five nats. So the exported integer model runs at a scale
-**eleven bits higher** than the model it came from.
-
-**Uniform scaling leaves argmax alone**, and that is why nothing noticed: 96.89 % either way. `solve_point` maximises the
-point to use the accumulator's headroom, and that multiplies a whole layer by a power of two. Fine for argmax, fatal for
-softmax, because softmax reads differences in nats.
-
-**So the "fitted shift of minus one" I proposed earlier was me walking around this fault.** The correct statement is: the
-export must publish the logits in nats, and the only way to do that is to stop letting `solve_point` set the scale
-alone.
-
-### Two integer chains and one float truth: the board fixture skips a requantisation, and both lose the nats
-
-`fixp_train.forward_int` moves the activation to each layer's point before encoding it, and scales the bias to that point:
-
-```
-p   = solve_point(...)
-ai  = a if p == p_prev else requant(a, p_prev, p)     # the one requantisation between layers
-acc = block_gemm(encode(ai, p), weights at p, p)
-z   = acc + to_acc(b, p)                             # the bias at the SAME point
-```
-
-`model3_board.reference`, which built `want10k.txt` and therefore everything the board was compared against, does
-**neither**. It encodes `y0` at `pp[0]`, hands the codes to `block_gemm` with `pp[1]`, and adds the stored bias raw.
-Measured on 2,000 test images:
-
-| Chain | Points | Logit spread (median) | Accuracy |
-| :--- | :--- | ---: | ---: |
-| float64 | | **22.97 nats** | 96.55 % |
-| `forward_int`, requantised | 52, 60, 62 | **5,356.65 nats** | 95.85 % |
-| `model3_board.reference` | 52, 61, 62 | **10,597.47 nats** | 95.95 % |
-
-Three findings.
-
-**1. The board fixture is the wrong integer chain.** It skips the requantisation, so layer one's activation codes are
-written at point 52 and read at point 61. That doubles the logit scale against the correct chain, and it is the chain
-`want10k.txt` holds. The 120,000 of 120,000 exact comparison is still a true statement about agreement between the
-fabric and Python. It is agreement with the wrong chain.
-
-**2. Even the correct chain runs 233 times wide in nats.** `solve_point` picks the point for the accumulator's headroom,
-so it multiplies a layer by a power of two. 5,356 against 22.97 is **7.9 bits**, and the earlier independent measurement
-of the logit scale (717 and 948) sits in the same place.
-
-**3. Argmax survives all of it**, and that is the only reason none of this was caught. Uniform scaling does not move the
-largest element. Softmax reads differences in nats, so it is the first consumer that fails, and it fails completely: the
-reference refuses every row.
-
-**So `P` is not the deliverable. Two things are:**
-
-| Piece | What it must do |
-| :--- | :--- |
-| `model3_board.reference` | requantise the activation between layers and scale the bias to the layer point, exactly as `forward_int` does. This changes `want10k.txt` and the board comparison must be re-run |
-| the export | publish a **nats point** for the logits, the point at which the integer logits equal the float ones, measured once against the float model. The accumulator point stays as it is for the datapath |
-
-The nats point is a calibration against the **float model**, and that is legitimate: the float model is the reference the
-weights came from. It is not a fit against a loss.
-
-### The 8 bits were mine: three controlled tests and a loader that is written down
-
-I reported the integer chain running **7.9 bits** above the float model, and I proposed a nats point to fix it. Three
-model-independent tests say the machinery is exact:
-
-| Test | Setting | Result |
-| :--- | :--- | :--- |
-| the codec round trip | arbitrary integers, points 40, 52, 62 | median ratio **1.024**, and identical at every point |
-| the GEMM with the identity as weights | points 40, 52, 62 | returns its input, log2 **-0.059**, identical at every point |
-| the GEMM against the real product of its own decoded operands | K = 16, 32, 64, 784, three points | ratio **1.00000**, worst element 0.00000, no overflow |
-
-So the integer value of a sum is exactly the real product of the integers it was given, at every width and every point.
-Nothing in the datapath loses a power of two.
-
-**The 8 bits came from the loader.** `fixp_train.input_int` multiplies the pixels by 255 before the shift, and its own
-docstring says why: "the ladder trains on the raw pixel value, not on a fraction, which is why the float reference below
-does not divide by 255 either: my first version did, and the deployed model read 8.92 percent against its real 97.11."
-I fed the float chain 0 to 1 and the integer chain 0 to 255. 255 is 2^7.99, and that is the whole phantom.
-
-Measured with both chains on the same pixel scale: log2(integer/float) median **-0.105**, spread **5,596 nats** integer
-against **6,060 nats** float. The chain is correct.
-
-**Withdrawn, twice:** the nats point as a scale repair, and "the export does not carry the nat scale". Neither is true.
-
-### What is true, and it is a contract question
-
-The model's rows are genuinely wide, because it trained on raw pixels:
-
-| Number | Value |
-| :--- | ---: |
-| spread, median | **5,596 nats** |
-| spread, 99th percentile | 10,341 nats |
-| spread, maximum of 10,000 rows | **12,601 nats** |
-| the reference's guard | **11,357 nats** |
-| rows above the guard | **23 of 10,000** |
-
-So 23 rows in 10,000 sit outside the softmax's own contract. This is not a scaling fault and not a code fault: a row
-whose true class is hopeless can be arbitrarily wide, and the reference refuses rather than overflow.
-
-**The general rule for the engine.** Softmax's input contract is a bound on the row spread, and the row spread is data.
-So the compiler must scale the logits **into** the contract and publish the shift:
-
-```
-shift = ceil( log2( widest row spread over the training set / (guard / 2) ) )
-```
-
-For this model that is **2 bits**, and the widest row lands at half the guard. This is a derived number with a stated
-margin, computed once, per model, from data the compiler already walks. It is not a fit to a loss, and it is not a
-constant of the MLP: any model gets its own shift from its own widest row, and the rule is the same.
-
-### What the board fixture fix changes downstream
-
-The requantisation between layers is a real fault and stays fixed. It halves the logit scale, so **`want10k.txt` must be
-regenerated** and the board comparison re-run. Until that happens the 120,000 of 120,000 and the 96.89 % describe the old
-chain.
-
-### Fault 92, and the check that caught it
-
-`check_drivers.py` found **three signals in `softmax_row` driven by two `always_ff` blocks**: `num_q`, `dead_q` and
-`tiny_q` were cleared in the walk's reset branch and again in their own blocks. Fault 38, the same fault, in a file
-written after fault 38 was named. The rule stands and the check is what enforces it: **one signal, one `always_ff`
-block**, and the check runs over the whole tree and not over the file being edited.
-
 ## 5.87 The loss, and the last piece of softmax
 
 `fixp_softmax.log2_q24` in the fabric, and the row's cross entropy with it. This is 5.84d step 5, the piece the plan
@@ -6578,199 +6296,106 @@ would cut that to 68 bits and save 0.06 % of the run. There is no case where it 
 | `target` and `batch_shift` | two register fields | to build |
 | a decode path for FP4 input | a 4 by 3 multiplier, one common shift, a sign, and a bench against `fixp.decode` | **not built, and not needed** |
 
-### The scale convention is the first thing to prove, and it is not settled
+## 5.89 THE SOFTMAX CONTRACT: ONE SHIFT, COMPUTED FROM DATA, 2026-12-07
 
-Three numbers disagree about where this fixture's logits sit:
+### What the point does, and what it does not do
 
-| Source | Number |
-| :--- | :--- |
-| the descriptor's `p_exp` for layer two | **62** |
-| `fixp_train.gemm_point` for layer two's output | **64** |
-| the shift that makes a row physically sensible | **0**, which reads the integers as Q16 nats and gives a 5.30 nat spread |
+`block_gemm` takes `p_exp` and shifts each block's term so the sum lands there. I assumed a wrong `p_exp` scales the
+answer. Measured, with the same codes and four different points:
 
-All three cannot be right. So the first build step is a **join bench** that takes one image's ten sums and the Python
-`zq` for the same image and proves the shift. This is the rule about a contract needing a bench at the join, at the
-consumer's size, and it is the cheapest place to be wrong.
+| `p_exp` | 40 | 52 | 62 | 66 |
+| :--- | ---: | ---: | ---: | ---: |
+| real value of the sum | 3.7 | 3.7 | 3.7 | 6.1 |
 
-### The P measurement: 256 images is not a sample, and the export loses the nat scale
+**The real answer does not depend on the point** until the shift clamps. The point decides where the bits sit, not what
+they are worth. That kills the idea that a wrong point could scale a layer, and it means the requantisation between
+layers is a rounding step rather than a repair.
 
-`export_store.py` computes `P` once, from the final weights and **the first 256 images of the test set**. Measured against
-larger samples of both sets:
+### The softmax accepts a span, and a span belongs to the data
 
-| Sample | `P` for layers 0, 1, 2 |
-| :--- | :--- |
-| `test[:256]`, what the export uses | **52, 61, 62** |
-| `test[:2000]` | 52, 60, 62 |
-| `test[:10000]` | 52, 60, 62 |
-| `train[:256]` | 52, 60, **64** |
-| `train[:2000]` | 52, 60, 62 |
-| `train[:10000]` | 52, 60, 62 |
-
-Three findings.
-
-**1. 256 images gives the wrong `P`.** Layer one is one bit high, and `train[:256]` puts layer two **two bits high**. A
-sample of 256 is not a sample. The cost on this model happened to be zero: accuracy is **9689 of 10000 = 96.89 %** with
-`P = 52 61 62` and the same 9689 with `P = 52 60 62`. So no argmax moves, and the reason to fix it is that the number is
-not defensible, not that it is measurably wrong here.
-
-**2. The test set is not needed.** The full training set gives exactly the same `P` as the full test set, 52, 60, 62. So
-the export can stop reading the test set and lose nothing. That removes the bias question entirely: computing `P` on data
-the model is allowed to see costs zero.
-
-**3. The export does not carry the nat scale, and this is the real fault.** At the point Python itself computes for the
-last layer, the ten logits of a row span **11,192 nats** (median), against a softmax that refuses above **11,297**. The
-whole test set is refused. The float model's logits span about five nats. So the exported integer model runs at a scale
-**eleven bits higher** than the model it came from.
-
-**Uniform scaling leaves argmax alone**, and that is why nothing noticed: 96.89 % either way. `solve_point` maximises the
-point to use the accumulator's headroom, and that multiplies a whole layer by a power of two. Fine for argmax, fatal for
-softmax, because softmax reads differences in nats.
-
-**So the "fitted shift of minus one" I proposed earlier was me walking around this fault.** The correct statement is: the
-export must publish the logits in nats, and the only way to do that is to stop letting `solve_point` set the scale
-alone.
-
-### Two integer chains and one float truth: the board fixture skips a requantisation, and both lose the nats
-
-`fixp_train.forward_int` moves the activation to each layer's point before encoding it, and scales the bias to that point:
-
-```
-p   = solve_point(...)
-ai  = a if p == p_prev else requant(a, p_prev, p)     # the one requantisation between layers
-acc = block_gemm(encode(ai, p), weights at p, p)
-z   = acc + to_acc(b, p)                             # the bias at the SAME point
-```
-
-`model3_board.reference`, which built `want10k.txt` and therefore everything the board was compared against, does
-**neither**. It encodes `y0` at `pp[0]`, hands the codes to `block_gemm` with `pp[1]`, and adds the stored bias raw.
-Measured on 2,000 test images:
-
-| Chain | Points | Logit spread (median) | Accuracy |
-| :--- | :--- | ---: | ---: |
-| float64 | | **22.97 nats** | 96.55 % |
-| `forward_int`, requantised | 52, 60, 62 | **5,356.65 nats** | 95.85 % |
-| `model3_board.reference` | 52, 61, 62 | **10,597.47 nats** | 95.95 % |
-
-Three findings.
-
-**1. The board fixture is the wrong integer chain.** It skips the requantisation, so layer one's activation codes are
-written at point 52 and read at point 61. That doubles the logit scale against the correct chain, and it is the chain
-`want10k.txt` holds. The 120,000 of 120,000 exact comparison is still a true statement about agreement between the
-fabric and Python. It is agreement with the wrong chain.
-
-**2. Even the correct chain runs 233 times wide in nats.** `solve_point` picks the point for the accumulator's headroom,
-so it multiplies a layer by a power of two. 5,356 against 22.97 is **7.9 bits**, and the earlier independent measurement
-of the logit scale (717 and 948) sits in the same place.
-
-**3. Argmax survives all of it**, and that is the only reason none of this was caught. Uniform scaling does not move the
-largest element. Softmax reads differences in nats, so it is the first consumer that fails, and it fails completely: the
-reference refuses every row.
-
-**So `P` is not the deliverable. Two things are:**
-
-| Piece | What it must do |
-| :--- | :--- |
-| `model3_board.reference` | requantise the activation between layers and scale the bias to the layer point, exactly as `forward_int` does. This changes `want10k.txt` and the board comparison must be re-run |
-| the export | publish a **nats point** for the logits, the point at which the integer logits equal the float ones, measured once against the float model. The accumulator point stays as it is for the datapath |
-
-The nats point is a calibration against the **float model**, and that is legitimate: the float model is the reference the
-weights came from. It is not a fit against a loss.
-
-### The 8 bits were mine: three controlled tests and a loader that is written down
-
-I reported the integer chain running **7.9 bits** above the float model, and I proposed a nats point to fix it. Three
-model-independent tests say the machinery is exact:
-
-| Test | Setting | Result |
-| :--- | :--- | :--- |
-| the codec round trip | arbitrary integers, points 40, 52, 62 | median ratio **1.024**, and identical at every point |
-| the GEMM with the identity as weights | points 40, 52, 62 | returns its input, log2 **-0.059**, identical at every point |
-| the GEMM against the real product of its own decoded operands | K = 16, 32, 64, 784, three points | ratio **1.00000**, worst element 0.00000, no overflow |
-
-So the integer value of a sum is exactly the real product of the integers it was given, at every width and every point.
-Nothing in the datapath loses a power of two.
-
-**The 8 bits came from the loader.** `fixp_train.input_int` multiplies the pixels by 255 before the shift, and its own
-docstring says why: "the ladder trains on the raw pixel value, not on a fraction, which is why the float reference below
-does not divide by 255 either: my first version did, and the deployed model read 8.92 percent against its real 97.11."
-I fed the float chain 0 to 1 and the integer chain 0 to 255. 255 is 2^7.99, and that is the whole phantom.
-
-Measured with both chains on the same pixel scale: log2(integer/float) median **-0.105**, spread **5,596 nats** integer
-against **6,060 nats** float. The chain is correct.
-
-**Withdrawn, twice:** the nats point as a scale repair, and "the export does not carry the nat scale". Neither is true.
-
-### What is true, and it is a contract question
-
-The model's rows are genuinely wide, because it trained on raw pixels:
+`softmax_ce_int` refuses a row wider than `GUARD_Q16`. Measured on the 10,000 test images, at layer two's own point:
 
 | Number | Value |
 | :--- | ---: |
-| spread, median | **5,596 nats** |
-| spread, 99th percentile | 10,341 nats |
-| spread, maximum of 10,000 rows | **12,601 nats** |
-| the reference's guard | **11,357 nats** |
-| rows above the guard | **23 of 10,000** |
+| row span, median | **5,596 nats** |
+| row span, 99th percentile | 10,341 nats |
+| row span, widest of 10,000 | **12,601 nats** |
+| the guard | **11,357 nats** |
+| rows over the guard | **23 of 10,000** |
 
-So 23 rows in 10,000 sit outside the softmax's own contract. This is not a scaling fault and not a code fault: a row
-whose true class is hopeless can be arbitrarily wide, and the reference refuses rather than overflow.
+The model trained on raw pixels 0 to 255, so its rows are wide by construction. A row whose true class is hopeless is
+arbitrarily wide, and no scale choice removes that. So the caller scales the row **into** the contract.
 
-**The general rule for the engine.** Softmax's input contract is a bound on the row spread, and the row spread is data.
-So the compiler must scale the logits **into** the contract and publish the shift:
+### The rule, and it knows nothing about the model
 
 ```
-shift = ceil( log2( widest row spread over the training set / (guard / 2) ) )
+shift = (P - OFFSET + 16) - ceil( log2( widest span on the training set / (guard / 2) ) )
 ```
 
-For this model that is **2 bits**, and the widest row lands at half the guard. This is a derived number with a stated
-margin, computed once, per model, from data the compiler already walks. It is not a fit to a loss, and it is not a
-constant of the MLP: any model gets its own shift from its own widest row, and the rule is the same.
+`fixp_softmax.GUARD_Q16` and `fixp_softmax.row_shift` hold the constant and the rule. The margin is two, stated rather
+than tuned: the widest row the compiler ever saw lands at half the guard. `export_store.py` walks 10,000 training
+images, computes the span at the last layer's point, and publishes one number in the store header:
 
-### What the board fixture fix changes downstream
+| Number for this model | Value |
+| :--- | ---: |
+| point conversion `P - OFFSET + 16` | **+10** |
+| guard correction | **2** |
+| published shift | **+8** |
+| widest row the export saw | 13,084 nats against a guard of 11,357 |
 
-The requantisation between layers is a real fault and stays fixed. It halves the logit scale, so **`want10k.txt` must be
-regenerated** and the board comparison re-run. Until that happens the 120,000 of 120,000 and the 96.89 % describe the old
-chain.
+A model trained on fractions gets a shift of zero from the same rule. Nothing in it names the MLP, the dataset or the
+width.
 
-### Fault 92, and the check that caught it
+### Verified end to end, and the numbers moved
 
-`check_drivers.py` found **three signals in `softmax_row` driven by two `always_ff` blocks**: `num_q`, `dead_q` and
-`tiny_q` were cleared in the walk's reset branch and again in their own blocks. Fault 38, the same fault, in a file
-written after fault 38 was named. The rule stands and the check is what enforces it: **one signal, one `always_ff`
-block**, and the check runs over the whole tree and not over the file being edited.
+| Check | Result |
+| :--- | :--- |
+| rows refused by `softmax_ce_int` at the published shift | **0 of 10,000** |
+| mean loss | **0.6367 nats** |
+| dead rows | 0 |
+| rows whose true class underflows to zero | 282, counted, which an overconfident model has |
+| accuracy through `p` against argmax of the logits | 9,673 of 10,000 **both**, identical |
+| accuracy on the full test set, before and after the point change | 96.89 % then **96.73 %** |
 
-## 5.87 The loss, and the last piece of softmax
+### Three changes that made the numbers move
 
-`fixp_softmax.log2_q24` in the fabric, and the row's cross entropy with it. This is 5.84d step 5, the piece the plan
-put last because the loss **never enters `dz`**: a wrong loss cannot corrupt a gradient, which is exactly why it is
-compared strictly. Nothing downstream would ever notice it.
+**1. The points come from the training set now.** They used to come from the first 256 test images. Measured across
+samples: 256 test images give `52 61 62`, the full test set and the full training set both give `52 60 62`, and 256
+*training* images give `52 60 64`. A sample of 256 is not a sample, and the test set has no business choosing a
+constant of the model. The export now walks 10,000 training images.
 
-### What exists
+**2. There is one chain and not two.** `model3_full.chain` was a copy of `model3_board.reference`. I fixed the
+requantisation in one copy and the board fixture kept being written by the other, which is how a fixed fault kept
+reaching the board. `model3_full.chain` now asks `model3_board.reference` for a slice.
 
-| File | What it is | Gate |
+**3. The requantisation between layers now matches the documented contract**, and its measured effect is **64 of
+10,000 fixture rows**, by rounding.
+
+### Withdrawn, with the measurement that killed each one
+
+| Claim I made | What killed it |
+| :--- | :--- |
+| the integer chain runs 7.9 bits above the float model | `fixp_train.input_int` multiplies the pixels by 255 and says so. I gave the float chain 0 to 1 and the integer chain 0 to 255. 255 is 2^7.99. On the same pixel scale the ratio is **-0.105** |
+| the export loses the nat scale | same cause. The codec round trip and a GEMM with identity weights are identical at points 40, 52 and 62 |
+| the board fixture is the wrong chain, so the 120,000 of 120,000 compares the fabric against a wrong model | the real answer is point independent, so the skipped requantisation moves rounding and nothing else |
+| shift -1 reproduces the training loss, so that is the softmax scale | it reproduces a loss from a chain the ladder trained itself. The shift is now derived from the guard and the data, and it is +8 |
+
+### Faults 93 to 96
+
+| # | Fault | Rule it adds |
 | :--- | :--- | :--- |
-| `rtl/number/log2_rom.sv` | 257 entries of `log2(1 + i/256)` in Q24, **generated** from `fixp_softmax.LOG2` | every index driven |
-| `rtl/number/log2_q24.sv` | the six step top bit cascade, the mantissa shift, the interpolation | 586 vectors, exact |
-| `softmax_row` stage `S_LOSS` | `((log2(s) - log2(e_true)) * ln2) >> 24`, one logarithm unit used twice | compared per row |
+| **93** | two files held a copy of one chain, I fixed one, and the other kept writing the fixture | one implementation, the second file delegates. A fix that does not reach the output is worse than no fix, because the output looks unchanged and correct |
+| **94** | `str.replace` with an anchor that occurs twice inserted the same section twice, and this plan grew two copies of 5.87 and 5.88 | after inserting into a document, count the headings. I committed the duplicate five times |
+| **95** | a comparison across two representations used two input scalings, 0 to 1 against 0 to 255 | compare two chains on the same input, and read the loader's own warning before trusting a ratio |
+| **96** | 256 images chosen a constant of the model, and 256 *training* images chose a different one again | a small sample is not a sample. Measure the spread across sample sizes and take the widest sample you can afford |
 
-### The one thing that had to be kept straight
+### Open, and it is the next decision
 
-The two tables run in **opposite directions**. `exp2_rom` decreases and its interpolation is a signed, negative
-difference. `log2_rom` increases and its interpolation is unsigned. A design that shares one interpolator between them
-is wrong in exactly one of the two, and the wrong one is silent: the loss would be a number a little too high and
-nothing would say so.
+The fixture now requantises between layers and the fabric does not. The value does not change, so the board comparison
+should still agree; only the 64 rows whose rounding differs will move. The fabric has two choices and I have not taken
+either:
 
-### The substitutions the reference makes, kept
+1. leave the fabric alone, and accept that its rounding differs from Python on 64 rows of 10,000, or
+2. requantise in the encoder's write path, one shift per value, so the fabric reproduces Python bit for bit.
 
-| Reference | Fabric |
-| :--- | :--- |
-| `s_safe = where(dead, 1, s)` | the divisor of one on a dead row, in `den_ext` |
-| `e_true = max(e[target], 1)` | a zero exponential is raised to one at the logarithm's input |
-| `loss = where(dead, 0, loss)` | a dead row reports zero and is counted in `dead_rows` |
-
-### Cost and clocks
-
-| Number | Effect |
-| :--- | :--- |
-| clocks per row | 90 becomes **93**: two clocks for the two logarithms and one for the multiply |
-| the hand off | unchanged, still no idle clock between rows; the bench compares the second row against the first |
+Option 2 is the one that keeps the project's rule, that a fabric number equals a Python number exactly.
