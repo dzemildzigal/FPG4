@@ -6360,6 +6360,62 @@ reference refuses every row.
 The nats point is a calibration against the **float model**, and that is legitimate: the float model is the reference the
 weights came from. It is not a fit against a loss.
 
+### The 8 bits were mine: three controlled tests and a loader that is written down
+
+I reported the integer chain running **7.9 bits** above the float model, and I proposed a nats point to fix it. Three
+model-independent tests say the machinery is exact:
+
+| Test | Setting | Result |
+| :--- | :--- | :--- |
+| the codec round trip | arbitrary integers, points 40, 52, 62 | median ratio **1.024**, and identical at every point |
+| the GEMM with the identity as weights | points 40, 52, 62 | returns its input, log2 **-0.059**, identical at every point |
+| the GEMM against the real product of its own decoded operands | K = 16, 32, 64, 784, three points | ratio **1.00000**, worst element 0.00000, no overflow |
+
+So the integer value of a sum is exactly the real product of the integers it was given, at every width and every point.
+Nothing in the datapath loses a power of two.
+
+**The 8 bits came from the loader.** `fixp_train.input_int` multiplies the pixels by 255 before the shift, and its own
+docstring says why: "the ladder trains on the raw pixel value, not on a fraction, which is why the float reference below
+does not divide by 255 either: my first version did, and the deployed model read 8.92 percent against its real 97.11."
+I fed the float chain 0 to 1 and the integer chain 0 to 255. 255 is 2^7.99, and that is the whole phantom.
+
+Measured with both chains on the same pixel scale: log2(integer/float) median **-0.105**, spread **5,596 nats** integer
+against **6,060 nats** float. The chain is correct.
+
+**Withdrawn, twice:** the nats point as a scale repair, and "the export does not carry the nat scale". Neither is true.
+
+### What is true, and it is a contract question
+
+The model's rows are genuinely wide, because it trained on raw pixels:
+
+| Number | Value |
+| :--- | ---: |
+| spread, median | **5,596 nats** |
+| spread, 99th percentile | 10,341 nats |
+| spread, maximum of 10,000 rows | **12,601 nats** |
+| the reference's guard | **11,357 nats** |
+| rows above the guard | **23 of 10,000** |
+
+So 23 rows in 10,000 sit outside the softmax's own contract. This is not a scaling fault and not a code fault: a row
+whose true class is hopeless can be arbitrarily wide, and the reference refuses rather than overflow.
+
+**The general rule for the engine.** Softmax's input contract is a bound on the row spread, and the row spread is data.
+So the compiler must scale the logits **into** the contract and publish the shift:
+
+```
+shift = ceil( log2( widest row spread over the training set / (guard / 2) ) )
+```
+
+For this model that is **2 bits**, and the widest row lands at half the guard. This is a derived number with a stated
+margin, computed once, per model, from data the compiler already walks. It is not a fit to a loss, and it is not a
+constant of the MLP: any model gets its own shift from its own widest row, and the rule is the same.
+
+### What the board fixture fix changes downstream
+
+The requantisation between layers is a real fault and stays fixed. It halves the logit scale, so **`want10k.txt` must be
+regenerated** and the board comparison re-run. Until that happens the 120,000 of 120,000 and the 96.89 % describe the old
+chain.
+
 ### Fault 92, and the check that caught it
 
 `check_drivers.py` found **three signals in `softmax_row` driven by two `always_ff` blocks**: `num_q`, `dead_q` and
@@ -6619,6 +6675,62 @@ reference refuses every row.
 
 The nats point is a calibration against the **float model**, and that is legitimate: the float model is the reference the
 weights came from. It is not a fit against a loss.
+
+### The 8 bits were mine: three controlled tests and a loader that is written down
+
+I reported the integer chain running **7.9 bits** above the float model, and I proposed a nats point to fix it. Three
+model-independent tests say the machinery is exact:
+
+| Test | Setting | Result |
+| :--- | :--- | :--- |
+| the codec round trip | arbitrary integers, points 40, 52, 62 | median ratio **1.024**, and identical at every point |
+| the GEMM with the identity as weights | points 40, 52, 62 | returns its input, log2 **-0.059**, identical at every point |
+| the GEMM against the real product of its own decoded operands | K = 16, 32, 64, 784, three points | ratio **1.00000**, worst element 0.00000, no overflow |
+
+So the integer value of a sum is exactly the real product of the integers it was given, at every width and every point.
+Nothing in the datapath loses a power of two.
+
+**The 8 bits came from the loader.** `fixp_train.input_int` multiplies the pixels by 255 before the shift, and its own
+docstring says why: "the ladder trains on the raw pixel value, not on a fraction, which is why the float reference below
+does not divide by 255 either: my first version did, and the deployed model read 8.92 percent against its real 97.11."
+I fed the float chain 0 to 1 and the integer chain 0 to 255. 255 is 2^7.99, and that is the whole phantom.
+
+Measured with both chains on the same pixel scale: log2(integer/float) median **-0.105**, spread **5,596 nats** integer
+against **6,060 nats** float. The chain is correct.
+
+**Withdrawn, twice:** the nats point as a scale repair, and "the export does not carry the nat scale". Neither is true.
+
+### What is true, and it is a contract question
+
+The model's rows are genuinely wide, because it trained on raw pixels:
+
+| Number | Value |
+| :--- | ---: |
+| spread, median | **5,596 nats** |
+| spread, 99th percentile | 10,341 nats |
+| spread, maximum of 10,000 rows | **12,601 nats** |
+| the reference's guard | **11,357 nats** |
+| rows above the guard | **23 of 10,000** |
+
+So 23 rows in 10,000 sit outside the softmax's own contract. This is not a scaling fault and not a code fault: a row
+whose true class is hopeless can be arbitrarily wide, and the reference refuses rather than overflow.
+
+**The general rule for the engine.** Softmax's input contract is a bound on the row spread, and the row spread is data.
+So the compiler must scale the logits **into** the contract and publish the shift:
+
+```
+shift = ceil( log2( widest row spread over the training set / (guard / 2) ) )
+```
+
+For this model that is **2 bits**, and the widest row lands at half the guard. This is a derived number with a stated
+margin, computed once, per model, from data the compiler already walks. It is not a fit to a loss, and it is not a
+constant of the MLP: any model gets its own shift from its own widest row, and the rule is the same.
+
+### What the board fixture fix changes downstream
+
+The requantisation between layers is a real fault and stays fixed. It halves the logit scale, so **`want10k.txt` must be
+regenerated** and the board comparison re-run. Until that happens the 120,000 of 120,000 and the 96.89 % describe the old
+chain.
 
 ### Fault 92, and the check that caught it
 
