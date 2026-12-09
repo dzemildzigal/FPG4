@@ -6276,6 +6276,44 @@ not `p_exp` and not derivable from it: the store says 62, the measurement says t
 exporter must write the softmax input point into the descriptor as its own number, which fits because word two's bits 31
 to 9 are unused and `desc_ram` already stores all ninety six bits.
 
+### The P measurement: 256 images is not a sample, and the export loses the nat scale
+
+`export_store.py` computes `P` once, from the final weights and **the first 256 images of the test set**. Measured against
+larger samples of both sets:
+
+| Sample | `P` for layers 0, 1, 2 |
+| :--- | :--- |
+| `test[:256]`, what the export uses | **52, 61, 62** |
+| `test[:2000]` | 52, 60, 62 |
+| `test[:10000]` | 52, 60, 62 |
+| `train[:256]` | 52, 60, **64** |
+| `train[:2000]` | 52, 60, 62 |
+| `train[:10000]` | 52, 60, 62 |
+
+Three findings.
+
+**1. 256 images gives the wrong `P`.** Layer one is one bit high, and `train[:256]` puts layer two **two bits high**. A
+sample of 256 is not a sample. The cost on this model happened to be zero: accuracy is **9689 of 10000 = 96.89 %** with
+`P = 52 61 62` and the same 9689 with `P = 52 60 62`. So no argmax moves, and the reason to fix it is that the number is
+not defensible, not that it is measurably wrong here.
+
+**2. The test set is not needed.** The full training set gives exactly the same `P` as the full test set, 52, 60, 62. So
+the export can stop reading the test set and lose nothing. That removes the bias question entirely: computing `P` on data
+the model is allowed to see costs zero.
+
+**3. The export does not carry the nat scale, and this is the real fault.** At the point Python itself computes for the
+last layer, the ten logits of a row span **11,192 nats** (median), against a softmax that refuses above **11,297**. The
+whole test set is refused. The float model's logits span about five nats. So the exported integer model runs at a scale
+**eleven bits higher** than the model it came from.
+
+**Uniform scaling leaves argmax alone**, and that is why nothing noticed: 96.89 % either way. `solve_point` maximises the
+point to use the accumulator's headroom, and that multiplies a whole layer by a power of two. Fine for argmax, fatal for
+softmax, because softmax reads differences in nats.
+
+**So the "fitted shift of minus one" I proposed earlier was me walking around this fault.** The correct statement is: the
+export must publish the logits in nats, and the only way to do that is to stop letting `solve_point` set the scale
+alone.
+
 ### Fault 92, and the check that caught it
 
 `check_drivers.py` found **three signals in `softmax_row` driven by two `always_ff` blocks**: `num_q`, `dead_q` and
@@ -6451,6 +6489,44 @@ Three numbers disagree about where this fixture's logits sit:
 All three cannot be right. So the first build step is a **join bench** that takes one image's ten sums and the Python
 `zq` for the same image and proves the shift. This is the rule about a contract needing a bench at the join, at the
 consumer's size, and it is the cheapest place to be wrong.
+
+### The P measurement: 256 images is not a sample, and the export loses the nat scale
+
+`export_store.py` computes `P` once, from the final weights and **the first 256 images of the test set**. Measured against
+larger samples of both sets:
+
+| Sample | `P` for layers 0, 1, 2 |
+| :--- | :--- |
+| `test[:256]`, what the export uses | **52, 61, 62** |
+| `test[:2000]` | 52, 60, 62 |
+| `test[:10000]` | 52, 60, 62 |
+| `train[:256]` | 52, 60, **64** |
+| `train[:2000]` | 52, 60, 62 |
+| `train[:10000]` | 52, 60, 62 |
+
+Three findings.
+
+**1. 256 images gives the wrong `P`.** Layer one is one bit high, and `train[:256]` puts layer two **two bits high**. A
+sample of 256 is not a sample. The cost on this model happened to be zero: accuracy is **9689 of 10000 = 96.89 %** with
+`P = 52 61 62` and the same 9689 with `P = 52 60 62`. So no argmax moves, and the reason to fix it is that the number is
+not defensible, not that it is measurably wrong here.
+
+**2. The test set is not needed.** The full training set gives exactly the same `P` as the full test set, 52, 60, 62. So
+the export can stop reading the test set and lose nothing. That removes the bias question entirely: computing `P` on data
+the model is allowed to see costs zero.
+
+**3. The export does not carry the nat scale, and this is the real fault.** At the point Python itself computes for the
+last layer, the ten logits of a row span **11,192 nats** (median), against a softmax that refuses above **11,297**. The
+whole test set is refused. The float model's logits span about five nats. So the exported integer model runs at a scale
+**eleven bits higher** than the model it came from.
+
+**Uniform scaling leaves argmax alone**, and that is why nothing noticed: 96.89 % either way. `solve_point` maximises the
+point to use the accumulator's headroom, and that multiplies a whole layer by a power of two. Fine for argmax, fatal for
+softmax, because softmax reads differences in nats.
+
+**So the "fitted shift of minus one" I proposed earlier was me walking around this fault.** The correct statement is: the
+export must publish the logits in nats, and the only way to do that is to stop letting `solve_point` set the scale
+alone.
 
 ### Fault 92, and the check that caught it
 
