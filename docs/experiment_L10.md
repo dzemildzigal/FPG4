@@ -85,6 +85,86 @@ up-roundings against the exact expectation. That test costs seconds and it close
 
 `out/l10a_w64_t16_f1d_prtn_mecosr_rng<mode>_mb16_vlog7s05/<dataset>/`
 
+### The measurement, written 2026-12-07
+
+Ten seeds, 10 epochs, the L8 `had0` configuration pinned exactly. The control is the L8 `had0` run, which is `pcg`.
+
+**MNIST, store accuracy and deployed accuracy**
+
+| Arm | Store | sd | Deployed | sd |
+| :--- | -: | -: | -: | -: |
+| `pcg`, numpy PCG64, the control | 97.41 | 0.12 | 97.18 | 0.12 |
+| `lfsr24` | 97.33 | 0.22 | 97.17 | 0.19 |
+| `xs24` | 97.24 | 0.22 | 97.10 | 0.21 |
+| `xs53` | 97.32 | 0.15 | 97.15 | 0.13 |
+| `xs24nm` | 97.45 | 0.15 | 97.28 | 0.17 |
+
+**MNIST-1D, the ruler**
+
+| Arm | Store | sd | Deployed | sd |
+| :--- | -: | -: | -: | -: |
+| `pcg`, the control | 87.08 | 0.51 | 86.01 | 0.46 |
+| `lfsr24` | 87.17 | 0.56 | 86.20 | 0.52 |
+| `xs24` | 87.07 | 0.49 | 86.08 | 0.55 |
+| `xs53` | 86.82 | 0.75 | 85.79 | 0.80 |
+| `xs24nm` | 87.22 | 0.31 | 86.13 | 0.30 |
+
+**No arm fires.** Every arm sits inside one standard deviation of the control on both datasets. The prediction of this
+rung — that the draw is compared once and thrown away, so the source cannot move accuracy — holds on 40 runs per
+dataset.
+
+### The register the fabric actually carries, on the ruler, one seed
+
+`rtl/engine/rng.sv` is a **16-bit** Fibonacci LFSR with the taps `q[15]^q[13]^q[12]^q[10]` and the seed `0xACE1`.
+`bitsrng.py` gained the mode `lfsr16` that reproduces it bit for bit: one shift per draw, the whole 16-bit state is the
+draw, and the zero state reloads the seed exactly as the RTL's lock-up guard does.
+
+Same seed 42, same data, same configuration, 10 epochs:
+
+| Arm | Store | Deployed | Per epoch deployed |
+| :--- | -: | -: | :--- |
+| `pcg`, seed 42 | 87.51 | 86.37 | 75.0 78.8 80.4 81.9 83.3 84.1 85.2 84.7 86.3 86.4 |
+| `lfsr16`, seed 42 | 86.98 | 86.06 | 74.4 77.9 80.9 81.9 83.5 83.9 84.5 85.2 84.9 86.1 |
+
+**The register does not collapse.** It lands 0.31 points below numpy on this seed, which is inside the seed-to-seed
+spread of 0.46, and the two epochs curves differ by under half a point at every epoch. The ten-seed `lfsr24` arm lands
+0.19 points *above* the control, so the family is not biased downward.
+
+### What the draw actually differs in, measured at the draw level
+
+| Property | 16-bit register | 24-bit draw |
+| :--- | :--- | :--- |
+| cycle length | 65,535 states, every non-zero value once | 1.8e19 |
+| mean over a full cycle | exactly 0.5 | 0.5 |
+| flatness, one stream, a million draws | 0.06 sigma | 0.06 sigma |
+| lag-1 autocorrelation, one shift per draw | +0.5000 | +0.4994 |
+| lag-1 at four shifts per draw | +0.0625 | — |
+| lag-1 at eight shifts per draw | +0.0039 | — |
+| block rounding bias, sd against independent draws | 1.157 times | 1.041 times |
+
+The width changes nothing in the distribution. **The lag comes from one shift per draw, and both widths have it.** A
+four-shift draw removes 87 percent of it.
+
+### The two corrections to this record
+
+1. **An earlier statement in this session was wrong and is withdrawn.** It said `xs24nm` collapses to 92.33 with a
+   spread of 5.25. That number came from a glob that read the MNIST and the MNIST-1D files into one pool. Separated,
+   `xs24nm` reaches 97.45 on MNIST and 87.22 on the ruler. No arm collapses.
+2. **The `pcg` per-seed ruler numbers no longer exist on disk.** The control survives only as ten-seed means in
+   `out/L8_tables_20261125_mnist1d.md`. Anything that needs a paired per-seed comparison against numpy must run the
+   control again.
+
+### What this hands to the RTL
+
+| Finding | Consequence |
+| :--- | :--- |
+| `rtl/engine/rng.sv` has **zero instances** in the whole design | no stochastic rounding exists on the fabric today |
+| `rtl/number/payload_quant.sv` rounds to nearest with a sticky bit and takes no draw | the backward payload rule of ADR-034 is unimplemented |
+| the 16-bit register trains as well as numpy | the width is settled: keep the 16-bit register |
+| one shift per draw leaves a lag-1 of 0.5 | spend four shifts per draw in the fabric, or accept 16 percent more rounding noise per block |
+| `python/fixp_train.py` calls `np.random.default_rng` directly at two places | the bit-exact training reference does not use the fabric's generator, so it cannot match the fabric |
+
+
 ## Cost, measured before launch
 
 | Source | Throughput of the generator alone | Extra time over `pcg`, one ruler run |
