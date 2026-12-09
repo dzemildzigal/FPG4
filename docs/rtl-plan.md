@@ -6314,6 +6314,52 @@ softmax, because softmax reads differences in nats.
 export must publish the logits in nats, and the only way to do that is to stop letting `solve_point` set the scale
 alone.
 
+### Two integer chains and one float truth: the board fixture skips a requantisation, and both lose the nats
+
+`fixp_train.forward_int` moves the activation to each layer's point before encoding it, and scales the bias to that point:
+
+```
+p   = solve_point(...)
+ai  = a if p == p_prev else requant(a, p_prev, p)     # the one requantisation between layers
+acc = block_gemm(encode(ai, p), weights at p, p)
+z   = acc + to_acc(b, p)                             # the bias at the SAME point
+```
+
+`model3_board.reference`, which built `want10k.txt` and therefore everything the board was compared against, does
+**neither**. It encodes `y0` at `pp[0]`, hands the codes to `block_gemm` with `pp[1]`, and adds the stored bias raw.
+Measured on 2,000 test images:
+
+| Chain | Points | Logit spread (median) | Accuracy |
+| :--- | :--- | ---: | ---: |
+| float64 | | **22.97 nats** | 96.55 % |
+| `forward_int`, requantised | 52, 60, 62 | **5,356.65 nats** | 95.85 % |
+| `model3_board.reference` | 52, 61, 62 | **10,597.47 nats** | 95.95 % |
+
+Three findings.
+
+**1. The board fixture is the wrong integer chain.** It skips the requantisation, so layer one's activation codes are
+written at point 52 and read at point 61. That doubles the logit scale against the correct chain, and it is the chain
+`want10k.txt` holds. The 120,000 of 120,000 exact comparison is still a true statement about agreement between the
+fabric and Python. It is agreement with the wrong chain.
+
+**2. Even the correct chain runs 233 times wide in nats.** `solve_point` picks the point for the accumulator's headroom,
+so it multiplies a layer by a power of two. 5,356 against 22.97 is **7.9 bits**, and the earlier independent measurement
+of the logit scale (717 and 948) sits in the same place.
+
+**3. Argmax survives all of it**, and that is the only reason none of this was caught. Uniform scaling does not move the
+largest element. Softmax reads differences in nats, so it is the first consumer that fails, and it fails completely: the
+reference refuses every row.
+
+**So `P` is not the deliverable. Two things are:**
+
+| Piece | What it must do |
+| :--- | :--- |
+| `model3_board.reference` | requantise the activation between layers and scale the bias to the layer point, exactly as `forward_int` does. This changes `want10k.txt` and the board comparison must be re-run |
+| the export | publish a **nats point** for the logits, the point at which the integer logits equal the float ones, measured once against the float model. The accumulator point stays as it is for the datapath |
+
+The nats point is a calibration against the **float model**, and that is legitimate: the float model is the reference the
+weights came from. It is not a fit against a loss.
+
 ### Fault 92, and the check that caught it
 
 `check_drivers.py` found **three signals in `softmax_row` driven by two `always_ff` blocks**: `num_q`, `dead_q` and
@@ -6527,6 +6573,52 @@ softmax, because softmax reads differences in nats.
 **So the "fitted shift of minus one" I proposed earlier was me walking around this fault.** The correct statement is: the
 export must publish the logits in nats, and the only way to do that is to stop letting `solve_point` set the scale
 alone.
+
+### Two integer chains and one float truth: the board fixture skips a requantisation, and both lose the nats
+
+`fixp_train.forward_int` moves the activation to each layer's point before encoding it, and scales the bias to that point:
+
+```
+p   = solve_point(...)
+ai  = a if p == p_prev else requant(a, p_prev, p)     # the one requantisation between layers
+acc = block_gemm(encode(ai, p), weights at p, p)
+z   = acc + to_acc(b, p)                             # the bias at the SAME point
+```
+
+`model3_board.reference`, which built `want10k.txt` and therefore everything the board was compared against, does
+**neither**. It encodes `y0` at `pp[0]`, hands the codes to `block_gemm` with `pp[1]`, and adds the stored bias raw.
+Measured on 2,000 test images:
+
+| Chain | Points | Logit spread (median) | Accuracy |
+| :--- | :--- | ---: | ---: |
+| float64 | | **22.97 nats** | 96.55 % |
+| `forward_int`, requantised | 52, 60, 62 | **5,356.65 nats** | 95.85 % |
+| `model3_board.reference` | 52, 61, 62 | **10,597.47 nats** | 95.95 % |
+
+Three findings.
+
+**1. The board fixture is the wrong integer chain.** It skips the requantisation, so layer one's activation codes are
+written at point 52 and read at point 61. That doubles the logit scale against the correct chain, and it is the chain
+`want10k.txt` holds. The 120,000 of 120,000 exact comparison is still a true statement about agreement between the
+fabric and Python. It is agreement with the wrong chain.
+
+**2. Even the correct chain runs 233 times wide in nats.** `solve_point` picks the point for the accumulator's headroom,
+so it multiplies a layer by a power of two. 5,356 against 22.97 is **7.9 bits**, and the earlier independent measurement
+of the logit scale (717 and 948) sits in the same place.
+
+**3. Argmax survives all of it**, and that is the only reason none of this was caught. Uniform scaling does not move the
+largest element. Softmax reads differences in nats, so it is the first consumer that fails, and it fails completely: the
+reference refuses every row.
+
+**So `P` is not the deliverable. Two things are:**
+
+| Piece | What it must do |
+| :--- | :--- |
+| `model3_board.reference` | requantise the activation between layers and scale the bias to the layer point, exactly as `forward_int` does. This changes `want10k.txt` and the board comparison must be re-run |
+| the export | publish a **nats point** for the logits, the point at which the integer logits equal the float ones, measured once against the float model. The accumulator point stays as it is for the datapath |
+
+The nats point is a calibration against the **float model**, and that is legitimate: the float model is the reference the
+weights came from. It is not a fit against a loss.
 
 ### Fault 92, and the check that caught it
 
