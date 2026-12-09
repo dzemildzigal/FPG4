@@ -6241,6 +6241,34 @@ And the instructive part: **the lowest loss is not the right criterion.** The lo
 rises again, because scaling the logits up makes a confident model more confident. Only the recorded number pins the
 scale, which is why the training record is the reference for this and a loss curve is not.
 
+### Which numbers are data and which are decisions
+
+The question is worth pinning, because two of the three look like data and only one of them is.
+
+| Number | Data or decision | Why |
+| :--- | :--- | :--- |
+| the **point** of the logits, `P` | **a decision per run**, computed from the data | `layer_point(sa_codes, sw_codes)` takes the smallest raw exponent sum among the blocks that carry data. The scale codes come from the data's own maxima, so the point moves with a batch, usually by a bit and never per image |
+| the **row spread** of the logits | **data**, per image | a confident image has a wide row and a dead one has none. That is the softmax's input, not its scale |
+| the **block scale inside a layer** | **data**, per block | chosen from `amax`, and it never reaches softmax. Softmax sees sums |
+| the **shift to Q16 nats** | **derived, and only from `P`** | `P - OFFSET + 16`, a constant offset from a number the compiler already has |
+
+**So the scale is not data dependent in the way it looked.** It is one number per layer per run, computed by the same
+rule the training path uses, and the fabric freezes it in a descriptor.
+
+### The export is what is wrong, and my fitted shift hid it
+
+`solve_point` picks the **highest** point where no term truncates. That is a choice made for the accumulator's headroom,
+and it has nothing to do with nats. Measured on the exported store: at its own declared point the median row spread is
+**5,387 nats**, while the same rows at the point the training record implies span **2.59 nats**. A factor of two thousand.
+
+That is why the reference refuses the batch at the store's point. **The export is over scaled, and a fitted shift of
+minus one made the symptom go away without naming the cause.**
+
+**The rule this adds: the logit point is never fitted to a loss.** `export_store.py` must write the last layer's logit
+point, computed with the same `layer_point` rule the training path uses, into the descriptor, and the fabric derives the
+shift by a constant. A shift chosen to reproduce a recorded loss is indistinguishable from a fudge, and the project
+refuses those.
+
 ### What this does to the hotwire's cost
 
 My earlier line "the descriptor already carries the point, no new field" is **withdrawn**. The softmax's input point is
