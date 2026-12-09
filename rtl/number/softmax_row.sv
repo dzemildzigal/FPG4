@@ -55,6 +55,8 @@ module softmax_row
     output logic                 done,          // one clock, the row is in `p` and `dz`
     output logic                 dead,          // the row's exponentials all rounded to zero
     output logic                 tiny_true,     // the true class's exponential rounded to zero
+    output logic [31:0]          loss_q24,      // the cross entropy of the row, in Q24 nats, zero for a dead row
+    output logic [63:0]          loss_sum,      // the running sum, so the host divides once per batch
     output logic [31:0]          rows,          // rows finished since `clr`, a counter for the board
     output logic [31:0]          dead_rows,
     output logic [31:0]          tiny_rows
@@ -65,9 +67,10 @@ module softmax_row
     localparam int NUM_W = S_W + 30;           // e << 30, which is the dividend: 65 bits at sixteen classes
     localparam int K_W  = 32;                  // the exponent count, saturated well below this
     localparam logic [63:0] LOG2E_Q16 = 64'd94548;
+    localparam logic [31:0] LN2_Q24   = 32'd11629080;   // ln(2) in Q24, the reference's constant
 
     // ------------------------------------------------------------------ control
-    typedef enum logic [2:0] {S_IDLE, S_K, S_EXP, S_DIV, S_DZ, S_DONE} st_e;
+    typedef enum logic [2:0] {S_IDLE, S_K, S_EXP, S_DIV, S_DZ, S_LOSS, S_DONE} st_e;
     st_e st;
     int  c;                                    // the class counter, one of these per stage
 
@@ -76,6 +79,12 @@ module softmax_row
     logic [7:0]  target_q, frac_q, batch_shift_q;
     logic [K_W-1:0]    k_q[N];
     logic [S_W-1:0]    s_q;
+    logic [S_W-1:0]    e_tgt_q;               // the exponential of the true class, for the loss
+    logic [31:0]       l_s_q, l_e_q;          // the two logarithms, one clock each
+    logic [31:0]       diff_q, loss_prod;                // log2(s) - log2(e_true), in Q24, at most about 47 octaves
+    logic [55:0]       loss_calc;             // the difference times ln 2
+    logic [31:0]       loss_q, loss_sum_q_hi;
+    logic [63:0]       loss_sum_q;
     logic [NUM_W-1:0]  num_q[N];
     logic              dead_q, tiny_q;
 
@@ -116,7 +125,8 @@ module softmax_row
     logic [M_W-1:0]  rs[N];
     logic [NUM_W-1:0] dq[N];
     logic [NUM_W-1:0] qq[N];
-    logic [M_W-1:0]  den_ext;
+    logic [M_W-1:0]  den_ext, den_q;
+    logic [M_W:0]    df[N];
 
     // THE DEAD ROW SUBSTITUTES A DIVISOR OF ONE, which is what the reference does (`s_safe`). Without it a row whose
     // sum is zero divides zero by zero, and a restoring divider answers an all ones quotient for that: every
@@ -128,6 +138,11 @@ module softmax_row
     generate
         for (gi = 0; gi < N; gi++) begin : g_div
             assign rs[gi] = {r[gi][M_W-2:0], dq[gi][NUM_W-1]};
+            // ONE SUBTRACTOR, NOT A COMPARE AND A SUBTRACTOR. Restoring division asks whether the residual is at least
+            // the divisor, then subtracts it. The subtract answers both questions: the borrow out of one extra bit IS
+            // the compare, and the difference is the new residual. Two thirty seven bit chains in series become one,
+            // and the out of context synthesis had that pairof chains at 9.18 ns from the row sum to the residual.
+            assign df[gi] = {1'b0, rs[gi]} - {1'b0, den_q};
         end
     endgenerate
 
@@ -153,6 +168,47 @@ module softmax_row
         // dz = (p - onehot) >> batch_shift, an ARITHMETIC shift, which floors exactly as the reference's `//` does:
         // for the true class the difference is zero or negative, and Python floors a negative quotient downwards.
         dz_w = p_dz >>> batch_shift_q[4:0];
+    end
+
+    // ------------------------------------------------------------------ the loss logarithm
+    // ONE UNIT, TWO USES. The row sum first, then the true class's exponential. The reference takes `max(e, 1)`, so a
+    // zero exponential is raised to one and the logarithm of a dead row is a number rather than minus infinity.
+    // THE UNIT IS TWO CLOCKS DEEP, so its input is a register in the state machine and not a mux into a long
+    // combinational chain. The first version fed it through a mux selected by the class counter, and the synthesis
+    // measured that whole path at 39.1 ns.
+    logic [63:0] log2_x;
+    logic [31:0] log2_y;
+    always_comb begin
+        log2_x = 64'(den_ext);
+        if ((st == S_LOSS) && (c >= 1)) log2_x = 64'((e_tgt_q == '0) ? S_W'(1) : e_tgt_q);
+    end
+    log2_q24 u_log2 (.clk(clk), .x(log2_x), .y(log2_y));
+
+    // ------------------------------------------------------------------ the loss arithmetic
+    // `LN2_Q24` IS A CONSTANT, SO THE PRODUCT IS NINE SHIFTS AND A TREE OF ADDS. Written as `diff * LN2_Q24` with both
+    // sides sixty four bits wide, synthesise built a full sixty four by sixty four multiplier and the worst path became
+    // 38.5 ns, which is not a timing failure of the design but a wrong expression: the width of a product is the sum of
+    // the widths of its factors. The constant's canonical signed digits are
+    //
+    //     2^24 - 2^22 - 2^20 + 2^17 - 2^15 - 2^12 + 2^9 + 2^5 - 2^3
+    //
+    // which is eight adders of fifty six bits at four levels and costs no multiplier at all.
+    // THE TREE IS TWO CLOCKS. In one clock the nine shift-add terms measured 7.645 ns from the difference register to
+    // the product register, which left 0.355 ns of slack: met, and thin. The terms are paired in the first clock and
+    // the pairs are joined in the second, so each clock holds one level of fifty six bit adds instead of three.
+    logic [55:0] mul_s0, mul_s1, mul_s2, mul_s3, mul_s4;
+    logic [55:0] mul_t0, mul_t1;
+
+    function automatic logic [55:0] sh(input logic [31:0] d, input int n);
+        sh = {24'd0, d} << n;
+    endfunction
+
+    // THE SHIFT AND SHIFT-ADD ONCE MORE, sized by the operands: a sixty four bit difference times a constant that fits
+    // twenty four bits gives fifty six, and the shift by twenty four lands back in thirty one.
+    // NOTHING COMBINATIONAL HERE ANY MORE: the tree is registered stage by stage above, so this is only a name for the
+    // last value, kept so the accumulate below reads the same signal it did before.
+    always_comb begin
+        loss_calc = {32'd0, loss_prod};
     end
 
     // ------------------------------------------------------------------ the counters
@@ -186,6 +242,21 @@ module softmax_row
             rows_q <= '0;
             dead_rows_q <= '0;
             tiny_rows_q <= '0;
+            e_tgt_q <= '0;
+            l_s_q <= '0;
+            l_e_q <= '0;
+            den_q <= '1;
+            diff_q <= '0;
+            loss_prod <= '0;
+            mul_s0 <= '0;
+            mul_s1 <= '0;
+            mul_s2 <= '0;
+            mul_s3 <= '0;
+            mul_s4 <= '0;
+            mul_t0 <= '0;
+            mul_t1 <= '0;
+            loss_q <= '0;
+            loss_sum_q <= '0;
         end else begin
             done <= 1'b0;
             case (st)
@@ -217,6 +288,10 @@ module softmax_row
                 // dividend of each class is written by the block below, so nothing is computed twice.
                 S_EXP: begin
                     s_q <= s_q + S_W'(e_sel);
+                    // THE TRUE CLASS'S EXPONENTIAL, kept because the loss needs its logarithm. The reference takes
+                    // `max(e[target], 1)`, so a zero becomes one and the log stays finite, and the same substitution is
+                    // made at the logarithm's input.
+                    if (c == int'(target_q)) e_tgt_q <= S_W'(e_sel);
                     if (c == N - 1) begin
                         c <= 0;
                         st <= S_DIV;
@@ -235,15 +310,18 @@ module softmax_row
                             qq[i] <= '0;
                             r[i]  <= '0;
                         end
+                        den_q <= den_ext;
                         c <= 1;
                     end else begin
                         for (int i = 0; i < N; i++) begin
-                            if (rs[i] >= den_ext) begin
-                                r[i]  <= rs[i] - den_ext;
-                                qq[i] <= {qq[i][NUM_W-2:0], 1'b1};
-                            end else begin
+                            // The borrow is the top bit of the wider difference: one means the residual was below the
+                            // divisor.
+                            if (df[i][M_W]) begin
                                 r[i]  <= rs[i];
                                 qq[i] <= {qq[i][NUM_W-2:0], 1'b0};
+                            end else begin
+                                r[i]  <= df[i][M_W-1:0];
+                                qq[i] <= {qq[i][NUM_W-2:0], 1'b1};
                             end
                             dq[i] <= {dq[i][NUM_W-2:0], 1'b0};
                         end
@@ -260,20 +338,72 @@ module softmax_row
                     p[c]  <= p_w;
                     dz[c] <= dz_w;
                     if (c == N - 1) begin
-                        c    <= 0;
-                        st   <= S_DONE;
-                        busy <= 1'b0;
-                        done <= 1'b1;
-                        // THE DEAD ROW IS THE ONE WHOSE SUM IS ZERO, and the reference reports it rather than dividing
-                        // by zero. `num_q` holds `e << 30`, so the sum of the dividends is zero exactly when the sum
-                        // of the exponentials is zero.
+                        c  <= 0;
+                        st <= S_LOSS;
+                    end else begin
+                        c <= c + 1;
+                    end
+                end
+                // THREE CLOCKS FOR THE LOSS: the logarithm of the row sum, the logarithm of the true class's
+                // exponential, then the difference times ln 2. One logarithm unit serves both, which is why they are
+                // two clocks and not one.
+                S_LOSS: begin
+                    // TWO CLOCKS PER LOGARITHM, because the unit is pipelined: the input is taken on the edge of the
+                    // clock that drives it and the answer arrives two clocks later. `l_s_q` is therefore latched at
+                    // `c == 2` and `l_e_q` at `c == 3`.
+                    // THE UNIT IS THREE CLOCKS DEEP: the cascade registers, the shifter registers, then the table and
+                    // the interpolation. The answer for an input taken on the edge of clock `k` is on the wire during
+                    // clock `k + 2`, so the two logarithms are latched at `c == 2` and `c == 3`.
+                    // THE UNIT IS SIX CLOCKS DEEP. An input taken on the edge of clock `k` is on `log2_y` during
+                    // clock `k + 6`, so the two logarithms are latched at `c == 6` and `c == 7`.
+                    if (c < 6) begin
+                        c <= c + 1;
+                    end else if (c == 6) begin
+                        l_s_q <= log2_y;
+                        c <= 7;
+                    end else if (c == 7) begin
+                        l_e_q <= log2_y;
+                        c <= 8;
+                    end else if (c == 8) begin
+                        // THE DIFFERENCE GETS ITS OWN CLOCK, so the subtract is not in series with the shift-add of the
+                        // loss below it.
+                        diff_q <= l_s_q - l_e_q;
+                        c <= 9;
+                    end else if (c == 9) begin
+                        // THE FIRST LEVEL OF THE TREE: four pair sums and the one lone term.
+                        mul_s0 <= sh(diff_q, 24) + sh(diff_q, 17);
+                        mul_s1 <= sh(diff_q,  9) + sh(diff_q,  5);
+                        mul_s2 <= sh(diff_q, 22) + sh(diff_q, 20);
+                        mul_s3 <= sh(diff_q, 15) + sh(diff_q, 12);
+                        mul_s4 <= sh(diff_q,  3);
+                        c <= 10;
+                    end else if (c == 10) begin
+                        // THE SECOND LEVEL, then the product. `loss_calc` is the tree's answer shifted back by twenty four.
+                        mul_t0 <= mul_s0 + mul_s1;
+                        mul_t1 <= mul_s2 + mul_s3 + mul_s4;
+                        c <= 11;
+                    end else if (c == 11) begin
+                        // SHIFT IN THE FULL WIDTH, THEN CUT. `32'(mul_t0 - mul_t1) >> 24` cuts the fifty six bit
+                        // product down to thirty two bits FIRST and then shifts twenty four of those away, which keeps
+                        // the low byte and throws the number away. A cast is not a place to widen a shift.
+                        loss_prod <= 32'((mul_t0 - mul_t1) >> 24);
+                        c <= 12;
+                    // THE STEP COUNTER WALKS FORWARD AND EXITS ONCE. Twice in this stage a branch was copied with its
+                    // old target still in it, so the counter walked backwards and the row never finished.
+                    end else begin
+                        // A DEAD ROW REPORTS A LOSS OF ZERO, which is what the reference does, and the row is counted
+                        // so the host can see that it happened.
+                        loss_q     <= dead_q ? 32'd0 : loss_prod;
+                        loss_sum_q <= loss_sum_q + 64'(dead_q ? 32'd0 : loss_prod);
                         dead      <= dead_q;
                         tiny_true <= tiny_q;
                         rows_q      <= rows_q + 32'd1;
                         dead_rows_q <= dead_rows_q + (dead_q ? 32'd1 : 32'd0);
                         tiny_rows_q <= tiny_rows_q + (tiny_q  ? 32'd1 : 32'd0);
-                    end else begin
-                        c <= c + 1;
+                        busy <= 1'b0;
+                        done <= 1'b1;
+                        c    <= 0;
+                        st   <= S_DONE;
                     end
                 end
                 default: st <= S_IDLE;
@@ -309,6 +439,8 @@ module softmax_row
     end
 
     assign rows      = rows_q;
+    assign loss_q24  = loss_q;
+    assign loss_sum  = loss_sum_q;
     assign dead_rows = dead_rows_q;
     assign tiny_rows = tiny_rows_q;
 

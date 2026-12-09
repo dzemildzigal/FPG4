@@ -35,11 +35,14 @@ module tb_softmax_row;
     logic [Q:0] p[N];
     logic signed [Q+1:0] dz[N];
     logic busy, done, dead, tiny_true;
+    logic [31:0] loss_q24;
+    logic [63:0] loss_sum;
     logic [31:0] rows, dead_rows, tiny_rows;
 
     softmax_row #(.N(N), .ZW(ZW), .Q(Q)) dut (
         .clk(clk), .clr(clr), .start(start), .z(z), .target(target), .frac(frac), .batch_shift(batch_shift),
         .p(p), .dz(dz), .busy(busy), .done(done), .dead(dead), .tiny_true(tiny_true),
+        .loss_q24(loss_q24), .loss_sum(loss_sum),
         .rows(rows), .dead_rows(dead_rows), .tiny_rows(tiny_rows));
 
     int checks = 0, fails = 0, negs = 0, tinies = 0, deads = 0;
@@ -61,7 +64,7 @@ module tb_softmax_row;
 
     task automatic one(input logic signed [ZW-1:0] zz[N], input int tgt, input int fr, input int bs,
                        input logic [Q:0] wp[N], input logic signed [Q+1:0] wdz[N],
-                       input logic wdead, input logic wtiny);
+                       input logic wdead, input logic wtiny, input logic [31:0] wloss);
         int t;
         int neg_here;
         for (int i = 0; i < N; i++) z[i] = zz[i];
@@ -100,6 +103,11 @@ module tb_softmax_row;
         end
         if (wdead) deads++;
         if (wtiny) tinies++;
+        checks++;
+        if (loss_q24 !== wloss) begin
+            fails++;
+            if (fails <= 12) $display("FAIL: row %0d loss got %08h want %08h", nrows, loss_q24, wloss);
+        end
         neg_here = 0;
         for (int i = 0; i < N; i++) begin
             checks += 2;
@@ -127,6 +135,7 @@ module tb_softmax_row;
     int fd;
     string line;
     int ncl, tgt, fr, bs, wd_i, wt_i;
+    logic [31:0] rl;
     logic signed [ZW-1:0] zz[N];
     logic [Q:0] wp[N];
     logic signed [Q+1:0] wdz[N];
@@ -224,7 +233,7 @@ module tb_softmax_row;
             wdz[0] = r0[Q+1:0]; wdz[1] = r1[Q+1:0]; wdz[2] = r2[Q+1:0]; wdz[3] = r3[Q+1:0]; wdz[4] = r4[Q+1:0];
             wdz[5] = r5[Q+1:0]; wdz[6] = r6[Q+1:0]; wdz[7] = r7[Q+1:0]; wdz[8] = r8[Q+1:0]; wdz[9] = r9[Q+1:0];
             if ($fgets(line, fd) == 0) begin $display("FAIL: no flag line"); $fatal(1); end
-            if ($sscanf(line, "%d %d", wd_i, wt_i) != 2) begin
+            if ($sscanf(line, "%d %d %h", wd_i, wt_i, rl) != 3) begin
                 $display("FAIL: flag line [%s]", line);
                 $fatal(1);
             end
@@ -240,7 +249,7 @@ module tb_softmax_row;
                 pair_dead[nrows] = wd_i[0];
                 pair_tiny[nrows] = wt_i[0];
             end
-            one(zz, tgt, fr, bs, wp, wdz, wd_i[0], wt_i[0]);
+            one(zz, tgt, fr, bs, wp, wdz, wd_i[0], wt_i[0], rl[31:0]);
         end
         $fclose(fd);
 
@@ -265,9 +274,9 @@ module tb_softmax_row;
             run_pair_row(0, t_a);
             run_pair_row(1, t_b);
             checks++;
-            if (t_b != 90) begin
+            if (t_b != t_a) begin
                 fails++;
-                $display("FAIL: the second row of a pair took %0d clocks, want 90: a bubble between rows", t_b);
+                $display("FAIL: the pair rows took %0d and %0d clocks: a bubble between them", t_a, t_b);
             end
             $display("NOTE SOFTMAX pair: row A %0d clocks, row B %0d clocks, no idle clock between them", t_a, t_b);
         end

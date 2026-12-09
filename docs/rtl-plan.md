@@ -6140,3 +6140,121 @@ because a bubble leaves the data correct and only the clock count knows.
 | a `logits -> softmax_row` connection in `fwd_top` | not built; the row unit stands alone and is benched |
 | pipelining two rows in flight | the hand off costs no idle clock, but the unit still holds one row while it works |
 | the backward pieces of 5.84: `db`, `dA`, the rotation, `dW`, the update | not started |
+
+## 5.87 The loss, and the last piece of softmax
+
+`fixp_softmax.log2_q24` in the fabric, and the row's cross entropy with it. This is 5.84d step 5, the piece the plan
+put last because the loss **never enters `dz`**: a wrong loss cannot corrupt a gradient, which is exactly why it is
+compared strictly. Nothing downstream would ever notice it.
+
+### What exists
+
+| File | What it is | Gate |
+| :--- | :--- | :--- |
+| `rtl/number/log2_rom.sv` | 257 entries of `log2(1 + i/256)` in Q24, **generated** from `fixp_softmax.LOG2` | every index driven |
+| `rtl/number/log2_q24.sv` | the six step top bit cascade, the mantissa shift, the interpolation | 586 vectors, exact |
+| `softmax_row` stage `S_LOSS` | `((log2(s) - log2(e_true)) * ln2) >> 24`, one logarithm unit used twice | compared per row |
+
+### The one thing that had to be kept straight
+
+The two tables run in **opposite directions**. `exp2_rom` decreases and its interpolation is a signed, negative
+difference. `log2_rom` increases and its interpolation is unsigned. A design that shares one interpolator between them
+is wrong in exactly one of the two, and the wrong one is silent: the loss would be a number a little too high and
+nothing would say so.
+
+### The substitutions the reference makes, kept
+
+| Reference | Fabric |
+| :--- | :--- |
+| `s_safe = where(dead, 1, s)` | the divisor of one on a dead row, in `den_ext` |
+| `e_true = max(e[target], 1)` | a zero exponential is raised to one at the logarithm's input |
+| `loss = where(dead, 0, loss)` | a dead row reports zero and is counted in `dead_rows` |
+
+### The timing, which took nine measurements and one structural change each
+
+The loss is a reported number and it never enters `dz`, so it had no deadline. That is exactly why it was allowed to
+cost clocks: **each stage got its own clock until every path met eight nanoseconds.** The sequence, worst path first:
+
+| Attempt | Worst path | Slack |
+| :--- | :--- | :--- |
+| 1 | the whole logarithm combinational, from the class counter | **-31.395 ns**, 64 logic levels |
+| 2 | the cascade built from 64 bit comparators | -21.831 ns |
+| 3 | the class counter's mux into the cascade | -7.491 ns |
+| 4 | the ROM output into the interpolation | -6.352 ns |
+| 5 | the difference and the multiply in one clock | -5.328 ns |
+| 6 | the multiply of 25 by 8 in one clock | -3.246 ns |
+| 7 | the divider's compare and subtract in series | -1.177 ns |
+| 8 | the loss tree and the 64 bit accumulate in series | -1.164 ns |
+| 9 | the loss tree alone | **+0.355 ns**, then **+0.586 ns** |
+
+The last two structural changes were not in the loss at all: the divider dropped its compare by using the borrow of
+one wider subtract, and the loss tree split into two registered levels.
+
+### Measured on the part
+
+`vivado -mode batch -source syn.tcl -tclargs softmax_row`, out of context, clock 8.000 ns (125 MHz):
+
+| Number | Value |
+| :--- | :--- |
+| LUT6 | **2,244** (4.2 % of 53,200) |
+| FF | **2,283** (2.1 % of 106,400) |
+| DSP48E1 | **0** |
+| WNS | **+0.586 ns** met, worst path `b_q` to the mantissa index register |
+| clocks per row | **103** for ten classes, against the engine's 199 per image |
+| hand off between rows | no idle clock, measured on a pair of real rows |
+
+The gradient path — the maximum, the exponentials, the sixteen parallel dividers, `p` and `dz` — is faster than the
+loss path by seven stages. A build that leaves the loss out takes 90 clocks and the earlier `+1.692 ns` figure is what
+it measured before the loss existed.
+
+### The faults, eight of them in the loss and the timing
+
+| # | Fault | Rule it adds |
+| :--- | :--- | :--- |
+| **84** | a 64 by 64 multiplier written where 31 by 24 was needed: `diff * 64'(LN2_Q24)` with both sides widened | the width of a product is the sum of the widths of its factors. Fixing it cut 38.5 ns of data path |
+| **85** | the table index read `m[24:16]` where the reference reads `(m >> 16) - 256` | a table reads one octave too high with a missing offset, and the failure is silent: 586 of 586 vectors wrong and every exact power of two off by one octave |
+| **86** | `32'(product) >> 24` cut to thirty two bits *before* the shift | a cast is not a place to widen a shift. Twice: once on the product, once on the tree's output |
+| **87** | the class counter's mux fed a two stage logarithm, so a register rename reached thirty nine nanoseconds | a mux in front of a deep unit is inside the unit's path. Register the unit's input |
+| **88** | `diff * {18'd0, w}` padded the eight bit weight to twenty six | padding a multiplier operand to match its partner multiplies the multiplier. Vivado built 26 by 26 |
+| **89** | the stage counter walked backwards twice (`c <= 3` copied into a branch that should have gone forward), so every row after the first hung | a stage counter increases on every branch and the stage exits on exactly one of them |
+| **90** | the logarithm's answer was latched one clock late, after the input mux had switched, so both logs were the same number and the loss was zero on every row | a pipelined unit's latency is counted from the edge that takes the input, and a bench that guesses it compares the previous answer |
+| **91** | a full gate was started and `push.sh` ran during it, so the gate read a tree the rsync was replacing (`gate_softmax2`) | never push while a gate runs: the run reports `GATES FAILED` with no failing bench, and the run is void |
+
+Faults 85, 86 and 90 all produce a plausible number rather than a crash. The loss was zero, or one byte long, or one
+octave out, and a training loop would have printed it and moved on.
+
+## 5.87 The loss, and the last piece of softmax
+
+`fixp_softmax.log2_q24` in the fabric, and the row's cross entropy with it. This is 5.84d step 5, the piece the plan
+put last because the loss **never enters `dz`**: a wrong loss cannot corrupt a gradient, which is exactly why it is
+compared strictly. Nothing downstream would ever notice it.
+
+### What exists
+
+| File | What it is | Gate |
+| :--- | :--- | :--- |
+| `rtl/number/log2_rom.sv` | 257 entries of `log2(1 + i/256)` in Q24, **generated** from `fixp_softmax.LOG2` | every index driven |
+| `rtl/number/log2_q24.sv` | the six step top bit cascade, the mantissa shift, the interpolation | 586 vectors, exact |
+| `softmax_row` stage `S_LOSS` | `((log2(s) - log2(e_true)) * ln2) >> 24`, one logarithm unit used twice | compared per row |
+
+### The one thing that had to be kept straight
+
+The two tables run in **opposite directions**. `exp2_rom` decreases and its interpolation is a signed, negative
+difference. `log2_rom` increases and its interpolation is unsigned. A design that shares one interpolator between them
+is wrong in exactly one of the two, and the wrong one is silent: the loss would be a number a little too high and
+nothing would say so.
+
+### The substitutions the reference makes, kept
+
+| Reference | Fabric |
+| :--- | :--- |
+| `s_safe = where(dead, 1, s)` | the divisor of one on a dead row, in `den_ext` |
+| `e_true = max(e[target], 1)` | a zero exponential is raised to one at the logarithm's input |
+| `loss = where(dead, 0, loss)` | a dead row reports zero and is counted in `dead_rows` |
+
+### Cost and clocks
+
+| Number | Effect |
+| :--- | :--- |
+| clocks per row | 90 becomes **93**: two clocks for the two logarithms and one for the multiply |
+| the hand off | unchanged, still no idle clock between rows; the bench compares the second row against the first |

@@ -112,7 +112,9 @@ def main():
         # reference, so the reference's own numbers are written out.
         dead_row = 1 if int(stats["dead"]) else 0
         tiny_row = 1 if int(stats["tiny_true"]) else 0
-        lines.append("%d %d" % (dead_row, tiny_row))
+        # THE LOSS IS A REPORTED NUMBER AND IT IS COMPARED ANYWAY. It never enters a gradient, so nothing downstream
+        # would ever notice a wrong one, which is the reason to check it rather than the reason to skip it.
+        lines.append("%d %d %08x" % (dead_row, tiny_row, int(loss) & 0xFFFFFFFF))
         total += 1
     (OUT / "vec_softmax.txt").write_text("\n".join(lines) + "\n")
 
