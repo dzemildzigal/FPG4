@@ -61,7 +61,8 @@ module enc_block
     output scale_t                  scale,      // the scale code of the block
     output logic                    clip,       // 1 when any value was above six scale units
     output logic                    nan,        // 1 when the scale code is the NaN code, which cannot happen here
-    output logic                    done        // 1 for one clock, the block is ready
+    output logic                    done,       // 1 for one clock, the block is ready
+    output logic [16*QUNITS-1:0]    draw_dbg    // the draws the quantisers hold, one per quantiser
 );
 
     localparam int unsigned STEPS = LANES / QUNITS;   // clocks of quantising
@@ -166,6 +167,14 @@ module enc_block
     logic     pclip[QUNITS], pnan[QUNITS], pq_valid[QUNITS];
     logic [15:0] qdraw[QUNITS];
 
+    // THE DRAWS ON A PORT, BECAUSE A BENCH MUST NOT REACH INTO A GENERATE BRANCH. XSim refuses a hierarchical name
+    // through a generate `if` ("g_draw is not declared under prefix g_quant"), and a probe that names internal
+    // structure is a probe that breaks on the next rewrite of the structure. One packed port, no cost when STOCH is
+    // off, and the board can read the same number later.
+    always_comb begin
+        for (int k = 0; k < QUNITS; k++) draw_dbg[16*k +: 16] = qdraw[k];
+    end
+
     genvar q;
     generate
         for (q = 0; q < QUNITS; q++) begin : g_quant
@@ -173,8 +182,13 @@ module enc_block
             // register at all: synthesis prunes it, and the quantiser takes a zero draw which its own STOCH parameter
             // makes irrelevant.
             if (STOCH) begin : g_draw
+                // THE ENABLE IS `pv`, ONE CLOCK BEFORE `pv_d`, AND THAT IS NOT A STYLE CHOICE. A register that
+                // advances on the same clock its value is read gives the value from BEFORE the advance, so the first
+                // value of every run would take the load value instead of the first draw and the whole stream would
+                // sit one step behind Python. The bench measured exactly that: six f f six, the seed, where the
+                // reference had its advance.
                 rng #(.STEP(STEP)) u_rng (
-                    .clk(clk), .clr(clr), .seed(seed_bus[16*q +: 16]), .en(pv_d), .q(qdraw[q]));
+                    .clk(clk), .clr(clr), .seed(seed_bus[16*q +: 16]), .en(pv), .q(qdraw[q]));
             end else begin : g_nodraw
                 assign qdraw[q] = 16'd0;
             end

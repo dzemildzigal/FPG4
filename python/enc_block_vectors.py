@@ -101,7 +101,83 @@ def main(fmt, out_path, points, rng):
         raise SystemExit("enc_block_vectors: not enough all zero blocks")
 
 
+def stochastic(fmt, out_path, points, rng, run_seed, tag, qunits):
+    """The same blocks, rounded STOCHASTICALLY, with the draws the fabric will make.
+
+    THE DRAW ORDER IS THE THING UNDER TEST, so the draws come from `bitsrng.BitsRNG` in `lfsr16` mode with
+    `lanes = qunits`, which is the model of the hardware: one register per quantiser, and value `i` takes register
+    `i mod qunits`. The bench builds the same registers from the same seeds and the two sides must agree on every
+    payload of every block. Accuracy cannot see a wrong order; this can.
+
+    THE SEEDS GO INTO THE FILE because the bench has to write them into the block's seed bus. They are read off the
+    generator BEFORE the first draw, which is the only moment the state holds the load value.
+
+    THE SCALE IS STILL THE NEAREST PATH. Only the payload rule is stochastic, which is what ADR-034 says: scale
+    nearest on the forward and backward passes, payload nearest forward and stochastic backward.
+    """
+    import bitsrng
+    from payload_quant_vectors import expect_sr
+
+    # A FRESH STREAM FOR EVERY BLOCK, and the first version of this function did not do that. It built one stream for
+    # the whole file and the bench cleared the block between blocks, so the block restarted at the seeds and the file
+    # did not: block zero passed and every block after it failed by three or four codes, which looks like a rounding
+    # fault and is a file fault. The block takes one `clr` per block here, so the file must take one stream per block.
+    g = bitsrng.BitsRNG(seed=[run_seed, tag], mode="lfsr16", lanes=qunits)
+    seeds = [int(x) for x in g.state]
+    assert seeds != [], "no seeds"
+    del g
+
+    rows = []
+    for p_exp in points:
+        for up in (0, 1):
+            for shift in (10, 20, 26, 30, 34, 38, 42, 46):
+                rows.append((p_exp, up, [rng.randrange(-(1 << shift), (1 << shift) + 1) for _ in range(BLOCK)]))
+            rows.append((p_exp, up, [0] * BLOCK))
+            rows.append((p_exp, up, [MAX, MIN, 0, 1, -1, MAX, MIN, 0, 1, -1, MAX, MIN, 0, 1, MAX, MIN]))
+            base = 1 << (min(p_exp, 47) - 4)
+            for k in (0, 1, 2):
+                vals = [0] * BLOCK
+                vals[0] = base + (base >> 4) * (k + 1)
+                vals[1] = -base
+                rows.append((p_exp, up, vals))
+
+    up_codes = 0
+    total = 0
+    with open(out_path, "w") as f:
+        f.write("// vec_enc_sr: blocks rounded stochastically, from enc_block_vectors.py\n")
+        f.write("// header: seed per quantiser, then one line per block\n")
+        f.write("%s\n" % " ".join("%04x" % x for x in seeds))
+        for p_exp, up, vals in rows:
+            g = bitsrng.BitsRNG(seed=[run_seed, tag], mode="lfsr16", lanes=qunits)
+            sc, _nearest, clip = one_block(vals, p_exp, up, fmt)
+            draws = [int(round(x * 65536)) & 0xFFFF for x in g.random(BLOCK)]
+            codes = []
+            for i, x in enumerate(vals):
+                c, _cl, _nan = expect_sr(x, sc, fmt, p_exp, draws[i])
+                codes.append(c)
+            # THE BENCH MUST PROVE THE DRAW CHANGED SOMETHING. If every stochastic code equalled the nearest code the
+            # block could ignore its draw entirely and still pass, so the file counts the differences and refuses to
+            # be written if there are none.
+            up_codes += sum(1 for a, b in zip(codes, _nearest) if a != b)
+            total += BLOCK
+            # THE DRAWS GO INTO THE FILE. Without them a mismatch says only "a code is wrong", and the difference
+            # between a wrong draw and a wrong rounding rule is the difference between reading the register and
+            # reading the compare. With them the bench checks the SEQUENCE itself, which is the assignment order.
+            f.write("%d %d %s %02x %s %s %d\n"
+                    % (p_exp, up, " ".join(hexs(x) for x in vals), sc,
+                       " ".join("%x" % c for c in codes),
+                       " ".join("%04x" % d for d in draws), clip))
+    print("%-10s %4d stochastic blocks, %d of %d codes moved off the nearest code -> %s"
+          % (fmt, len(rows), up_codes, total, out_path))
+    if up_codes < 100:
+        raise SystemExit("enc_block_vectors: only %d codes moved, the draw is not doing anything" % up_codes)
+
+
 if __name__ == "__main__":
     rng = random.Random(11)
     main(F.FMT, "../rtl/tb/vec_enc_block.txt", (40, 44, 62, 24), rng)
     main("UE5M3", "../rtl/tb/vec_enc_block_ue5m3.txt", (24, 28, 46, 12), rng)
+    # A FRESH STREAM PER FILE, so the two runs do not share draws. The seeds are Python's own derivation for the
+    # backward pass, `[run_seed, tag]` with tag one, and there are as many registers as the block has quantisers.
+    stochastic(F.FMT, "../rtl/tb/vec_enc_sr_UE6M2.txt", (40, 44, 62, 24), random.Random(12), 4242, 1, 2)
+    stochastic("UE5M3", "../rtl/tb/vec_enc_sr_UE5M3.txt", (24, 28, 46, 12), random.Random(13), 4343, 1, 2)

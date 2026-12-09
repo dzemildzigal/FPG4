@@ -5844,3 +5844,44 @@ ladder ran, rather than against a second reading of the same document.
 | `stoch` and the seed table in `axil_regs` | not built |
 | the backward path itself: `dx = W dy`, `dW = dy x` | not built |
 | error compensation into `m` | not built, and it carries 9.88 of the 10.72 points |
+
+## 5.83 The assignment order, and the fault it found on its first honest run
+
+Step one of the backward pass, done before any backward RTL exists: prove that quantiser `i` uses register `i`, and
+that each register advances exactly once per value it handles. Nothing else in the design can see this. A swapped
+order draws uniformly, trains normally, lands inside the seed spread, and loses only bit identity — which is the
+single instrument that finds a backward pass bug.
+
+### What is in the gate
+
+| Piece | Number |
+| :--- | :--- |
+| `rtl/tb/tb_enc_sr.sv`, two instances | 104 blocks × 36 checks each, both scale formats |
+| vector files `vec_enc_sr_UE6M2.txt`, `vec_enc_sr_UE5M3.txt` | one line per block: values, scale, sixteen codes, sixteen draws, clip |
+| `python/enc_block_vectors.py : stochastic()` | reference is `bitsrng.BitsRNG` in `lfsr16` mode with `lanes = 2` plus `payload_quant_vectors.expect_sr` |
+| gate | **33 benches** |
+
+The bench compares the sixteen payloads, the scale, the clip flag, the NaN flag, **and the sixteen draws read off a
+port**, so a mismatch names whether the register or the compare is wrong. `draw_dbg` is a new packed output of
+`enc_block`: one number per quantiser, no cost when `STOCH` is off, and the same number the board can read later.
+
+### The four faults
+
+| # | Fault | Rule it adds |
+| :--- | :--- | :--- |
+| 73 | the generator ran one draw stream across the whole file while the block reloads its registers on every `clr` | a fixture must restart where the design restarts. The signature was **block zero clean, every block after it red**, which reads like a rounding fault and is a fixture fault |
+| 74 | the bench reached into a generate branch by hierarchical name, and XSim refuses a name through a generate `if` | a probe must not name internal structure: it breaks on the next rewrite. Give the block a debug port |
+| **75** | **`en = pv_d` advanced the register on the same clock the quantiser read it, so the first value of every run took the load value and the whole stream sat one step behind Python** | **a register that advances on the same clock its value is read gives the pre-advance value. Drive the enable one clock before the consumer** |
+| 76 | the bench counted one value per `pv_d` pulse when the block quantises `QUNITS` per pulse, then indexed `obs_n*QU + k` and added `QU` as well | check the instrument against the thing it measures before believing its verdict: it was wrong in the same direction as the fault it was hunting |
+
+Fault 75 is the one that matters. The measurement: the block produced `6ff6 3f62` — its own seeds — where the
+reference had `dfec 7ec5`, one advance in. Every subsequent draw was one state behind, and the trained number would
+have been fine, which is the whole reason the bench exists.
+
+### The state now
+
+| Piece | State |
+| :--- | :--- |
+| draw order, both formats, both formats' clip paths | **proven**, 7,488 checks |
+| `STOCH = 0` inference path | unchanged, proven by the full gate |
+| backward pass | not started, and the exploration plan is agreed before the first line |
