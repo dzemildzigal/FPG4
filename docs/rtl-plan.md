@@ -6214,19 +6214,39 @@ would cut that to 68 bits and save 0.06 % of the run. There is no case where it 
 | `target` and `batch_shift` | two register fields | to build |
 | a decode path for FP4 input | a 4 by 3 multiplier, one common shift, a sign, and a bench against `fixp.decode` | **not built, and not needed** |
 
-### The scale convention is the first thing to prove, and it is not settled
+### The softmax input scale, measured, and my three wrong guesses
 
-Three numbers disagree about where this fixture's logits sit:
+The sum is an integer at a point `P`. In Q16 nats it is `shift_rn(z, P - OFFSET + 16)`. Three candidates were tried and
+**all three are wrong**:
 
-| Source | Number |
-| :--- | :--- |
-| the descriptor's `p_exp` for layer two | **62** |
-| `fixp_train.gemm_point` for layer two's output | **64** |
-| the shift that makes a row physically sensible | **0**, which reads the integers as Q16 nats and gives a 5.30 nat spread |
+| Candidate shift | Where it came from | What it does |
+| :--- | :--- | :--- |
+| **+10** | the store's own `p_exp` for layer two, 62, minus OFFSET 68 plus 16 | **the reference refuses the whole batch**: median row spread 5,387 nats, and some rows pass its 11,300 nat guard |
+| **+11 or +12** | `fixp_train.gemm_point`, which is data dependent and returned 63 for 1,000 images and 64 for 2,000 | the same refusal, at double the spread |
+| **0** | a throwaway I used in the FP4 probe so the row would look sane | accepted, and meaningless |
 
-All three cannot be right. So the first build step is a **join bench** that takes one image's ten sums and the Python
-`zq` for the same image and proves the shift. This is the rule about a contract needing a bench at the join, at the
-consumer's size, and it is the cheapest place to be wrong.
+**The right one comes from the training contract and not from a scale argument.** The ladder ran this exact model, seed 42,
+and recorded its loss: `out/fixp_train_mnist_s42.json` holds `loss_last` **17,053,918 in Q24 = 1.0165 nats**. Sweeping the
+shift on 2,000 test images:
+
+| shift | -2 | **-1** | 0 | +1 | +2 |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| loss, nats | 1.6094 | **1.0901** | 0.5085 | 0.1901 | 0.1417 |
+| accuracy | 95.95 % | 95.95 % | 95.95 % | 95.95 % | 95.95 % |
+
+**Shift minus one is the answer.** The ladder's 1.0165 nats is a *training* figure and 1.0901 is the *test* figure on the
+same model, and test loss sits slightly above train loss. Two rows either side are off by more than 50 %.
+
+And the instructive part: **the lowest loss is not the right criterion.** The loss falls to 0.1417 nats at shift +2 and
+rises again, because scaling the logits up makes a confident model more confident. Only the recorded number pins the
+scale, which is why the training record is the reference for this and a loss curve is not.
+
+### What this does to the hotwire's cost
+
+My earlier line "the descriptor already carries the point, no new field" is **withdrawn**. The softmax's input point is
+not `p_exp` and not derivable from it: the store says 62, the measurement says the equivalent of 51 or 52. So the
+exporter must write the softmax input point into the descriptor as its own number, which fits because word two's bits 31
+to 9 are unused and `desc_ram` already stores all ninety six bits.
 
 ### Fault 92, and the check that caught it
 
