@@ -5986,3 +5986,58 @@ and then merging. Each stage still gets its own vectors, inside one bench.
 34 benches print `PASS`, zero failures, `GATES DONE`. Board path per image: arithmetic 881.0, idle 255.6, no
 request 249.6, ring wait 3.0. Store: highest address 63, 48 writes. The stochastic draw path and the draw order are
 proven in both scale formats.
+
+## 5.85 The exponential unit of softmax, and a shift that shifted nothing
+
+Build step 1 of 5.84d, the piece that decides `dz` and therefore starts the whole training chain.
+
+### What is in silicon now
+
+| Piece | File | Gate |
+| :--- | :--- | :--- |
+| the 257 entry table | `rtl/number/exp2_rom.sv`, **generated** by `python/exp2_vectors.py` from `fixp_softmax.EXP2` | every entry driven at its own index |
+| the interpolating exponential | `rtl/number/exp2_neg.sv` | 942 vectors, 0 failures |
+| reference | `fixp_softmax.exp_neg`, exact integer, the function the ladder ran | `python/tests/test_fixp_softmax.py` already gates it against float |
+
+**The table has one owner.** The generator copies `fixp_softmax.EXP2` into a `case` statement, so the fabric and the
+reference cannot disagree about an entry. The ROM carries 257 entries and a nine bit index because the interpolator
+reads `i + 1` at `i = 255`, and an eight bit index there would wrap to entry zero and answer `2^0` where the truth is
+`2^-1`.
+
+### What the arithmetic is
+
+```
+k = (-d) * 94548 >> frac          the caller does this, one constant multiply and a shift
+whole = k >> 16                    the octave
+hi = k[15:8], w = k[7:0]           the table index and the weight inside one step
+e = (EXP2[hi] + ((EXP2[hi+1] - EXP2[hi]) * w >>> 8)) >> whole, zero above 32 octaves
+```
+
+The difference is **signed** and the shift **floors**, because the table decreases and the reference uses an
+arithmetic shift of a negative number. A version that rounded moved the answer by one unit at some weights and not
+others, which is why the vectors cover weight 0, 1, 2, 3, 128, 252, 253, 254 and 255 at nine different indices.
+
+### The fault
+
+| # | Fault | Rule it adds |
+| :--- | :--- | :--- |
+| **77** | `interp >> whole[4:0]` — at `whole = 32` that slice holds **zero**, because thirty two does not fit in five bits, so the largest legal shift became a shift by nothing and every vector at the limit returned the unshifted value | a shift count must be wide enough for every value the guard admits, or the shift must happen in a container wider than the largest shift. The first failure message was `k=00200000 got 40000000 want 00000000`: the full scale where the truth was zero |
+
+The guard allowed `whole` up to 32 inclusive and the slice held five bits. Both were written in the same line and both
+looked right. The bench found it because the vector set contains the boundary itself, not a value near it.
+
+### One process note
+
+`board/check_instances.py` failed the build with `fwd_engine.sv:704 u_enc of enc_block does not name: seed_bus,
+draw_dbg` on the first run after the ports were added. That is the checker doing its job: a port added to a module has
+to be named at every instance in the design, including the one that ties it off. `fwd_engine` now ties `seed_bus` to
+zero and captures `draw_dbg`, with the reason written at the line.
+
+### Next in 5.84d
+
+| Step | Piece | Needs |
+| :--- | :--- | :--- |
+| 1 remainder | the row maximum and the constant multiply by 94548 | a 16 way maximum exists; the multiply is a shift and add |
+| 2 | the row sum and the reciprocal | **the one unmeasured cost**: `s` reaches `10 * 2^30`, a 34 bit divisor. Measure the restoring divider against a normalise plus reciprocal table before choosing |
+| 3 | `dz = p - onehot`, the divide by the batch | exact integer operations only |
+| 4 | the loss and the `log2` table | reported only, never in the gradient |

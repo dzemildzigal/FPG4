@@ -702,10 +702,15 @@ module fwd_engine
     scale_t   enc_scale_now;
     logic     enc_clip_now;
 
+    // THE DRAW AND ITS SEED ARE TIED OFF HERE, because this engine is the inference path and it never draws. The
+    // stochastic build turns them into real ports and this connection becomes a run header field; until then a
+    // constant makes the choice visible at the one place that has to change.
+    logic [2*16-1:0] enc_draws;
     enc_block #(.FMT(FMT), .LANES(BLOCK)) u_enc (
-        .clk(clk), .clr(clr), .p_exp(w_p_exp[slot]), .start(col_start), .up(w_enc_up[slot]), .v(col_q), .vs(col_qs),
+        .clk(clk), .clr(clr), .seed_bus(32'd0), .p_exp(w_p_exp[slot]), .start(col_start), .up(w_enc_up[slot]),
+        .v(col_q), .vs(col_qs),
         .amax(col_amax), .amax_ok(col_amax_ok), .amax_take(enc_amax_take),
-        .p(enc_p), .scale(enc_scale_now), .clip(enc_clip_now), .nan(), .done(enc_done));
+        .p(enc_p), .scale(enc_scale_now), .clip(enc_clip_now), .nan(), .done(enc_done), .draw_dbg(enc_draws));
 
     // THE BLOCK IS HELD UNTIL IT LANDS. `enc_done` latches the encoder's answer and raises `enc_pend`. `enc_we` clears
     // the pend and advances the address, so a block is written exactly once and the next one goes to the next address.
