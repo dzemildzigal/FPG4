@@ -5945,21 +5945,43 @@ continual learning — needs a normalised output and a loss gradient. The backwa
 `p - onehot`. A host that supplies `dz` would put the largest missing piece outside the fabric and hide it behind a
 working demonstration, so this repository does not take that route.
 
-### 5.84c The order of work from here
+### 5.84c The order of work, one level up: the ten pieces
 
-| Order | Piece | Gate |
+**THE FIRST VERSION OF THIS SECTION MIXED TWO LEVELS.** It listed softmax's internal build steps beside the backward
+pieces, so `exp_neg` appeared as a sibling of `dW`. It is not: `exp_neg` is a child of softmax, and softmax is one row
+of the table in 5.84. The two axes are separated here: 5.84c orders the PIECES, 5.84d orders the work INSIDE the
+first piece.
+
+| Order | Piece from 5.84 | Why here |
 | :--- | :--- | :--- |
-| 1 | `exp_neg`: the 257 entry table, the interpolation, the octave shift, against `fixp_softmax.exp_neg` | vectors from the reference, every table entry and every interpolation weight |
-| 2 | the row maximum and the `log2e` constant multiply, against steps 1 and 2 of `softmax_ce_int` | vectors at several `frac` values, including `frac = 16` |
-| 3 | the reciprocal and `p = e * 2^30 / s` | the candidate measured first, then benched |
-| 4 | `dz` and the `onehot` subtract, then the whole row against `softmax_ce_int` | one bench at the consumer's size, a whole row |
-| 5 | `loss` and the log2 table | reported only, last |
-| 6 | then the backward pieces of the table above, in the order `db`, `dA`, the rotation, `dW` | one bench each, against Python, on real blocks |
+| 1 | softmax and `dz` | `dz` starts the whole chain; five build steps, ordered in 5.84d |
+| 2 | `db`, the exact column sum | no encoder, no draw, no scale code: the cheapest piece and it proves the accumulator path on real data |
+| 3 | `dA = dZ W^T` | the forward pass's output shape, so no new accumulator; it exercises the transposed store read, which is the unmeasured question of 5.84 |
+| 4 | the Hadamard rotation | exact arithmetic, no rounding and no draw, so a fault here is a wiring fault and nothing else |
+| 5 | `dW = A^T dZ` | last, because it is the only new accumulator geometry: 256 sums per tile |
+| 6 | the update run and the injection | last of all, because it writes the store and every piece above must already be bit exact |
 
-Order 6 is provisional: it is the order that proves the cheapest pieces first and puts the 256 accumulator tile
-last. `db` and `dA` reuse shapes the fabric already has.
+The rule behind the order: each step proves the input of the next one. `dA` before the rotation, because the rotation
+sits after `dA` in the reference. `dW` after `db`, because both are sums over the batch axis and the smaller one
+proves the axis first.
 
-### 5.84d The state of the gate when this was written
+### 5.84d Inside softmax: five build steps, and why they are not five modules
+
+The ten steps of 5.84a are the reference function's own decomposition. They are not ten pieces of hardware.
+
+| Build step | Softmax steps of 5.84a | The hardware | The gate |
+| :--- | :--- | :--- | :--- |
+| 1 | 1 and 2: the row maximum, then `k = ((-d) * 94548) >> frac` | a 16 way maximum, an exact subtract, a constant multiply by 94548 and a shift | vectors at two `frac` values, including 16 |
+| 2 | 3, 4, 5: the octave split, the 257 entry table, the interpolation, the octave shift | **one unit**: a shifter, a table read, an 8 by 31 multiply, an add, a barrel shift | every table entry, every interpolation weight at 0, 1, 128 and 255, and every octave boundary |
+| 3 | 6 and 7: the row sum, then `p = (e << 30) / s` | `block_sum16` plus the reciprocal, chosen by measurement | a whole row, ten classes |
+| 4 | 8: `dz = p - onehot`, then the divide by the batch | a subtract and a constant multiply | a whole row against `softmax_ce_int` |
+| 5 | 9: the loss and the `log2` table | a second 257 entry table | reported only, so it lands last and never blocks 1 to 4 |
+
+**Steps 3, 4 and 5 of 5.84a are ONE unit and not three.** The table read and the interpolation sit in one pipeline
+with the barrel shift after them, so building them separately would mean building three benches for one clock path
+and then merging. Each stage still gets its own vectors, inside one bench.
+
+### 5.84e The state of the gate when this was written
 
 34 benches print `PASS`, zero failures, `GATES DONE`. Board path per image: arithmetic 881.0, idle 255.6, no
 request 249.6, ring wait 3.0. Store: highest address 63, 48 writes. The stochastic draw path and the draw order are
