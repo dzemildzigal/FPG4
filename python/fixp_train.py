@@ -523,6 +523,7 @@ def encode_tiles(T, P, rng=None, rule="up", fmt=FMT):
     return np.asarray(codes, dtype=np.uint8).reshape(R, C), np.asarray(tc, dtype=np.uint8)
 
 
+P_FORCE = None           # a list of points, one per layer, or None. A gate sets it to HOLD a calibrated point.
 POINT_RULE = "lo"       # "lo" is the rule every result before 2026-12-07 used, "top" is the one the trace asks about
 
 
@@ -572,7 +573,8 @@ def forward_fp4(x, p_in, store, rot=True, fmt=FMT):
             a, pa = rot_fwd(a), pa - 2
         a, pa = fit_bits(a, pa)
         ac, asc, _ = encode_blocks(a, pa, "nearest", fmt)
-        P = gemm_point(asc, lay["ws"], fmt)
+        # A held point is the calibration experiment: the host decides P and the datapath uses it unchanged.
+        P = int(P_FORCE[i]) if P_FORCE is not None else gemm_point(asc, lay["ws"], fmt)
         if P is None:
             raise RuntimeError(f"layer {i}: no live block in the input or in the weights")
         acc, ovf, nan = block_gemm.block_gemm(ac, asc, lay["wc"], lay["ws"], P, fmt)

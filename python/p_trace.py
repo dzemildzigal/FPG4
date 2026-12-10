@@ -73,14 +73,17 @@ def main():
     ap.add_argument("--width", type=int, default=64)
     ap.add_argument("--dataset", default="mnist1d")
     ap.add_argument("--rule", default="lo", choices=("lo", "top"))
+    ap.add_argument("--freeze", type=int, default=0,
+                    help="0 recomputes the point every step. N calibrates on the last N steps and HOLDS it for the next N")
     ap.add_argument("--train-limit", type=int, default=0, help="0 trains on the whole set, a number truncates it")
     args = ap.parse_args()
     ft.POINT_RULE = args.rule
+    ft.P_FORCE = None
     cfg = ft.rung_settings("full")
     Xtr, ytr, Xte, yte, p_in = ft.load_train(args.dataset)
     if args.train_limit:
         Xtr, ytr = Xtr[:args.train_limit], ytr[:args.train_limit]
-    tag = f"p_trace_{args.dataset}_s{args.seed}_{args.rule}"
+    tag = f"p_trace_{args.dataset}_s{args.seed}_{args.rule}" + (f"_hold{args.freeze}" if args.freeze else "")
     for old in glob.glob(os.path.join(ft.OUT, tag + ".e*.json")):
         os.remove(old)                     # a rerun must not mix with an older run's epochs
     shuffle = np.random.default_rng(args.seed)
@@ -93,6 +96,7 @@ def main():
     t0 = time.time()
     n = Xtr.shape[0]
     step = 0
+    held_hist = []
     for epoch in range(args.epochs):
         base = len(TRACE)
         idx = np.arange(n)
@@ -105,16 +109,30 @@ def main():
             recording_forward.on = False
             losses.append(loss)
             step += 1
+            # THE CALIBRATION. The host reads the window it just trained on and holds one point per layer for the
+            # next window. A calibration batch IS the examples trained upon in those N steps, as Dzemo asked for.
+            if args.freeze and step % args.freeze == 0:
+                win = TRACE[-args.freeze:]
+                held = []
+                for L in range(len(store)):
+                    lo_w = min(r[L][0] for r in win)
+                    hi_w = max(r[L][1] for r in win)
+                    held.append(hi_w - 24 if args.rule == "top" else max(lo_w, hi_w - 24))
+                ft.P_FORCE = held
+                held_hist.append({"step": step, "p": held})
         acc = ft.evaluate(Xte, yte, p_in, store, cfg["rot"]) / 100.0
         # EVERY EPOCH GOES TO DISK BEFORE THE NEXT ONE STARTS.
         write_json(os.path.join(ft.OUT, f"{tag}.e{epoch + 1}.json"),
                    {"dataset": args.dataset, "seed": args.seed, "width": args.width, "batch": args.batch,
-                    "rng": "lfsr16", "rung": "full", "rule": args.rule, "random_init": True,
+                    "rng": "lfsr16", "rung": "full", "rule": args.rule, "freeze": args.freeze,
+                    "random_init": True,
                     "columns": ["lo", "hi", "P", "pa"], "epoch": epoch + 1, "step0": step - len(TRACE) + base,
                     "steps": len(TRACE) - base, "accuracy": acc,
                     "loss": sum(losses) / max(len(losses), 1) / 2.0 ** 24,
+                    "held": [h for h in held_hist if h["step"] <= step],
                     "trace": TRACE[base:]})
-        print(f"P_TRACE seed {args.seed} rule {args.rule} epoch {epoch + 1} step {step} accuracy {acc:.2f} "
+        print(f"P_TRACE seed {args.seed} rule {args.rule}" + (f" hold {args.freeze}" if args.freeze else "") +
+              f" epoch {epoch + 1} step {step} accuracy {acc:.2f} "
               f"P {TRACE[-1][0][2]},{TRACE[-1][1][2]},{TRACE[-1][2][2]} seconds {time.time() - t0:.0f}", flush=True)
     out = os.path.join(ft.OUT, f"{tag}.json")
     write_json(out, {"dataset": args.dataset, "seed": args.seed, "width": args.width, "batch": args.batch,
