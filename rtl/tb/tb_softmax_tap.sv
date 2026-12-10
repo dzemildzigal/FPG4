@@ -142,7 +142,9 @@ module tb_softmax_tap;
                 fails++;
                 if (fails <= 12) $display("FAIL: vector %0d z[%0d] got %0d want %0d", i, j, z[j], zq[i][j]);
             end
-            if (p[j] !== Q'(wp[i][j])) begin
+            // A CAST IS A WIDTH, NOT A RANGE. `p` is `[Q:0]`, so it is Q+1 bits wide; a cast to Q bits
+            // truncated 2^30 to nought and the bench printed two equal numbers in its own failure message.
+            if (p[j] !== (Q+1)'(wp[i][j])) begin
                 fails++;
                 if (fails <= 12) $display("FAIL: vector %0d p[%0d] got %08h want %08h", i, j, p[j], wp[i][j]);
             end

@@ -6453,3 +6453,53 @@ loss, 3.3 percent**, which the accuracy measurement could not see.
 The fabric therefore carries no exponent tracker, and the encoder keeps using the `p_exp` it already reads. The one
 piece that remains open is the host's own cost of stopping, reading the exponents and writing the descriptor, and that
 is a wall-time measurement on the board, not a design question.
+
+## 5.92 THE BACKWARD PASS: WHAT IS BUILT, AND WHAT THE REST COSTS, 2026-12-08
+
+### Built and gated tonight
+
+| Block | What it is | Why it exists |
+| :--- | :--- | :--- |
+| `softmax_tap` | the last layer's read out stream in, one row to `softmax_row` out | the boundary between a 48-bit integer sum and a Q16 nat row had no block and no bench |
+| `hadamard16` | the Sylvester rotation on the gradient, signs first | `rot_bwd` undoes the `hadv` rotation the forward pass applies, and the signs come BEFORE the rotation |
+| `dz_colsum` | the exact column sum of one layer's dZ over the batch, then `fit_bits` | the bias gradient is a property of the batch and lives in ten registers, not in a memory |
+
+Each one is benched against the Python function the training loop calls, at the consumer's width. The tap is benched
+at the join: Python's own ten sums in, Python's own `p` and `dz` out.
+
+### The rest, with the numbers
+
+**`dW = Aᵀ dZ`, and the transpose is the whole difficulty.** For one layer, `dW[j][c]` is a dot product over the
+batch: `A[m][j] * dZ[m][c]` summed over `m`. Both operands are coded with the BATCH as the block axis, in tiles of
+sixteen, which is what `encode_tiles` does in Python. So the fabric needs:
+
+| Piece | Size for the 64 wide layer | Where it can live |
+| :--- | :--- | :--- |
+| a tile of 16 images of A, along j | 64 x 16 values at 40 bits = 5 KiB | registers, or `tile_mem` |
+| a tile of 16 images of dZ, along c | 10 x 16 values at 32 bits | registers |
+| the accumulators | 64 x 10 = 640 at 48 bits | the accumulator store, which has 4096 words |
+
+For the first hidden layer the same tile is 64 x 16 and the accumulators are 64 x 64 = 4,096, which is the
+accumulator store exactly: 4,096 words of four lanes.
+
+The loop is one forward pass per 16-image tile: encode the tile, run `lane` for each output pair, accumulate. Eight
+tiles make a batch of 128, and that is the batch the ladder trained at.
+
+**`dA = dZ Wᵀ` is a GEMM over the classes.** Ten classes is one block of sixteen, so `dA[j]` sums one block, and the
+weight rows are the ten rows the store already holds transposed: the same read pattern the forward pass uses, with the
+loop axis being the class instead of the input feature. This one needs no transpose buffer.
+
+**The relu derivative** is a mask: `dz_prev = (z > 0) ? dA : 0`, so it needs the forward pass's `z` for the layer.
+The engine keeps one image of `z` in the accumulator store already.
+
+**The update run** reads the store, applies Adam from the state, and writes it back with the draw. The Adam state is
+`m` and `v`: `m` is a block floating tensor at 16 bits and `v` is the half octave grid `r = 1/sqrt(v)` at 6 bits,
+both measured in L7b and L7d. For a 64x64 layer that is 4,096 values of 16 bits plus 4,096 of 6, which is 12 KiB,
+and it does not fit in registers. It fits in `tile_mem`: the store is 4,096 blocks of seventeen bytes and the weight
+store uses 784 of them.
+
+### What this does NOT claim
+
+No forward-and-backward step runs in the fabric yet. What runs is: the forward pass, bit exact on 120,000 of 120,000
+logits on the board, and the four arithmetic blocks above, each gated against Python. The step needs the tile buffer,
+the transposed accumulation, the relu mask, the update run and a scheduler that orders them, and none of those exist.
