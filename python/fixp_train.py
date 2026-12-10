@@ -523,14 +523,25 @@ def encode_tiles(T, P, rng=None, rule="up", fmt=FMT):
     return np.asarray(codes, dtype=np.uint8).reshape(R, C), np.asarray(tc, dtype=np.uint8)
 
 
+POINT_RULE = "lo"       # "lo" is the rule every result before 2026-12-07 used, "top" is the one the trace asks about
+
+
 def gemm_point(sa, sw, fmt=FMT, top=24):
     """The point of one GEMM, from the scale codes of its two operands.
 
-    A term with raw exponent sum Y lands at E = Y - P. block_gemm clamps E above 27 and drops E below -20. The
-    point is the smallest live Y, so nothing falls below it, UNLESS that would put the largest term above
-    E = 24. Then the point rises to max Y - 24 and the smallest terms lose their low bits. 24 keeps three bits of
-    room under the clamp, and 49 blocks of 2304 * 49 * 2^24 stay under the 2^47 of the accumulator.
-    The point is recomputed every step from the codes, because the weights of a run from scratch grow.
+    A term with raw exponent sum Y lands at E = Y - P. block_gemm clamps E above 27 and drops E below -21. Two rules
+    pick P, and `POINT_RULE` picks the rule:
+
+      lo    P = max(lo, hi - top). The point is the smallest live Y, so nothing falls below it, UNLESS that would put
+            the largest term above E = top. Then P rises to hi - top and the smallest terms lose their low bits.
+            Measured on three seeds and 31,250 steps each: `lo` decides 100.0 percent of the time in every layer, so
+            the quietest block in the layer chooses the point, and one block crossing zero moves it by 14 bits.
+      top   P = hi - top. The largest term always sits `top` below the clamp, so P follows the loudest block and the
+            same three runs measure a 3 to 5 bit span over the whole run, and the smallest term lands at E between 0
+            and 5, well above the drop bound.
+
+    24 keeps three bits of room under the clamp, and 49 blocks of 2304 * 49 * 2^24 stay under the 2^47 of the
+    accumulator. The point is recomputed every step from the codes, because the weights of a run from scratch grow.
     """
     ea = scale_exponents(sa, fmt)
     ew = scale_exponents(sw, fmt)
@@ -540,6 +551,8 @@ def gemm_point(sa, sw, fmt=FMT, top=24):
         return None
     lo = int(la.min()) + int(lw.min())
     hi = int(la.max()) + int(lw.max())
+    if POINT_RULE == "top":
+        return hi - top
     return max(lo, hi - top)
 
 

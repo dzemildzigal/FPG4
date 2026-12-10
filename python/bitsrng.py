@@ -148,6 +148,17 @@ class BitsRNG:
         out = chunks[0] if len(chunks) == 1 else np.concatenate(chunks)
         return out if isinstance(shape, int) else out.reshape(shape)
 
+    def integers(self, low, high, size, dtype=np.int64):
+        """The integer draw that `fixp.payload_codes_sr` asks for: 16 bits, uniform in [0, 65536).
+
+        Only the fabric's own register can answer it exactly. The lfsr16 draw IS its 16-bit state, so the integer
+        is the float draw times 2^16, and that product is exact. Any other mode or range is an error and not a
+        rescaled guess.
+        """
+        if self.mode != "lfsr16" or int(low) != 0 or int(high) != (1 << 16):
+            raise NotImplementedError("integers() is defined for lfsr16 and the range [0, 65536) only")
+        return np.rint(self.random(size) * 65536.0).astype(dtype)
+
 
 def make_rng(seed, mode=None):
     """The generator the run asks for. `pcg` returns numpy's own, so every rung before L10 is untouched."""
