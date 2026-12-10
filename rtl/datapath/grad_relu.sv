@@ -34,6 +34,16 @@ module grad_relu
     output logic [31:0]          masked    // values the rectifier killed
 );
 
+    // THE COUNT IS ONE ADDITION, NOT ONE PER VALUE. N non-blocking assignments to the same counter in one clock add
+    // ONE, not N, and the bench caught it: sixty four blocks of sixty four values counted ninety six. The count is
+    // summed combinationally and added once.
+    logic [7:0] n_pos;
+
+    always_comb begin
+        n_pos = 8'd0;
+        for (int i = 0; i < N; i++) n_pos = n_pos + ((z[i] > 0) ? 8'd1 : 8'd0);
+    end
+
     always_ff @(posedge clk) begin
         if (clr) begin
             valid_o <= 1'b0;
@@ -44,10 +54,8 @@ module grad_relu
             valid_o <= valid;
             if (valid) begin
                 for (int i = 0; i < N; i++) dz[i] <= (z[i] > 0) ? da[i] : DW'(0);
-                for (int i = 0; i < N; i++) begin
-                    if (z[i] > 0) kept   <= kept + 32'd1;
-                    else          masked <= masked + 32'd1;
-                end
+                kept   <= kept   + 32'(n_pos);
+                masked <= masked + 32'(N - n_pos);
             end
         end
     end

@@ -6463,6 +6463,7 @@ is a wall-time measurement on the board, not a design question.
 | `softmax_tap` | the last layer's read out stream in, one row to `softmax_row` out | the boundary between a 48-bit integer sum and a Q16 nat row had no block and no bench |
 | `hadamard16` | the Sylvester rotation on the gradient, signs first | `rot_bwd` undoes the `hadv` rotation the forward pass applies, and the signs come BEFORE the rotation |
 | `dz_colsum` | the exact column sum of one layer's dZ over the batch, then `fit_bits` | the bias gradient is a property of the batch and lives in ten registers, not in a memory |
+| `grad_relu` | the rectifier's derivative, a mask on the gradient | `dz_prev = (z > 0) ? dA : 0` needs the FORWARD `z` of the same layer, and that join is a contract |
 
 Each one is benched against the Python function the training loop calls, at the consumer's width. The tap is benched
 at the join: Python's own ten sums in, Python's own `p` and `dz` out.
@@ -6503,3 +6504,12 @@ store uses 784 of them.
 No forward-and-backward step runs in the fabric yet. What runs is: the forward pass, bit exact on 120,000 of 120,000
 logits on the board, and the four arithmetic blocks above, each gated against Python. The step needs the tile buffer,
 the transposed accumulation, the relu mask, the update run and a scheduler that orders them, and none of those exist.
+
+### Faults 97 to 100, all four found by the gate and none by reading the code
+
+| # | Fault | Rule it adds |
+| :--- | :--- | :--- |
+| **97** | `dz_colsum` declared `nacc` and never assigned it, compared the saturation bound as an unsigned value, and held the magnitude that sizes the cut in 32 bits instead of the accumulator's width. The bench reported sums of `-1`, 4864 saturations, and a cut that never happened | a register driven by a conditional needs both branches assigned, and a saturation compare is signed and at the accumulator's width |
+| **98** | `grad_relu` counted `kept` with one non-blocking `+1` per value inside a loop, so a block of 64 values added one. The bench's own arithmetic check caught it: 96 counted instead of 4096 | count with one addition of a combinationally summed count. N non-blocking assignments to one signal in one clock is one assignment |
+| **99** | `tb_softmax_tap` cast `Q'(x)` for a probability, and `p` is `[Q:0]`, so the cast truncated `2^30` to nought. The failure message printed two equal numbers | a cast is a width and not a range. A failure line that prints the same value twice is the fingerprint of a cast one bit short |
+| **100** | three new benches read their vector file with `$fgets` into an `int`, which does not consume the line, so the count was read from the `#` of the comment and the bench reported "no vectors were loaded" while the file was present and correct | read a line into a string. `$fgets` needs a string target or it silently leaves the file where it was |
