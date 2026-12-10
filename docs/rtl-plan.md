@@ -6443,3 +6443,13 @@ tracker, and `hi` needs no tracker either, because the host reads both from the 
 
 Inference does not take part: the points of a fixed model come from a calibration pass over the training set, and
 they never change at run time.
+
+## 5.91 THE POINT IS A HOST-WRITTEN FIELD: ADR-048, 2026-12-07
+
+Closed by the three-seed measurement in `docs/experiment_point_training.md`. P is computed by the host once per
+epoch from `P = max(lo, hi - 24)` and written into the layer descriptor. Accepted cost: **0.0120 nats of training
+loss, 3.3 percent**, which the accuracy measurement could not see.
+
+The fabric therefore carries no exponent tracker, and the encoder keeps using the `p_exp` it already reads. The one
+piece that remains open is the host's own cost of stopping, reading the exponents and writing the descriptor, and that
+is a wall-time measurement on the board, not a design question.
