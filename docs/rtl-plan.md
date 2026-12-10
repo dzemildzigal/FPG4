@@ -6399,3 +6399,47 @@ either:
 2. requantise in the encoder's write path, one shift per value, so the fabric reproduces Python bit for bit.
 
 Option 2 is the one that keeps the project's rule, that a fabric number equals a Python number exactly.
+
+## 5.90 THE POINT DURING TRAINING: TWO RULES AND A HELD CALIBRATION, 2026-12-07
+
+### The measurement, three seeds, MNIST-1D, 31,250 steps each
+
+Same seeds, same batch order, same 16-bit LFSR draws, rung `full`. The seeds are paired, so the delta is per seed.
+
+| Arm | Seed 42 | Seed 4242 | Seed 424242 | Mean | Delta against live `lo` |
+| :--- | ---: | ---: | ---: | ---: | :--- |
+| live `lo`, `P = max(lo, hi-24)` | 88.00 | 87.13 | 87.47 | 87.53 | baseline |
+| live `top`, `P = hi-24` | 87.18 | 86.85 | 86.63 | 86.89 | **-0.65**, all three lower |
+| held 39 steps, `lo` rule | 87.16 | 85.83 | 88.31 | 87.10 | **-0.43**, spread 1.13 |
+
+### What `lo` and `top` each do, measured
+
+`lo` decides the point on **100.0 percent** of steps in every layer of every seed, so the quietest block in the layer
+picks it, and one block crossing zero moves the point **14 bits in one step**. `hi - 24` spans only **3 to 5 bits**
+over a whole run, and under it the smallest term lands at `E` between `-13` and `0`, against a drop bound of `-21`.
+**No term dropped in any arm.**
+
+### The verdict on the held point, and it is honest about its width
+
+Holding a calibrated point for 39 steps costs **0.43 points, standard error 0.65**. Three seeds cannot separate that
+from zero. The per-seed deltas are `-0.84`, `-1.30` and `+0.84`, so seed-to-seed variation is larger than the mean.
+
+| What it settles | What it does not settle |
+| :--- | :--- |
+| the host can hold one point per layer for an epoch without a measured loss | whether the true cost is 0.0 or 0.8 points, which needs about nine paired seeds |
+| no term drops under a held point | how the point behaves when the learning rate changes, which is continual learning |
+| the top-driven rule costs accuracy, so stability of `hi` does not pay for it | |
+
+### Predictions withdrawn
+
+I predicted `top` would land within 0.3 points on every seed. **Falsified:** two seeds lost 0.82 and 0.84. I then
+predicted the held arm would land within 0.5 points on every seed. **Falsified:** two seeds landed at 0.84 and 1.30.
+
+### What the hardware does with this
+
+The descriptor already carries `p_exp` per layer and the encoder already applies it, so **no RTL change** follows. The
+host recomputes one point per layer per epoch and writes the descriptor. The fabric needs no minimum-exponent
+tracker, and `hi` needs no tracker either, because the host reads both from the calibration pass.
+
+Inference does not take part: the points of a fixed model come from a calibration pass over the training set, and
+they never change at run time.
