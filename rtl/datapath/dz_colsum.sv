@@ -44,13 +44,16 @@ module dz_colsum
 );
 
     logic signed [AW-1:0] acc[N];
-    logic signed [AW-1:0] nacc[N];
     logic signed [AW:0]   wide[N];
     logic signed [OW-1:0] cut[N];
+    logic [N-1:0]         sat_now;
     logic [7:0]           sh_w;
     logic                 valid_q;
-    logic [31:0]          mag_max;
+    logic [AW-1:0]        mag_max;
     logic [31:0]          bits, s_w;
+
+    localparam logic signed [AW:0] ACC_MAX = {1'b0, {(AW){1'b1}}};   // the widest positive acc
+    localparam logic signed [AW:0] ACC_MIN = {1'b1, {(AW){1'b0}}};   // the widest negative acc
 
     // the magnitude of one accumulator, without the sign
     function automatic logic [AW-1:0] mag_of(input logic signed [AW-1:0] v);
@@ -67,23 +70,29 @@ module dz_colsum
         return (v[AW-1]) ? -OW'(m) : OW'(m);
     endfunction
 
+    // THE NEXT ACCUMULATOR VALUE AND ITS SATURATION, both combinationally, so the running total is one register.
+    always_comb begin
+        for (int i = 0; i < N; i++) begin
+            wide[i] = {acc[i][AW-1], acc[i]} + {{(AW+1-W){d[i][W-1]}}, d[i]};
+            sat_now[i] = (wide[i] > ACC_MAX) || (wide[i] < ACC_MIN);
+        end
+    end
+
     // bit_length of the largest magnitude: how many bits the sum needs
     always_comb begin
-        mag_max = 32'd0;
+        mag_max = '0;
         for (int i = 0; i < N; i++) if (mag_of(acc[i]) > mag_max) mag_max = mag_of(acc[i]);
         bits = 32'd0;
         for (int b = AW - 1; b >= 0; b--) if (bits == 32'd0 && mag_max[b]) bits = 32'(b + 1);
-        s_w = (bits > OW) ? (bits - 32'(OW)) : 32'd0;
+        s_w = (bits > 32'(OW)) ? (bits - 32'(OW)) : 32'd0;
         sh_w = 8'(s_w);
         for (int i = 0; i < N; i++) cut[i] = cut_one(acc[i], s_w);
-        for (int i = 0; i < N; i++) wide[i] = {acc[i][AW-1], acc[i]} + {{(AW-W+1){d[i][W-1]}}, d[i]};
     end
 
     always_ff @(posedge clk) begin
         if (clr) begin
             for (int i = 0; i < N; i++) begin
                 acc[i]   <= '0;
-                nacc[i]  <= '0;
                 sum_o[i] <= '0;
             end
             sh           <= 8'd0;
@@ -97,16 +106,9 @@ module dz_colsum
                 rows <= 32'd0;
             end else if (en) begin
                 for (int i = 0; i < N; i++) begin
-                    if (wide[i] > (AW+1)'( {1'b0, {(AW){1'b1}}} )) begin
-                        acc[i] <= {1'b0, {(AW-1){1'b1}}};
-                        saturations <= saturations + 32'd1;
-                    end else if (wide[i] < (AW+1)'( {1'b1, {(AW){1'b0}}} )) begin
-                        acc[i] <= {1'b1, {(AW-1){1'b0}}};
-                        saturations <= saturations + 32'd1;
-                    end else begin
-                        acc[i] <= nacc[i];
-                    end
+                    acc[i] <= sat_now[i] ? (wide[i][AW] ? ACC_MIN[AW-1:0] : ACC_MAX[AW-1:0]) : wide[i][AW-1:0];
                 end
+                if (|sat_now) saturations <= saturations + 32'd1;
                 rows <= rows + 32'd1;
             end
             if (finish) begin
