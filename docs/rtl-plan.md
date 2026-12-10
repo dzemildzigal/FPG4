@@ -6513,3 +6513,18 @@ the transposed accumulation, the relu mask, the update run and a scheduler that 
 | **98** | `grad_relu` counted `kept` with one non-blocking `+1` per value inside a loop, so a block of 64 values added one. The bench's own arithmetic check caught it: 96 counted instead of 4096 | count with one addition of a combinationally summed count. N non-blocking assignments to one signal in one clock is one assignment |
 | **99** | `tb_softmax_tap` cast `Q'(x)` for a probability, and `p` is `[Q:0]`, so the cast truncated `2^30` to nought. The failure message printed two equal numbers | a cast is a width and not a range. A failure line that prints the same value twice is the fingerprint of a cast one bit short |
 | **100** | three new benches read their vector file with `$fgets` into an `int`, which does not consume the line, so the count was read from the `#` of the comment and the bench reported "no vectors were loaded" while the file was present and correct | read a line into a string. `$fgets` needs a string target or it silently leaves the file where it was |
+
+### The full gate after the four new blocks
+
+`GATES DONE`, 42 PASS lines, 0 FAIL, every earlier bench unchanged. The board path still reports the idle split it
+reported before tonight: **arithmetic 881.0, idle 255.6, no request 249.6, ring wait 3.0** clocks per image, store
+highest address 63, 48 writes, 3 `acc_words`. Log kept as `out/gate_full_20261208.log`.
+
+The four new benches, in the same run:
+
+| Bench | Result |
+| :--- | :--- |
+| `softmax_tap` | 20 vectors, 661 checks, **117 clocks per row** |
+| `hadamard16` | 96 vectors, 1537 checks, W 48 to OW 52 |
+| `dz_colsum` | 7 cases, 85 checks, one case cuts by 3 bits |
+| `grad_relu` | 64 blocks, 4098 checks, 1976 kept and 2120 masked |
