@@ -315,3 +315,51 @@ which is 9 tiles in place of the 2.2 the sixteen image pair cost, so the total b
    scale codes. One layer, one bench, against `vec_dgemm` case 0.
 3. The same for `dA`, against case 1, which needs the tile store's column read for `W`.
 4. Then the loop over layers, and the training step itself.
+
+## 13. The window to the tile store, and the axis assignment that makes the write free
+
+The window holds **integers** at 40 bits. The lane needs **payload codes and one scale code**, which is what a tile is.
+So the `dW` path needs an encoder between the two, and the encoder is the piece that decides the tile's axis
+assignment.
+
+**Bank = feature, nibble = batch position.** That one choice makes both ends free:
+
+| Step | With banks on the features |
+| :--- | :--- |
+| fill a tile from the window | the window's COLUMN read is sixteen batch values of one feature, which is exactly one record: bank = feature, nibbles = the sixteen batch positions. One record per column read, **no transpose and no scatter** |
+| read the tile for the lane | the tile's ROW read is sixteen batch values of one feature, which is exactly the lane's operand |
+
+The other assignment, banks on the batch, needs a scatter of sixteen nibbles into sixteen banks to write one record and
+sixteen records to read one operand. Same arithmetic, sixteen times the traffic.
+
+**The amax spans the tile, so the encoder passes over the window twice.** One scale for 256 values means reading sixteen
+columns to find the maximum, then reading them again to code and write. Thirty two clocks per tile at one column per
+clock, then four clocks per column for the payloads. For the last layer that is 32 tiles, which is 2,560 clocks; for a
+hidden layer at 64 features and 128 images it is 32 tiles as well.
+
+### The numbers, from the real operand
+
+`python/tile_encode_vectors.py` runs the reference on one batch of 128 real images and codes both operands of the last
+layer's `dW` with the nearest payload, so the file reproduces to the byte:
+
+| Operand | Shape | Point | Widest integer | Tiles | Distinct tile scales |
+| :--- | :--- | ---: | ---: | ---: | ---: |
+| `A`, the layer's input | 128 by 64 | 42 | **37 bits** | 32 | 7 |
+| `dZ` | 128 by 16 | 38 | **24 bits** | 8 | **1** |
+
+**A fault the fixture caught before any RTL existed.** The first run decoded the activation at the *weight's* point, 32,
+instead of the activation's own point, 42, and the integers came out **47 bits** wide against a 40 bit window. The width
+is what said so. `backward_fp4` derives the activation's point from its own scale codes (`PA = decode_point(c["asc"])`),
+and no code path shared that line with the fixture.
+
+**`dZ` uses ONE scale code for all eight of its tiles**, which says the last layer's loss gradient has a uniform
+magnitude across the batch. It is a fact about this model on this data and not a property of the format, so nothing may
+rely on it.
+
+### The build, in order
+
+1. **`tile_encode`**: window column in, tile records out, through `amax16p` at sixteen units, `scale_snap` and
+   `payload_quant`. Bench against `rtl/tb/vec_tile_encode.txt`, all 40 tiles, every code and every scale.
+2. The `dW` address generator: `(m, n0, b)` to one activation record and four gradient records, driven from `ahead`.
+3. The `dA` path: the per image `dZ` vector, and the weight tile's COLUMN read for the classes.
+4. The layer loop, then the training step.
