@@ -6499,6 +6499,22 @@ both measured in L7b and L7d. For a 64x64 layer that is 4,096 values of 16 bits 
 and it does not fit in registers. It fits in `tile_mem`: the store is 4,096 blocks of seventeen bytes and the weight
 store uses 784 of them.
 
+### WITHDRAWN THE SAME NIGHT: the transpose buffer in this section
+
+The paragraph above says `dW` needs "a tile of 16 images of A, 64 x 16 values, 5 KiB in registers". **That is
+wrong and it is withdrawn.** The five KiB is a real number, but the design around it was a copy machine, and
+`docs/ADR/experiment_ALL-transpose-is-encoder.md` (ADR-024) already decided the other way: the transposed
+blocking is a decision about the encoder and about the store, and the lane, the block sum, the scale product
+and the accumulator do not change. A lane takes sixteen values with one scale along a reduction axis and does
+not know which tensor axis they came from, so a transpose is a choice of record layout at write time.
+
+The correct structure is **a tile in sixteen banks**, one row of the tile per bank. A row read returns one
+bank's record. A column read takes one nibble from each of sixteen banks through a 16 to 1 nibble selector,
+about 320 LUT6 and one level of logic. Both reads are one clock, both consumers of `dZ` read the same tile, and
+the store holds the same bits. `docs/backward_datapath.md` has the full plan with the four walks, the clocks per
+batch and the build order. The fault: **I designed a data movement before checking the decision the project had
+already taken.** Read the ADR that covers the structure before planning inside it.
+
 ### What this does NOT claim
 
 No forward-and-backward step runs in the fabric yet. What runs is: the forward pass, bit exact on 120,000 of 120,000

@@ -1,0 +1,162 @@
+# The backward pass in the fabric: one new idea, five small steps
+
+**Date**: 2026-12-08. **Status**: plan, not built. This file replaces the `dW` plan I wrote in
+`docs/rtl-plan.md` section 5.92, which was wrong and is withdrawn there.
+
+## 1. The mistake, stated plainly
+
+I planned a transpose buffer of 64 by 16 values, and a loop that copies `A` into it so the batch becomes the
+contraction axis. That is a specialised answer, and it contradicts a decision this project already made.
+
+`docs/ADR/experiment_ALL-transpose-is-encoder.md` (ADR-024) says, in its own words:
+
+> The transposed blocking is a decision about the encoder and about the store. The lane, the block sum, the
+> scale product and the accumulator do not change.
+
+and
+
+> For a 1D block and a 16 by 16 tile the device needs no mode bit, because 1D and 16 by 16 present the same
+> thing to a lane.
+
+A lane consumes sixteen values and one scale along a reduction axis. It has no idea which axis of the tensor
+those sixteen values came from. So the transpose is not an operation the datapath performs. It is a decision
+about **which sixteen values the encoder puts into one record**. I ignored that and designed a copy machine.
+
+## 2. The rule that makes every transpose free
+
+**Definition, reduction axis.** The axis a GEMM sums over. One lane sums one block of sixteen products along
+it. Every GEMM in this project has exactly one.
+
+**Definition, record.** One memory word of the store: sixteen payload codes and one scale code, which is 72
+bits. The lane reads exactly one record per operand per clock.
+
+**The rule.** A record holds sixteen values that are consecutive **along the reduction axis of the consumer**.
+The encoder writes the record in the order its consumer reads it. A transpose therefore costs nothing at
+runtime, because no value ever moves after it is written.
+
+That still leaves one real problem, and it is a memory problem, not a logic problem: `dZ` has two consumers
+with two different reduction axes. `dW = Aᵀ dZ` sums over the batch. `dA = dZ Wᵀ` sums over the classes. One
+copy of `dZ` cannot be read both ways by a memory that returns sixteen consecutive values.
+
+## 3. The one new idea: a tile in sixteen banks, not a tile in one memory
+
+**Definition, tile.** A square of sixteen by sixteen values that shares one scale code. 256 values, 4.03 bits
+each. This is the shape ADR-024 chose and `fixp_train.encode_tiles` implements.
+
+Put the sixteen rows of the tile in **sixteen banks, one row per bank**. Bank `b` holds one 72-bit record: the
+sixteen values of row `b`, and the tile's scale.
+
+| Read | What it takes | Cost |
+| :--- | :--- | :--- |
+| a **row** of the tile, all sixteen values | one bank, all sixteen nibbles of its record | one bank read. Free |
+| a **column** of the tile, all sixteen values | one nibble from each of the sixteen banks | sixteen bank reads in parallel, then a 16 to 1 nibble selector per bank |
+
+The column read is a wire, and its price is small: sixteen selectors of four bits over sixteen nibbles, which
+is about 320 LUT6 and one level of logic, so it fits an 8 ns clock without a register. The store keeps the same
+number of bits it has today, because a tile is 1,032 bits whether it is read by rows or by columns.
+
+**This is the whole change to the memory.** The lane, the block sum, the scale product and the accumulator stay
+exactly as they are. This is what ADR-024 asserted and did not draw.
+
+## 4. Where each tensor is banked, and why nothing is copied
+
+| Tensor | Tile axes | Bank | Nibble position | Consumer and its reduction axis | Read |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `W` | output row n, input feature k | `n mod 16` | `k mod 16` | forward: sixteen k for one n | row |
+| `W` | the same tile | the same | the same | `dA`: sixteen n for one k | column |
+| `dZ` | batch m, class c | `m mod 16` | `c mod 16` | `dA`: sixteen c for one m | row |
+| `dZ` | the same tile | the same | the same | `dW`: sixteen m for one c | column |
+| `A` | batch m, feature j | `m mod 16` | `j mod 16` | `dW`: sixteen m for one j | column |
+| `x` | one image, features | not tiled | not tiled | forward: sixteen k for one image | record |
+
+**Both consumers of `dZ` read the same tile, one by row and one by column.** Both consumers of `W` read the
+same tile. `A` is read by column only, so it needs one coding. No tensor is stored twice.
+
+## 5. The one buffer the batch axis needs
+
+The engine streams one image at a time. A tile of the batch needs sixteen images before any record is
+complete, so the encoder needs a window of sixteen images.
+
+| Window | Contents | Size |
+| :--- | :--- | :--- |
+| activations `A` | 16 images by 64 features, 40 bit integers | 5,120 B |
+| loss gradients `dZ` | 16 images by 64 classes, 32 bit integers | 4,096 B |
+
+Both are one block RAM each and both are written once per sixteen images. This is not a transpose buffer: the
+values arrive in image order and are read in feature order, which is what a window does. Nothing is swapped.
+
+## 6. The four walks, with clocks for the 784-64-64-10 fixture
+
+Each row is one walk of the existing sequencer with a different address pattern and a different reduction
+length. The lane count is four.
+
+| Walk | Reduction | Blocks per output | Outputs | Clocks per batch of 128 |
+| :--- | :--- | :--- | :--- | :--- |
+| forward, layer 1 | k = 784 | 49 | 64 | measured 881 per image, so 112,768 |
+| forward, layers 2 and 3 | k = 64, 64 | 4, 4 | 64, 10 | inside the same 881 |
+| softmax and `dZ` | classes | 1 | 10 | 117 per image, so 14,976 |
+| `dW` layer 3 | batch = 128 | 8 | 640 | 1,280 |
+| `dW` layers 1 and 2 | batch = 128 | 8 | 4,096 each | 8,192 each |
+| `dA` layers 2 and 1 | classes = 64, 64 | 4, 4 | 64 each | 2,048 each |
+| `db`, all layers | batch | exact sum, `dz_colsum` | 64, 64, 10 | 128 each |
+| re-encode `W` into tiles | none | 54,912 values at 4 per clock | | 13,728 |
+| Adam update | none | 54,912 values at 4 per clock | | 14,224 |
+
+**One training step on 128 images is about 177,000 clocks**, which is 1,385 clocks per image, and 1.85 ms at
+96 MHz. The forward pass is 64 % of it. The encoder pass over the weights and the Adam update together are
+16 %.
+
+## 7. Build order. Five steps, each with the bench that proves it
+
+Each step is small, each step has vectors from the Python function it must match, and each step leaves the gate
+green.
+
+**Step 1. `tile_bank16`: one tile store, sixteen banks, two read modes.**
+Ports: one write port of 72 bits, one address, broadcast; a row read that returns one bank's record; a column
+read that returns sixteen nibbles selected by an index. No arithmetic.
+Bench: write tiles with known payloads, read every row and every column, compare against the Python tile.
+Vectors: `python/tile_bank_vectors.py`, from `encode_tiles` on the real fixture weights.
+
+**Step 2. `amax256`: the tile's maximum.**
+Sixteen `amax16` blocks and a max tree, so the scale of a tile comes from 256 values and not from 16. This is
+the only arithmetic the coarse tile adds.
+Bench: 200 tiles against `np.abs(T.reshape(...)).max(axis=(1,3))`, with the extremes first.
+
+**Step 3. `grad_window`: the sixteen-image window.**
+Write one image's vector, read one feature's column of sixteen. Two read modes, one write port.
+Bench: write 16 vectors of 64 values, read 64 columns, every value exact and in the right place. This is where
+a bank index written backwards would hide, so the bench uses distinct values everywhere.
+
+**Step 4. `dgemm`: one walk that serves `dW` and `dA`.**
+`dA` reduces over classes, `dW` reduces over the batch. The sequencer differs only in which address it adds:
+the record index or the nibble index.
+Bench at the join: one layer's `dW` and `dA` for one batch of 128, against `fixp_train.backward_fp4` on the
+same integers, element by element, including the `fit_bits` cut and the `rot_bwd` rotation.
+
+**Step 5. The update run.**
+`dW` to Adam to a drawn store code to a write. `intupd` already holds the forms and `python/optim.py` holds the
+measured settings. The read-modify-write of one record per clock, with `m` at sixteen bits and `r` on the half
+octave grid.
+Bench: three Adam steps against `fixp_train`, bit for bit, on a 64 by 64 matrix.
+
+## 8. What does not change
+
+- `rtl/datapath/lane.sv`, `term_mul`, `block_sum16`, `acc48`: untouched. ADR-024 says so and this plan keeps it.
+- The forward store and the forward walk: untouched, so the published 120,000 of 120,000 logits and 96.73 %
+  accuracy stay exactly as measured.
+- `softmax_tap`, `hadamard16`, `dz_colsum`, `grad_relu`: built, gated, and they are the joints this plan feeds.
+
+## 9. Three questions that change the work
+
+1. **One copy of `W` or two?** A tiled `W` serves the forward pass and `dA` from one copy, and the forward pass
+   then holds one scale per 256 weights instead of one per 16. `docs/experiment_block.md` measures that cost:
+   1.02 to 2.67 dB of SQNR, and on MNIST it decided nothing (−0.056). A second tiled copy costs 30.9 kB and
+   keeps the proven forward path bit for bit. **Recommendation: two copies for now, because the forward path
+   is the only thing on the board that is exact today.**
+2. **Where does the backward pass get its point?** ADR-048 makes `P` a host field per layer per epoch. The
+   gradients carry their own points (`pdz`, `pg`, `pa2` in the reference) and no gradient is shifted onto
+   another tensor's point. So the fabric needs **three more point fields per layer**, written by the host. Is
+   that inside ADR-048, or does it need its own record?
+3. **Does the fabric keep the reference's `dZ` at 32 bits?** `fixp_train` cuts `dZ` with `fit_bits(dz)` to 40
+   bits and then tiles it. A tile of `dZ` at 32 bits is what `dz_colsum` already assumes. Confirm the width
+   before the tile store is sized.
