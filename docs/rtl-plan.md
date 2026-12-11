@@ -7043,3 +7043,32 @@ needed** because each iteration ends on a negedge with the line low.
 second shift; `bit_length(32767) − 15 = 0`, so the first shift is nought and nothing carries. `65535` is the case that
 carries: it halves to 32767.5, rounds half-to-even to 32768, which is past the top, so the block lands on 16384 two
 octaves higher. **Write the arithmetic of a directed case, not its name.**
+
+## 5.105 `inject`: ERROR COMPENSATION, GREEN, 2026-12-08
+
+`PASS: inject 3 calls, 3441 blocks, 61926 checks, 0 failures, 3441 clocks`, in the gate. Full tree **57 PASS, 0 FAIL**.
+
+This is the block the L7 ladder measured as worth **9.88 of its 10.72 points**. `e = target - stored` is the part of the
+step the FP4 grid could not hold; it goes into the MOMENTUM, so the next steps apply it and there is no residual tensor
+anywhere. That is why its cost is one add and not another memory.
+
+    bnd  = 64 payload_level_at(ws_new, P)          the guard of spec 5.10, and a guard only
+    e    = clip(err, -bnd, bnd)                    counted
+    sq, se = v_pow_half(vm, ve, +1)                the DIRECT root, not the reciprocal
+    sn   = max(bit_length(e) - 24, 0)              e keeps 24 bits, a float mantissa
+    p2   = shr_rn(en sq, 24) * at                  at is the Adam step size and it is NEGATIVE
+    e2   = (P - 68) + sn + se + 4
+    S2, ec2 = wide_sum([(S, ec), (p2, e2)])        m_ema's rule: the unit sits 60 bits under the top
+
+### Four faults, and two of them are faults I had already written down
+
+| # | Fault | Rule |
+| :--- | :--- | :--- |
+| **137** | the payload-level shift `(ws >> 2) + 68 - 31 - 2 - P - 1` **goes negative** for a small scale at a high point, and I evaluated it in **unsigned eight bit** arithmetic: minus twenty eight became two hundred and twenty eight, and the guard became a 2^228 left shift | **any expression with a subtraction in it is signed**, term by term: `9'(ws>>MB) + 9'sd68 - 9'sd31 - ...` |
+| **138** | `64'(at)` cast a **negative signed** value to unsigned, so the injected term came out near 2^63 instead of near 2^29 and swamped the momentum | **a cast is a width, and it drops the sign.** Never cast a signed quantity that can be negative; multiply by it directly. Same family as 126 and 133 |
+| **139** | the last stage was gated on the clock `p2_q` latched, and the wide sum is **combinational on `p2_q`**: `ec2` and `S2` came from different blocks. The trace showed `ec2` = 1 beside `ec2_c` = −87 in the same clock | **FAULT 129 AGAIN, TWO SECTIONS LATER.** When a block's last stage consumes a register, that block needs one more clock and a delayed strobe |
+| **140** | the module comment said ten clocks and the bench measured eight, then nine | the comment is a measurement or it is a guess: write the number the bench prints |
+
+Fault 139 is the one to re-read. I wrote the rule in §5.103 as *"a stage that reads a register written in the same clock
+is one stage short"* and then built a block that does exactly that, in the same session. The rule did not fail; I did not
+apply it.
