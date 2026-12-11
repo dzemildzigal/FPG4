@@ -42,7 +42,11 @@ module tb_dgemm
     payload_t ia[LANES][BLOCK], iw[LANES][BLOCK];
     scale_t   sc_a[LANES], sc_w[LANES];
     logic [15:0] o_m, o_n0, r_m, r_n0;
+    logic [7:0]  o_b;
     logic feed, take, busy, done;
+    logic [15:0] a_m, a_n0;
+    logic [7:0]  a_b;
+    logic ahead;
     logic signed [ACC_W-1:0] acc[LANES];
 
     dgemm #(.LANES(LANES)) dut (
@@ -50,7 +54,8 @@ module tb_dgemm
         .n_m(n_m), .n_n(n_n), .n_b(n_b), .p_exp(p_exp),
         .busy(busy), .done(done),
         .ia(ia), .iw(iw), .sc_a(sc_a), .sc_w(sc_w),
-        .o_m(o_m), .o_n0(o_n0), .feed(feed),
+        .o_m(o_m), .o_n0(o_n0), .o_b(o_b), .feed(feed),
+        .a_m(a_m), .a_n0(a_n0), .a_b(a_b), .ahead(ahead),
         .r_m(r_m), .r_n0(r_n0), .acc(acc), .take(take));
 
     // ------------------------------------------------------------------ the vectors
@@ -98,7 +103,7 @@ module tb_dgemm
         repeat (2) @(negedge clk);
 
         for (int c = 0; c < ncase; c++) begin
-            int cur_b, sets, waited;
+            int cur_b, sets, waited, nadv, nfeed, last_ahead_ok;
             n_m = 16'(cm[c]);
             n_n = 16'(cn[c]);
             n_b = 8'(cnb[c]);
@@ -106,14 +111,44 @@ module tb_dgemm
             cur_b = 0;
             sets  = 0;
             waited = 0;
+            nadv  = 0;
+            nfeed = 0;
+            last_ahead_ok = 0;
             @(negedge clk);
             start = 1'b1;
             @(negedge clk);
             start = 1'b0;
             while (done !== 1'b1 && waited < 200000) begin
+                // THE ADDRESS PHASE. `ahead` must carry the coordinates of the NEXT feed, one clock before it, and
+                // the last block of an element must send no address at all because there is nothing after it.
+                if (ahead === 1'b1) begin
+                    nadv++;
+                    checks++;
+                    if (int'(a_m) != int'(o_m) || int'(a_n0) != int'(o_n0)) begin
+                        fails++;
+                        if (fails <= 12) $display("FAIL: case %0d address (%0d,%0d,%0d) does not belong to the feed (%0d,%0d)",
+                                                  c, int'(a_m), int'(a_n0), int'(a_b), int'(o_m), int'(o_n0));
+                    end
+                    // TWO KINDS OF ADDRESS. During a feed it is the NEXT block. In the address state before the first
+                    // feed of an element it is block nought, because there is no feed to ride on.
+                    checks++;
+                    if (int'(a_b) != ((feed === 1'b1) ? (int'(o_b) + 1) : 0)) begin
+                        fails++;
+                        if (fails <= 12) $display("FAIL: case %0d address block %0d against feed block %0d (feed %b)",
+                                                  c, int'(a_b), int'(o_b), feed);
+                    end
+                    last_ahead_ok++;
+                end
                 if (feed === 1'b1) begin
-                    // play the stores: the block `cur_b` of row `o_m` of the first operand, of column
-                    // `o_n0 + lane` of the second
+                    nfeed++;
+                    cur_b = int'(o_b);
+                    checks++;
+                    if (cur_b < 0 || cur_b >= cnb[c]) begin
+                        fails++;
+                        if (fails <= 12) $display("FAIL: case %0d feed asked for block %0d of %0d", c, cur_b, cnb[c]);
+                    end
+                    // play the stores: the block `o_b` of row `o_m` of the first operand, of column `o_n0 + lane` of
+                    // the second
                     for (int l = 0; l < LANES; l++) begin
                         for (int i = 0; i < BLOCK; i++) begin
                             ia[l][i] = payload_t'(va[c][int'(o_m)][cur_b*BLOCK + i]);
@@ -122,8 +157,6 @@ module tb_dgemm
                         sc_a[l] = scale_t'(vsa[c][int'(o_m)][cur_b]);
                         sc_w[l] = scale_t'(vsw[c][cur_b][int'(o_n0) + l]);
                     end
-                    if (cur_b == cnb[c] - 1) cur_b = 0;
-                    else                     cur_b = cur_b + 1;
                 end
                 if (take === 1'b1) begin
                     sets++;
@@ -149,6 +182,16 @@ module tb_dgemm
             if (sets != (cm[c] * cn[c]) / LANES) begin
                 fails++;
                 $display("FAIL: case %0d took %0d element sets, want %0d", c, sets, (cm[c] * cn[c]) / LANES);
+            end
+            // every block of every element set sends one address, so the two counts agree exactly
+            checks += 2;
+            if (nfeed != sets * cnb[c]) begin
+                fails++;
+                $display("FAIL: case %0d fed %0d blocks, want %0d", c, nfeed, sets * cnb[c]);
+            end
+            if (nadv != nfeed) begin
+                fails++;
+                $display("FAIL: case %0d sent %0d addresses for %0d blocks", c, nadv, nfeed);
             end
             // the run is over; clear before the next case
             clr = 1'b1;

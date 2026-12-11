@@ -47,10 +47,21 @@ module dgemm
     input  scale_t                          sc_a[LANES],
     input  scale_t                          sc_w[LANES],
 
-    // WHERE THE SEQUENCER IS
+    // WHERE THE SEQUENCER IS. `o_b` is the block along the reduction axis, so a caller never has to count blocks itself:
+    // a caller that counts is a caller that can fall out of step with the sequencer, and the bench did exactly that
+    // while this was being written.
     output logic [15:0]                     o_m,
     output logic [15:0]                     o_n0,
-    output logic                            feed,      // the caller must drive the block for (o_m, o_n0) this clock
+    output logic [7:0]                      o_b,
+    output logic                            feed,      // the caller must drive the block for (o_m, o_n0, o_b) this clock
+
+    // THE ADDRESS PHASE, ONE CLOCK AHEAD OF `feed`. A store answers one clock after it is asked, so the address must go
+    // out one clock before the data is wanted. `ahead` says "send this address to the store now"; the store's answer
+    // then lands on the clock where `feed` asks for it. On the last block of an element there is no address to send.
+    output logic [15:0]                     a_m,
+    output logic [15:0]                     a_n0,
+    output logic [7:0]                      a_b,
+    output logic                            ahead,
 
     // THE ANSWER, one clock with `take`
     output logic [15:0]                     r_m,
@@ -59,7 +70,7 @@ module dgemm
     output logic                            take
 );
 
-    typedef enum logic [2:0] {S_IDLE, S_CLR, S_FEED, S_WAIT, S_TAKE, S_DONE} state_e;
+    typedef enum logic [3:0] {S_IDLE, S_CLR, S_ADDR, S_FEED, S_WAIT, S_TAKE, S_DONE} state_e;
     state_e st;
 
     logic [15:0] m_q, n_q, b_q;
@@ -98,6 +109,14 @@ module dgemm
     assign lane_clr      = (st == S_CLR);
     assign lane_in_valid = (st == S_FEED);
     assign lane_in_last  = (st == S_FEED) && (b_q == nb_q - 16'd1);
+
+    assign o_b   = 8'(b_q);
+    // THE ADDRESS FOR THE NEXT BLOCK GOES OUT DURING THE FEED OF THIS ONE, and the address of the first block goes out
+    // in its own state because there is no earlier feed to ride on.
+    assign ahead = (st == S_ADDR) || ((st == S_FEED) && (b_q != nb_q - 16'd1));
+    assign a_m   = m_q;
+    assign a_n0  = n_q;
+    assign a_b   = (st == S_ADDR) ? 8'd0 : 8'(b_q + 16'd1);
     assign o_m   = m_q;
     assign o_n0  = n_q;
     assign take  = (st == S_TAKE);
@@ -136,11 +155,12 @@ module dgemm
                     st   <= (n_m == 0 || n_n == 0 || n_b == 0) ? S_DONE : S_CLR;
                 end
                 S_CLR: begin
-                    // ONE CLOCK OF CLEAR, then the first block. The lane clears its accumulator on `clr` and takes a
-                    // block on the next clock, which is the contract `tb_lane` drives.
+                    // ONE CLOCK OF CLEAR, then the address of the first block, then the block. The lane clears its
+                    // accumulator on `clr` and takes a block two clocks later.
                     b_q <= '0;
-                    st  <= S_FEED;
+                    st  <= S_ADDR;
                 end
+                S_ADDR: st <= S_FEED;
                 S_FEED: begin
                     if (b_q == nb_q - 16'd1) st <= S_WAIT;
                     else                     b_q <= b_q + 16'd1;
