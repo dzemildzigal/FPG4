@@ -19,6 +19,17 @@
 // arrays give sixteen independent reads; one array gives one read and would need sixteen clocks. The rows are therefore
 // declared as separate memories, indexed by the image.
 //
+// THE WINDOW HAS A DEPTH, AND ONE IS A LEGAL DEPTH. `dW` sums over the whole batch, and a batch of 128 is eight groups
+// of sixteen images. Two arrangements are possible and both are this block:
+//
+//   NB = 8   the whole batch sits in the window, so one element set runs to completion in one pass and the lane holds
+//            the accumulator. 128 images by 64 features by 40 bits is 41 kB, about nine block RAM tiles.
+//   NB = 1   one group at a time, so the accumulators have to live in a store and be read and written eight times per
+//            batch. Five kB, and the accumulator store joins the loop.
+//
+// The depth is a number and not a mode bit, and the address arithmetic is the same either way: a block is one more
+// index on the same memory.
+//
 // NO ARITHMETIC, so nothing here can saturate, round or overflow. The value that goes in is the value that comes out.
 
 `timescale 1ns/1ps
@@ -26,9 +37,11 @@
 module grad_window
   import fpg4_pkg::*;
 #(
-    parameter int unsigned N  = 64,       // values per image
-    parameter int unsigned DW = 40,       // bits per value, signed
-    parameter int unsigned AW = 6         // log2 of N, the position width
+    parameter int unsigned N   = 64,      // values per image
+    parameter int unsigned DW  = 40,      // bits per value, signed
+    parameter int unsigned AW  = 6,       // log2 of N, the position width
+    parameter int unsigned NB  = 1,       // how many groups of sixteen images the window holds
+    parameter int unsigned BAW = 1        // log2 of NB, the block index width
 )(
     input  logic                     clk,
     input  logic                     clr,
@@ -36,25 +49,27 @@ module grad_window
     // WRITE: one value of one image. Sixteen images of N values are N*16 clocks and nothing is ever overwritten
     // before it is read.
     input  logic                     wr_en,
+    input  logic [BAW-1:0]           wr_blk,
     input  logic [3:0]               wr_img,
     input  logic [AW-1:0]            wr_pos,
     input  logic signed [DW-1:0]     wr_val,
 
     // READ: one position across all sixteen images, one clock
     input  logic                     col_en,
+    input  logic [BAW-1:0]           col_blk,
     input  logic [AW-1:0]            col_pos,
     output logic signed [DW-1:0]     col_vec[16],
     output logic                     col_valid
 );
 
-    // Sixteen rows, each its own memory. A column read is one value from each row, which is one read per row.
-    logic signed [DW-1:0] row_mem [16][N];
+    // Sixteen rows per block, each row its own memory. A column read is one value from each row of one block.
+    logic signed [DW-1:0] row_mem [NB][16][N];
 
     logic signed [DW-1:0] col_q [16];
     logic                 col_v_q;
 
     always_ff @(posedge clk) begin
-        if (wr_en) row_mem[wr_img][wr_pos] <= wr_val;
+        if (wr_en) row_mem[wr_blk][wr_img][wr_pos] <= wr_val;
     end
 
     always_ff @(posedge clk) begin
@@ -63,7 +78,7 @@ module grad_window
             for (int m = 0; m < 16; m++) col_q[m] <= '0;
         end else begin
             col_v_q <= col_en;
-            if (col_en) for (int m = 0; m < 16; m++) col_q[m] <= row_mem[m][col_pos];
+            if (col_en) for (int m = 0; m < 16; m++) col_q[m] <= row_mem[col_blk][m][col_pos];
         end
     end
 
