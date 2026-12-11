@@ -7179,3 +7179,39 @@ store would be 784 x 64 codes for layer nought; the read costs one address.
   version needs its own vectors.**
 - `v_store_r6`'s stored mantissa is a constant, 2^39, held in forty bits per element. **Not taken: the consumer wants a
   mantissa, and a one-bit interface is a different contract.**
+
+## 5.109 `optim_loop`: ONE BLOCK'S WHOLE OPTIMIZER PASS, GREEN, 2026-12-08
+
+`PASS: optim_loop 24 rows (12 weight, 12 bias), 2233 checks, 0 failures, 2 encoder clips`, in the gate, 60 benches.
+
+**This is the training loop.** One block of sixteen along K, through eight gated blocks, in `train_step`'s own order:
+
+    eg            = pg - 68
+    S, ec         = m_ema(mm, me, g, eg)
+    vm, ve        = v_ema(vm, ve, g, eg)                    the NEW v, before the step reads it
+    Sd, ed, hot   = adam_delta(S, ec, vm, ve, ct, P)
+    dw            = step_at((Sd, ed), P)
+    wc, ws, e     = store_project(wc, ws, dw, P, seed)      the store moved and re-gridded
+    S, ec, nclip  = inject(S, ec, vm, ve, e, P, at, ws)     the error into the momentum
+    mm, me        = bfp_round(S, ec, m_bits)
+    vm, ve        = v_store_r6(vm, ve)                      WEIGHTS ONLY
+
+**The fixture is Python.** Each row is one block sliced out of the tensors the shipped `train_step` produced, and it
+carries every input and every answer. Twenty-four rows: two blocks by two columns of all three weight tensors and all
+three bias columns. The answers match to the bit: the momentum at sixteen bits, the second moment, the store's codes and
+scale, the step and the error.
+
+**Two paths, one module.** A bias column is the same chain with `BIAS = 1'b1`: no `store_project`, no injection, and its
+momentum stored at **forty** bits instead of sixteen — which is why the two instances in the bench differ in `MW` as well
+as in `BIAS`. Weight latency is **61 clocks a block**, bias **19**, both measured.
+
+### Faults
+
+| # | Fault | Rule |
+| :--- | :--- | :--- |
+| **146** | the loop ran `v_store_r6` on both paths. `train_step` writes `sb["vm"], sb["ve"] = vmb, veb` for a bias — **raw**, no r6 grid, because that grid is the weight tensor's storage saving and nothing else. The bias's second moment came back as a constant 2^39 | when two paths share a chain, **diff the two paths line by line in the reference**, not just the chain |
+| **147** | latching all the answers in the `v_store_r6` state left the **bias** with zeros, because that state never runs on the bias path | a latch belongs to the stage that produces its input, not to the last state of the longest path |
+| **148** | the bench compared the bias's `vm` against Python's **raw** `v_ema` answer while the design gave the r6 form, so the bench and the design disagreed about which was right | a bench that disagrees with the reference on a path is a bench that has not read the path |
+
+The pass order matters twice and both are in the reference: `adam_delta` reads the **new** v, and `inject` reads the
+**new** scale code from `store_project`.
