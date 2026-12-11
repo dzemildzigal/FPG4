@@ -6783,3 +6783,40 @@ earlier in the same pass. Two ports of one store agreeing on the same values is 
 Fault 120 is the one to keep: the commit before it passed the full gate, and the tie-off was a *cosmetic* improvement.
 A cosmetic change still needs the gate, and the lint line that predicted the failure was already on the screen when I
 pushed.
+
+## 5.99 `db_acc`: THE BIAS GRADIENT IS EXACT, AND IT COSTS NOTHING, GREEN, 2026-12-08
+
+`rtl/datapath/db_acc.sv` is sixteen exact column sums. `PASS: db_acc 3 layers, 112 checks, 0 failures, 384 records
+added in 384 clocks, clamp driven both ways`, in the gate. Full tree **51 PASS, 0 FAIL**.
+
+### The reference says it is exact, and now this project has measured it
+
+`fixp_train.py:623` computes `gb, pgb = fit_bits(dz.sum(axis=0), pdz)`: the column sum of the **unrounded** `dZ`, then
+cut to forty bits with the point raised by the same count. That cut is the one thing that could make the reference's
+answer differ from an exact sum, so `python/db_vectors.py` records the shift each layer took:
+
+| Layer | Images × classes | `dz` bits | `db` bits | Shift on `db` | Shift on `dz` |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| last | 128 × 12 | 24 | 29 | **0** | **0** |
+| hidden 2 | 128 × 64 | 15 | 20 | **0** | **0** |
+| hidden 1 | 128 × 64 | 17 | 21 | **0** | **0** |
+
+**No layer needed a shift, so the exact integer sum IS the reference's answer.** That is a measured fact about this
+model, not an assumption, and the bench fails loudly if a future model breaks it.
+
+### It rides the gradient-down pass, so it costs no clock and no read
+
+The `dA` operand for one image **is** that image's whole class vector, sixteen classes at a time, out of the tile
+store's column port. That record is `dA`'s operand and this block's next addend at once. **384 records for a batch of
+128 across three layers** — 128 per layer — which is the 384 clocks the budget already carried, now with a bench behind
+the number.
+
+### Two faults
+
+| # | Fault | Rule |
+| :--- | :--- | :--- |
+| **121** | `sat <= sat + 1` **inside the sixteen-iteration loop**. Every iteration read the same old value, so sixteen clamps counted as one. **This is fault 98 in `grad_relu` repeated in the same week** | a counter incremented inside a loop of non-blocking assignments counts the loop, not the values. Sum the count combinationally, in an `always_comb`, and add it once. Any `<= <signal> + 1` inside a `for` is this fault until proved otherwise |
+| **122** | the bench's own directed expectation was wrong: it counted the first bottom add as a clamp, but that add lands on `max + min` which is **minus one**, inside the container | write the arithmetic of a directed case out in the comment. An expectation computed by instinct is a second place to be wrong, and here the block was right and the bench was wrong |
+
+Fault 121 deserves its own line in the fault list because it is a **recurrence**: the same mistake, the same shape, one
+week apart, in two different blocks. The searchable form is `<= ` and ` + 32'd1` on the same line as a `for` loop body.
