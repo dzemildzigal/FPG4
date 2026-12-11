@@ -84,12 +84,17 @@ def main():
               % (k, R, C, int(me.min()), int(me.max()), eg,
                  int(F.bit_length(Ss).max()) if Ss.size else 0,
                  int(np.abs(Ss).max()) if Ss.size else 0, int(ec.min()), int(ec.max())))
+        # EVERY VALUE IS WRITTEN IN HEX, TWO'S COMPLEMENT AT SIXTY FOUR BITS. `%d` in a Verilog `$fscanf` reads THIRTY
+        # TWO bits, and the gradient at its point reaches 2^46: a decimal file is read back as garbage that still looks
+        # like a gradient. `%h` reads the variable's own width, so the bench gets the number the reference made.
+        def hx(a):
+            return " ".join("0x%016x" % (int(v) & ((1 << 64) - 1)) for v in np.asarray(a).reshape(-1))
         lines.append("%d %d %d" % (R, C, eg))
-        lines.append(" ".join(str(int(v)) for v in me.reshape(-1)))
-        lines.append(" ".join(str(int(v)) for v in mm.reshape(-1)))
-        lines.append(" ".join(str(int(v)) for v in np.asarray(g).reshape(-1)))
-        lines.append(" ".join(str(int(v)) for v in Ss.reshape(-1)))
-        lines.append(" ".join(str(int(v)) for v in ec.reshape(-1)))
+        lines.append(hx(me))
+        lines.append(hx(mm))
+        lines.append(hx(g))
+        lines.append(hx(Ss))
+        lines.append(hx(ec))
 
     open(OUT, "w").write("\n".join(lines) + "\n")
     print("M_EMA_VECTORS %d calls, wrote %s" % (len(calls), OUT))

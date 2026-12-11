@@ -217,6 +217,33 @@ package fpg4_pkg;
   localparam logic signed [ACC_W-1:0] RN_MAX = {1'b0, {(ACC_W-1){1'b1}}};
   localparam logic signed [ACC_W-1:0] RN_MIN = {1'b1, {(ACC_W-1){1'b0}}};
 
+  // ------------------------------------------------------------------------------------ the wide rounding shift
+  // `fixp_train.shift_rn` at sixty four bits: a LEFT shift for a positive amount, a right shift that rounds to the
+  // nearest with a half away from zero for a negative one. The reference clips the right shift to 62 bits, so an amount
+  // of minus sixty three behaves as minus sixty two, and this function does the same.
+  //
+  // IT IS SEPARATE FROM `shift_rn48` AND NOT A WIDENING OF IT. The forty eight bit version saturates a left shift,
+  // because a value at the accumulator's width that is shifted far left cannot be held. This one cannot saturate: the
+  // caller of `wide_sum` aligns every term UNDER its block's top exponent, so the answer is below 2^60 by construction,
+  // and a saturation here would mean the block top was wrong. The bench compares against the reference and would see it.
+  function automatic logic signed [63:0] shift_rn64(input logic signed [63:0] v,
+                                                    input logic signed [8:0]  s);
+      logic signed [63:0] mag, half;
+      logic        [6:0]  n;
+      int unsigned        su;
+      if (s >= 0) begin
+          su = (s > 9'sd62) ? 32'd62 : int'(s);
+          shift_rn64 = v <<< su;
+      end else begin
+          su   = (-s > 63) ? 32'd62 : ((s == -9'sd63) ? 32'd62 : int'(-s));
+          n    = 7'(su);
+          mag  = (v < 0) ? -v : v;
+          half = (n == 7'd0) ? 64'd0 : (64'd1 << (n - 7'd1));
+          mag  = (mag + half) >>> n;
+          shift_rn64 = (v < 0) ? -mag : mag;
+      end
+  endfunction
+
   function automatic logic signed [ACC_W-1:0] shift_rn48(input logic signed [ACC_W-1:0] v,
                                                          input logic signed [8:0]     s,
                                                          output logic                 clamped);

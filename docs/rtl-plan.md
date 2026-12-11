@@ -6820,3 +6820,56 @@ the number.
 
 Fault 121 deserves its own line in the fault list because it is a **recurrence**: the same mistake, the same shape, one
 week apart, in two different blocks. The searchable form is `<= ` and ` + 32'd1` on the same line as a `for` loop body.
+
+## 5.100 `m_ema`: THE FIRST MOMENT, GREEN, 2026-12-08
+
+`rtl/datapath/m_ema.sv` is `fixp_train.wide_sum` for the one call that makes the first moment:
+`m = b1 m + (1 - b1) g`. `PASS: m_ema 6 calls, 3450 blocks, 62100 checks, 0 failures, 3450 clocks`, in the gate.
+Full tree **52 PASS, 0 FAIL**.
+
+### The fixture comes from the shipped step, at the second step
+
+`python/m_ema_vectors.py` wraps `m_ema` itself inside `fixp_train.train_step` under **L7d**, records the calls of the
+**second** step, and writes them. Second and not first: after step one `m` is `b1·0 + (1-b1) g`, so a fixture from the
+first step would prove this block on **one live term and a zero exponent**. Six calls, because a step updates three
+weight matrices and three bias columns.
+
+### Three widths the fixture dictated, and one it exposed
+
+| Fact | Where it came from |
+| :--- | :--- |
+| the wide sum reaches **61 bits** | `|S|` max over 55,184 elements; the container is 64 |
+| the exponent is **signed** | `me` -48…0, `eg` -8…-30, `ec` down to **-69** |
+| the zero mark must be below every real exponent | `NEG = -512` in an 11-bit field, against a real minimum of -69 |
+| **a bias's `m` is FORTY bits, not sixteen** | `bfp_round(Sb, ecb, 40)`. A weight's is `cfg["m_bits"]` = 16 |
+
+### A method that worked, and is now the rule for this section
+
+Before any RTL ran, twenty lines of numpy reproduced **this block's plan** — two products, two `bit_length`s, the block
+top, `ec = top - 60`, two aligned terms — and compared it with the reference over **55,184 elements: 0 mismatches**. So
+when the bench then failed, the *design* was already known good and the fault had to be in the implementation. That
+turned four gate runs of "which part is wrong" into four runs of "find the line". **Write the plan in Python first when
+the reference is a function with more than two steps.**
+
+### Three faults
+
+| # | Fault | Rule |
+| :--- | :--- | :--- |
+| **123** | `MW+17'(x)` **is not a cast**. SystemVerilog reads `17` as the cast's size, so the expression is `MW + 17'(x)`, an **addition**. Both products became `16 + 0·16 + constant`, and the block of zeros produced **58,998**. Silent, plausible, and no lint or port check can see it | a cast's size must be a **single token or a named parameter**. Write `localparam int T1W = MW + 17;` and use `T1W'(x)`, or drop the cast and let the assignment's width size the product. **Grep for `+<digits>'(`, which is the shape of this fault** |
+| **124** | the port's mantissa was **sixteen bits**, and the reference stores a **bias's `m` at forty** (`bfp_round(Sb, ecb, 40)`), because a bias is not a blocked tensor and has no payload grid. Every bias mantissa was truncated and call one gave garbage | a port is as wide as the **widest value the reference stores**, not as wide as the common case |
+| **125** | two literals that do not fit their declared signed width: `16'sd58982` (past 32767) and `-(10'sd512)` (a 10-bit signed minimum is -512, but the literal `512` overflows before the negation) | a constant is as wide as its value, and a negative literal needs the width of the **magnitude** it is built from |
+
+**Withdrawn:** I first blamed `%d` in `$fscanf` reading only thirty two bits, and rewrote the fixture in hex. The
+symptom did not change, so `%d` was **not** the cause. The hex file is kept, because a 64-bit two's complement value
+written in hex cannot be misread by width, but the claim that decimal reading caused the failure is withdrawn here.
+
+### What the six calls measure, for the record
+
+| Call | Shape | `me` | `eg` | `ec` |
+| :--- | :--- | :--- | :--- | :--- |
+| 0 | 784 × 64 | -24…0 | -13 | -69…0 |
+| 1 | 64 × 1 | -48…-47 | -21 | -69…-68 |
+| 2 | 64 × 64 | -20…0 | -10 | -65…0 |
+| 3 | 64 × 1 | -48 | -19 | -69 |
+| 4 | 64 × 12 | -16…0 | -8 | -61…0 |
+| 5 | 16 × 1 | -48 | -30 | -69 |
