@@ -29,7 +29,7 @@ module tb_decode_at_p
     logic [WW-1:0] ws = '0;
     logic [3:0] code[N];
 
-    logic signed [63:0] v[N];
+    logic signed [47:0] v[N];
     logic valid;
 
     decode_at_p #(.N(N), .PW(PW), .WW(WW)) dut (

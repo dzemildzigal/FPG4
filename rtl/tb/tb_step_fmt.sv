@@ -50,11 +50,11 @@ module tb_step_fmt
     logic [6:0] mbits = 7'd16;
     logic signed [EW-1:0] ec;
     logic signed [63:0]   S_b[N];
-    logic signed [63:0]   mm[N];
+    logic signed [39:0]   mm[N];      // `bfp_round` answers at forty bits: the widest a stored mantissa gets
     logic signed [EW-1:0] me;
     logic vb;
 
-    bfp_round #(.N(N), .EW(EW)) u_bfp (
+    bfp_round #(.N(N), .EW(EW), .MW(40)) u_bfp (
         .clk(clk), .clr(clr), .en(en_b), .mbits(mbits), .ec(ec), .S(S_b),
         .mm(mm), .me(me), .valid(vb));
 

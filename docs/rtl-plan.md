@@ -7127,3 +7127,55 @@ are reported, not hidden: the block's own scale rule replaced a value above six 
 | **145** | the bench checked `busy` on the clock `done` was high. `done` is asserted **while** the sequencer is still in its last state, so `busy` is high there by construction | check a handshake on the clock after it, or check the pair the design actually defines |
 
 The measured latency is **29 clocks a block**, printed by the bench.
+
+## 5.108 THE FABRIC PASS: WHAT THE FIRST STRAIGHTFORWARD VERSION WASTED, 2026-12-08
+
+Dzemo's rule: **the data is bit-identical to Python, and the fabric is bought out wherever possible.** This section is
+the audit of the blocks built in §5.102 to §5.107. Every change below leaves every answer the same: the full gate read
+**60 PASS, 0 FAIL** before the pass and **60 PASS, 0 FAIL** after it, with the same check counts, to the number.
+
+### Dead registers, found by grepping every delay line for a reader
+
+| Where | What | Cost |
+| :--- | :--- | :--- |
+| `adam_delta` | `ve_d`, a seven-deep delay of the v exponent, **written and never read** — `hot` is computed at stage nought from `ve` itself | **1,232 FF** |
+| `adam_delta` | `v_d`, a valid chain nothing gates on, because the gating uses `v_pow_half`'s own `valid` | 7 FF |
+| `inject` | `e_d`, a seven-deep delay of the **64-bit** clipped error, **written and never read** — the product uses `en_d` | **7,168 FF** |
+| `inject` | `v_d`, the same dead valid chain | 7 FF |
+
+**The rule: a delay line is a register file with a reader or it is waste.** Grep the signal; if the only lines that
+mention it are its own assignment, delete it.
+
+### Holds wider than their quantity
+
+| Where | Was | Is | Why |
+| :--- | :--- | :--- | :--- |
+| `adam_delta` `mn2_d` | 64 bits | **34 bits** | `k1 = max(bit_length(S) - 32, 0)` cuts S to 32 bits, so a signed 34-bit container holds every value |
+| `inject` `en_d` | 64 bits | **26 bits** | `sn = max(bit_length(e) - 24, 0)`, so 24 bits and a sign |
+| `decode_at_p` output | 64 bits | **48 bits** | the decoded store is 36 bits at P = 32; the accumulator width covers the format |
+| `bfp_round` output | 64 bits | **40 bits** | a stored mantissa is 16 bits for a weight and 40 for a bias, and `MW` is a parameter |
+| `store_project` `dw_q` | 64 bits | **48 bits** | `check_bits("the store target", target, 46)` |
+
+Saving: 7 x 16 x 30 = 3,360 FF; 7 x 16 x 38 = 4,256 FF; 16 x 16 = 256; 16 x 24 = 384; 16 x 16 = 256.
+
+**Total removed: about 16,900 flip-flops** — more than the whole forward datapath's 10,354 at build 99. The first version
+of a block is written for the answer, and the answer does not care how wide the box is.
+
+### What the transpose costs here, which is nothing
+
+`store_project` takes **one column of one block of sixteen along K**: sixteen codes that came out of sixteen different
+banks of one tile. The transpose that Python writes as `target.T` never happens, because the encoder reads the column
+directly — the same wiring decision as ADR-024, applied to the store instead of the activation. A second copy of the
+store would be 784 x 64 codes for layer nought; the read costs one address.
+
+### Candidates measured and NOT taken
+
+- `adam_delta` and `inject` each instantiate sixteen `v_pow_half`, and the loop runs them at different times. One shared
+  instance would halve that logic. It costs a mux on the exponent and a re-timed latency, and the loop has 61 clocks a
+  block of slack. **Not taken yet: it needs its own bench, and a shared block that is wrong in both arms is worse than
+  two blocks that are right.**
+- `bfp_round` calls `rhe_shift64` twice per element, and the second call matters only when the rounding carried. A
+  two-clock path would halve it. **Not taken: the reference's algorithm is one pass with a re-test, and a two-clock
+  version needs its own vectors.**
+- `v_store_r6`'s stored mantissa is a constant, 2^39, held in forty bits per element. **Not taken: the consumer wants a
+  mantissa, and a one-bit interface is a different contract.**

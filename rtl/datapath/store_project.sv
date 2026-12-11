@@ -56,11 +56,11 @@ module store_project
     logic [PW-1:0]      P_q;
     logic [WW-1:0]      ws_q;
     logic [3:0]         code_q[N];
-    logic signed [63:0] dw_q[N];
+    logic signed [ACC_W-1:0] dw_q[N];   // the step is at most 46 bits: `check_bits("the store target", target, 46)`
 
     // ---------------------------------------------------------------- the one decoder, used twice
     logic               dec_en, dec_valid;
-    logic signed [63:0] dec_v[N];
+    logic signed [47:0] dec_v[N];
     logic [WW-1:0]      ws_sel;
     logic [3:0]         code_sel[N];
     logic               enc_done;
@@ -87,7 +87,7 @@ module store_project
     for (genvar i = 0; i < N; i++) begin
         assign dec_narrow[i] = ACC_W'(dec_v[i]);
         assign tgt_narrow[i] = tgt[i];
-        assign dw_narrow[i]  = ACC_W'(dw_q[i]);
+        assign dw_narrow[i]  = dw_q[i];
     end
 
     assign sub1_start = (st == S_SUB1) && dec_valid;
@@ -179,7 +179,7 @@ module store_project
                     ws_q <= ws;
                     for (int i = 0; i < N; i++) begin
                         code_q[i] <= code[i];
-                        dw_q[i]   <= dw[i];
+                        dw_q[i]   <= ACC_W'(dw[i]);
                     end
                     st <= S_DEC1;
                 end

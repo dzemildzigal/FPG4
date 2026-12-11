@@ -68,7 +68,7 @@ module adam_delta
     // ---------------------------------------------------------------- stage nought: the three cuts and the clamp
     logic                 live[N], hot[N];
     logic [5:0]           k1[N];
-    logic signed [SW-1:0] mn2[N];
+    logic signed [33:0]   mn2[N];       // |mn2| <= 2^32: `k1` cut S to 32 bits
     logic [5:0]           n_hot;
 
     always_comb begin
@@ -77,7 +77,7 @@ module adam_delta
             live[i] = (S[i] != '0) && (vm[i] != '0);
             k1[i]   = (bl64(S[i]) > 7'd32) ? 6'(bl64(S[i]) - 7'd32) : 6'd0;
             // A RIGHT SHIFT IS A NEGATIVE AMOUNT to `shift_rn64`, which rounds a half away from zero, as `shr_rn` does.
-            mn2[i]  = shift_rn64(S[i], -9'(k1[i]));
+            mn2[i]  = 34'(shift_rn64(S[i], -9'(k1[i])));
             // THE EPS CLAMP TESTS THE EXPONENT OF v, WITH THE THIRTY NINE OF THE MANTISSA'S RANGE INSIDE IT.
             hot[i]  = live[i] && ((((-ve[i]) - EW'(39)) >>> 1) >= EW'(EMAX));
             if (hot[i]) n_hot = n_hot + 6'd1;
@@ -85,22 +85,11 @@ module adam_delta
     end
 
     // ---------------------------------------------------------------- the pipeline registers
-    logic signed [SW-1:0] mn2_d[LAT][N];
+    logic signed [33:0]   mn2_d[LAT][N];
     logic [5:0]           k1_d[LAT][N];
     logic                 live_d[LAT][N], hot_d[LAT][N];
     logic signed [EW-1:0] ec_d[LAT];
     logic [39:0]          ct_d[LAT];
-    logic                 v_d[LAT];
-
-    always_ff @(posedge clk) begin
-        if (clr) begin
-            for (int k = 0; k < LAT; k++) v_d[k] <= 1'b0;
-        end else begin
-            v_d[0] <= blk_en;
-            for (int k = 1; k < LAT; k++) v_d[k] <= v_d[k-1];
-        end
-    end
-
     always_ff @(posedge clk) begin
         if (blk_en) begin
             ec_d[0] <= ec;
@@ -128,14 +117,6 @@ module adam_delta
     logic        [30:0]   rm[N];
     logic signed [EW-1:0] re_v[N];
     logic                 vph_valid;
-    logic signed [EW-1:0] ve_d[LAT][N];
-
-    always_ff @(posedge clk) begin
-        if (blk_en) for (int i = 0; i < N; i++) ve_d[0][i] <= ve[i];
-        for (int k = 1; k < LAT; k++)
-            for (int i = 0; i < N; i++) ve_d[k][i] <= ve_d[k-1][i];
-    end
-
     v_pow_half #(.N(N), .VW(VW), .EW(EW)) u_vph (
         .clk(clk), .clr(clr), .vec_en(blk_en), .sign(1'b0),
         .vm(vm), .ve(ve), .mant(rm), .re(re_v), .valid(vph_valid));
@@ -155,7 +136,7 @@ module adam_delta
             re_use[i] = hot_d[LAT-1][i] ? (EW'(EMAX) - EW'(30)) : re_v[i];
             e2_c[i]   = ec_d[LAT-1] + EW'(k1_d[LAT-1][i]) + re_use[i] + EW'(4);
             // A PRODUCT IS AS WIDE AS THE SUM OF ITS FACTORS (fault 99): 33 by 6 by 18 gives 57.
-            comb_c[i] = mn2_d[LAT-1][i] * 64'(shift_rn64(64'(hot_d[LAT-1][i] ? 31'h40000000 : rm[i]), -9'sd24))
+            comb_c[i] = 64'(mn2_d[LAT-1][i]) * 64'(shift_rn64(64'(hot_d[LAT-1][i] ? 31'h40000000 : rm[i]), -9'sd24))
                       * 64'(32'(ct_d[LAT-1]) >> 20);
             if (hot_d[LAT-1][i])  comb_hot_n  = comb_hot_n + 5'd1;
             if (live_d[LAT-1][i] && ((e2_c[i] < E2_MIN) || (e2_c[i] > E2_MAX))) comb_clip_n = comb_clip_n + 6'd1;

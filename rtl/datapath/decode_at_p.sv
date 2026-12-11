@@ -20,7 +20,8 @@ module decode_at_p
 #(
     parameter int unsigned N   = 16,
     parameter int unsigned PW  = 7,
-    parameter int unsigned WW  = 8
+    parameter int unsigned WW  = 8,
+    parameter int unsigned OW  = 48          // the widest a decoded store gets: 36 bits at P = 32, and 48 covers the format
 )(
     input  logic                clk,
     input  logic                clr,
@@ -29,7 +30,7 @@ module decode_at_p
     input  logic [WW-1:0]       ws,          // the scale code of the block these sixteen codes belong to
     input  logic [3:0]          code[N],
 
-    output logic signed [63:0]  v[N],
+    output logic signed [OW-1:0] v[N],
     output logic                valid
 );
 
@@ -48,7 +49,7 @@ module decode_at_p
     endfunction
 
     logic signed [8:0] sh;
-    logic signed [63:0] v_c[N];
+    logic signed [OW-1:0] v_c[N];
 
     always_comb begin
         sh = 9'(ws >> 2) + 9'sd68 - 9'sd31 - 9'sd2 - 9'(P) - 9'sd1;
@@ -58,7 +59,7 @@ module decode_at_p
             // wrote the shift count instead of its value and every decoded weight came out five sevenths of its own
             // size: a wrong constant scaled by a ratio, which no power-of-two sanity check would ever catch.
             u = shift_rn64(64'(64'(4) + 64'(ws & 8'h03)) * 64'(mag(code[i][2:0])), sh);
-            v_c[i] = code[i][3] ? -u : u;
+            v_c[i] = OW'(code[i][3] ? -u : u);
         end
     end
 

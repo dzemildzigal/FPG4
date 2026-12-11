@@ -19,7 +19,8 @@ module bfp_round
   import fpg4_pkg::*;
 #(
     parameter int unsigned N  = 16,
-    parameter int unsigned EW = 11
+    parameter int unsigned EW = 11,
+    parameter int unsigned MW = 40          // the widest a stored mantissa gets: 16 for a weight, 40 for a bias
 )(
     input  logic                 clk,
     input  logic                 clr,
@@ -28,7 +29,7 @@ module bfp_round
     input  logic signed [EW-1:0] ec,
     input  logic signed [63:0]   S[N],
 
-    output logic signed [63:0]   mm[N],
+    output logic signed [MW-1:0] mm[N],
     output logic signed [EW-1:0] me,
     output logic                 valid
 );
@@ -62,7 +63,7 @@ module bfp_round
             valid <= en;
             if (en) begin
                 me <= ec + EW'(s1);
-                for (int i = 0; i < N; i++) mm[i] <= q1[i];
+                for (int i = 0; i < N; i++) mm[i] <= MW'(q1[i]);
             end
         end
     end

@@ -62,7 +62,8 @@ module inject
     localparam logic signed [EW-1:0] NEG = -11'sd512;   // the exponent of a zero term, below every real one
 
     // ---------------------------------------------------------------- stage nought: the guard, the cut, the count
-    logic signed [SW-1:0] e_c[N], en_c[N];
+    logic signed [SW-1:0] e_c[N];
+    logic signed [25:0]   en_c[N];
     logic signed [EW-1:0] e2_c[N];
     logic                 live_c[N];
     logic        [4:0]    nclip;
@@ -83,34 +84,22 @@ module inject
             e_c[i] = (err[i] > bnd) ? bnd : ((err[i] < -bnd) ? -bnd : err[i]);
             if (e_c[i] != err[i]) nclip = nclip + 5'd1;
             live_c[i] = (vm[i] != '0) && (e_c[i] != '0);
-            en_c[i]   = shift_rn64(e_c[i], -9'(bl64(e_c[i]) > 7'd24 ? 7'(bl64(e_c[i]) - 7'd24) : 7'd0));
+            en_c[i]   = 26'(shift_rn64(e_c[i], -9'(bl64(e_c[i]) > 7'd24 ? 7'(bl64(e_c[i]) - 7'd24) : 7'd0)));
             e2_c[i]   = EW'(P) - 11'(OFF) + EW'((bl64(e_c[i]) > 7'd24) ? 7'(bl64(e_c[i]) - 7'd24) : 7'd0) + EW'(4);
         end
     end
 
     // ---------------------------------------------------------------- the pipeline
-    logic signed [SW-1:0] en_d[LAT][N], e_d[LAT][N];
+    logic signed [25:0]   en_d[LAT][N];   // |en| <= 2^24: `sn` cut e to 24 bits
     logic signed [EW-1:0] e2_d[LAT][N], ec_d[LAT];
     logic                 live_d[LAT][N];
     logic signed [AW-1:0] at_d[LAT];
-    logic                 v_d[LAT];
-
-    always_ff @(posedge clk) begin
-        if (clr) begin
-            for (int k = 0; k < LAT; k++) v_d[k] <= 1'b0;
-        end else begin
-            v_d[0] <= blk_en;
-            for (int k = 1; k < LAT; k++) v_d[k] <= v_d[k-1];
-        end
-    end
-
     always_ff @(posedge clk) begin
         if (blk_en) begin
             ec_d[0] <= ec;
             at_d[0] <= at;
             for (int i = 0; i < N; i++) begin
                 en_d[0][i]   <= en_c[i];
-                e_d[0][i]    <= e_c[i];
                 e2_d[0][i]   <= e2_c[i];
                 live_d[0][i] <= live_c[i];
             end
@@ -120,7 +109,6 @@ module inject
             at_d[k] <= at_d[k-1];
             for (int i = 0; i < N; i++) begin
                 en_d[k][i]   <= en_d[k-1][i];
-                e_d[k][i]    <= e_d[k-1][i];
                 e2_d[k][i]   <= e2_d[k-1][i];
                 live_d[k][i] <= live_d[k-1][i];
             end
@@ -146,7 +134,7 @@ module inject
             // `at` IS NEGATIVE AND MUST STAY SIGNED. Casting it with `64'(at)` turns minus 493233268 into 2^64 minus
             // that, and the product then truncates to a value near 2^63 instead of near 2^29: the injected term swamped
             // the momentum and its exponent, and the block's answer was the wide sum shifted by the wrong octave.
-            p2_c[i]  = shift_rn64((en_d[LAT-1][i] * 64'(sq[i])), -9'sd24) * at_d[LAT-1];
+            p2_c[i]  = shift_rn64((64'(en_d[LAT-1][i]) * 64'(sq[i])), -9'sd24) * at_d[LAT-1];
             e2p_c[i] = e2_d[LAT-1][i] + se[i];
         end
     end
