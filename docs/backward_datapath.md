@@ -123,7 +123,14 @@ read that returns sixteen nibbles selected by an index. No arithmetic.
 Bench: write tiles with known payloads, read every row and every column, compare against the Python tile.
 Vectors: `python/tile_bank_vectors.py`, from `encode_tiles` on the real fixture weights.
 
-**Step 2. `amax256`: the tile's maximum.**
+**Step 2. `amax256`: the tile's maximum. BUILT 2026-12-08, and it needed no new block.**
+`amax16p` already streams groups of `UNITS` values until `in_last`, so the tile maximum is sixteen units and sixteen
+groups. `PASS: amax256 39 tiles of 256 values, 156 checks, 0 failures, 624 clocks of input, latency 19`. The
+latency is 256/16 + 3 = 19 clocks against the module's documented tail. Twenty of the 39 tiles are real weight tiles
+decoded at the store's own point; the rest are a single spike at sixteen different positions including the first and
+last value of a tile, a negative spike of the same magnitude, a tile of zeros, and a magnitude at the top of the 48
+bit port. Tiles run back to back with `start` on the clock after `done`, so a `start` that cleared nothing would
+answer with an earlier tile's maximum and the bench would say so.
 Sixteen `amax16` blocks and a max tree, so the scale of a tile comes from 256 values and not from 16. This is
 the only arithmetic the coarse tile adds.
 Bench: 200 tiles against `np.abs(T.reshape(...)).max(axis=(1,3))`, with the extremes first.
