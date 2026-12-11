@@ -135,7 +135,14 @@ Sixteen `amax16` blocks and a max tree, so the scale of a tile comes from 256 va
 the only arithmetic the coarse tile adds.
 Bench: 200 tiles against `np.abs(T.reshape(...)).max(axis=(1,3))`, with the extremes first.
 
-**Step 3. `grad_window`: the sixteen-image window.**
+**Step 3. `grad_window`: the sixteen-image window. BUILT 2026-12-08.**
+`PASS: grad_window two sizes, 3748 checks, 0 failures, 2720 write clocks`. One module serves both windows: 64
+features of 40 bits for the layer's input, 16 classes of 40 bits for the loss gradient, and the bench runs both so
+the parameterisation is proved and not assumed. No vector file, on purpose: the block has no arithmetic, so every
+cell holds `100000 * image + position` and a misplaced row, a misplaced column, an off-by-one position or a stale
+cell all produce a wrong number with the cell named in the failure. Two full passes with different and negative
+patterns, a `col_valid` timing check, a pipelined run of sixteen reads on consecutive clocks, and one image
+overwritten to prove the other fifteen are untouched.
 Write one image's vector, read one feature's column of sixteen. Two read modes, one write port.
 Bench: write 16 vectors of 64 values, read 64 columns, every value exact and in the right place. This is where
 a bank index written backwards would hide, so the bench uses distinct values everywhere.
