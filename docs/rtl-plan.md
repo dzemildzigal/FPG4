@@ -6544,3 +6544,38 @@ The four new benches, in the same run:
 | `hadamard16` | 96 vectors, 1537 checks, W 48 to OW 52 |
 | `dz_colsum` | 7 cases, 85 checks, one case cuts by 3 bits |
 | `grad_relu` | 64 blocks, 4098 checks, 1976 kept and 2120 masked |
+
+## 5.93 THE BACKWARD SEQUENCER, AND TWO FAULTS THAT WERE ALREADY WRITTEN DOWN, 2026-12-08
+
+### Fault 101: a strobe registered one clock late
+
+`dgemm` drove the lane's `in_valid` from a register, so the lane took its block one clock after `feed` said the block
+was on the ports. Every output element then summed the blocks shifted by one. `rtl/encoder/enc_block.sv` already
+carries this exact fault, found on 2026-11-26, with this rule: **the strobes are combinational on the state, because a
+strobe that is true in a state is true with the data of that state.** I made the same mistake in a different file and
+the file that holds the rule did not stop me. Read the neighbour that has the same shape before writing the strobe.
+
+### Fault 102: `acc_valid` is a stream, and `acc_last` is the answer
+
+`dgemm` waited for `lane_acc_valid` and latched the accumulator. `acc_valid` is high for one cycle per block, five
+clocks behind the block, so it is high again and again while an element is being fed. The sequencer latched after the
+first of those pulses to land in its wait state, which was the pulse carrying the accumulator after block 2.
+`rtl/datapath/lane.sv` says it in the port comment, in these words: "`acc_valid` is one clock wide per fire, so while
+the sequencer fires every clock it is high every clock and it cannot say which of those pulses carries the finished
+sum. This output can."
+
+The measurement that named it: element `[0][0]` came back **20544** against **42720**, and a block-by-block model of
+`intmodel.Lane` gives 15360, 24576, **20544**, 22272, 31488, 31488, 35808, 42720 — 20544 is the accumulator after the
+third block. A bench that prints a plausible number instead of a wildly wrong one costs an extra round trip; the
+model that prints the accumulator after every block costs one script.
+
+**Rule it adds**: a "wait for valid" state machines needs the valid that means *finished*, and the block that owns the
+accumulator says which one that is. Read the port list of a block before sequencing it.
+
+### The result
+
+`PASS: dgemm 2 cases, 11524 checks, 0 failures, 28672 clocks, 8 and 4 blocks per element`. The two cases are one of
+each GEMM family, with the arrays and the answers recorded from `fixp_train.backward_fp4` itself through
+`python/dgemm_vectors.py`: the last layer's weight gradient (M 64, K 128 batch, N 16, eight blocks) and a hidden
+layer's gradient down (M 128, K 64, N 64, four blocks). The bench plays the stores, and every accumulator is compared
+at full 48 bit width.
