@@ -6610,17 +6610,21 @@ against `shift_rn` itself and will carry a real count as soon as Adam lands.
 `PASS: store_step 23 cases, 275326 checks, 0 failures, 110120 clocks, 0 saturations reported`. Three of the cases are
 whole weight matrices of the shipped store, 55,040 values, with the target and the error from `store_project` itself.
 
-## 5.95 `tile_encode`: WRITTEN, NOT YET GREEN, 2026-12-08
+## 5.95 `tile_encode`: THE BACKWARD PASS'S ENCODER, GREEN, 2026-12-08
 
 `rtl/encoder/tile_encode.sv` is the backward pass's encoder: a window of integers in, 16 by 16 tiles of payload codes
 out, one scale code per tile. It owns no arithmetic. It owns the order: `amax16p` for the tile's maximum, `enc_block`
 for the sixteen codes of one record (and `enc_block` takes the maximum on a port, which is exactly the tile rule), and
 `mag48` for the magnitude and sign that `enc_block` wants separately.
 
-**The bench is written and it FAILS.** It is `rtl/tb/tb_tile_encode.sv`, it is compiled by the gate, and it is
-**deliberately not in the gate's run list** so that the tree stays green while it is wrong. Its vectors are
-`rtl/tb/vec_tile_encode.txt`, 40 tiles of the real operands of the last layer, and the reference codes come from
-`fixp_train.encode_tiles` with the nearest payload so the file reproduces to the byte.
+**It passes.** `PASS: tile_encode 2 operands, 40 tiles, 11528 checks, 0 failures, 21358 clocks`, and it is in the
+gate's run list: the full tree is **48 PASS, 0 FAIL**. Its vectors are `rtl/tb/vec_tile_encode.txt`, 40 tiles of the
+real operands of the last layer, and the reference codes come from `fixp_train.encode_tiles` with the nearest payload
+so the file reproduces to the byte.
+
+The bench checks three things on every tile: each of the sixteen records' sixteen codes against Python, the tile's
+scale code, and the tile count. It also checks that nothing clipped, because a tile shared by 256 values at the `up`
+rule cannot clip by construction (ADR-032).
 
 ### Five faults it found in the module, and two in the bench
 
@@ -6633,13 +6637,20 @@ for the sixteen codes of one record (and `enc_block` takes the maximum on a port
 | **111** | `enc_block` wants the **magnitude and the sign separately** and this file fed it the signed value, so every negative integer arrived as a 48 bit two's complement number with a magnitude of about 2^48 and every code clipped to the top of the grid | read the port list of a block before feeding it. Its comment says "the magnitudes at the layer point, from the collector" |
 | **112** | the bench held the fixture's integers in an `int`, and they reach 6.4e10. `int` kept 2^31 of it, the tile's maximum came out 32 times too small, and the scale came out five octaves low. Three gate runs went after a module that was right | a fixture is as large as its quantity. `longint` |
 | **113** | the bench drove its own count signals at the **index** width, so `3'(4)` was nought and the trace printed `ng=0 nb=0` | the same rule as 107, on the bench side |
+| **114** | the block **held `done` high** in `S_DONE`, so a caller that waits for `done` skipped the second run entirely: operand 1 never started and the bench read an untouched region of the store | a block that reports `done` must come back to idle, or the second run is no run |
+| **115** | the counter called `tiles` counted **records**, sixteen per tile | a counter named after a thing counts that thing |
 
-### Where it stands
+### What the bench proves, and one process fault
 
-The last run reached the point where the scale matches the reference and every code reads **15**, which is the top
-payload code with the sign bit: the clip code. Fault 111 is the cause and the fix is in. The run after the fix produced
-**no output at all** inside ten minutes, so the simulation stopped making progress somewhere and that is the next thing
-to find, with the trace that already exists in the bench.
+Every code of all 40 tiles, every scale, and the addressing: `A` 128 by 64 at point 42 in 32 tiles with seven distinct
+scales, `dZ` 128 by 16 at point 38 in 8 tiles with one. The tile maximum of the first tile is Python's own number,
+64424509440.
 
-**What is proved: the ordering of the two passes, the tile's maximum against Python's (2147483648 on the first tile,
-exactly), and the scale rule once the maximum is right.** What is not proved: the payload codes and the write.
+**Fault 112 cost three gate runs because I read the symptom as a module fault.** A scale five octaves below the
+reference is exactly what a maximum 32 times too small gives, and the maximum was 32 times too small *in the bench*.
+The trace line that printed the reference's own maximum beside the block's own amax ended it in one run. That line is
+now the pattern: **when two sides disagree, print both sides' number, not one side's.**
+
+**A process fault worth naming beside faults 83 and 91:** I pushed to Ryzen while a one-bench gate was still running,
+which killed its simulation and left a log with no output. I then read that empty log as "the simulation stalls" and
+spent a run on a stall that did not exist. Check the done marker, then push.

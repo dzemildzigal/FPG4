@@ -132,6 +132,10 @@ module tb_tile_encode
     endfunction
 
     int checks = 0, fails = 0, clocks = 0;
+    logic [31:0] tiles_prev;
+    // THE TRACE THAT FOUND THE FAULTS, OFF BY DEFAULT. Two operands of sixty lines floods a gate log that holds
+    // forty seven other benches; set it to one when a tile fails and it prints the machine state by state.
+    localparam bit TRACE = 1'b0;
     logic amax_done_probe, enc_done_probe;
     assign amax_done_probe = dut.amax_done;
     assign enc_done_probe  = dut.enc_done;
@@ -173,13 +177,14 @@ module tb_tile_encode
             n_groups = (GAW+1)'(ng);
             n_blocks = (BAW+1)'(nb);
             base     = TAW'(vbase[o]);
+            tiles_prev = tiles;          // the counter is cumulative across runs, so each run is a delta
             @(negedge clk);
             start = 1'b1;
             @(negedge clk);
             start = 1'b0;
             // TRACE THE FIRST TILE, STATE BY STATE. Guessing which state stalls costs a gate run each time and this
             // prints the whole machine in seventy lines.
-            begin
+            if (TRACE) begin
                 longint want_amax;
                 want_amax = 0;
                 for (int r = 0; r < 16; r++)
@@ -196,6 +201,7 @@ module tb_tile_encode
                              int'(dut.sc_q), tiles);
                     @(negedge clk);
                 end
+                $fflush();
             end
             begin
                 int waited;
@@ -204,6 +210,14 @@ module tb_tile_encode
                     @(negedge clk);
                     clocks++;
                     waited++;
+                    // A HEARTBEAT, because a silent run tells you nothing about where it stopped. Windows block-buffers
+                    // a redirected stdout, so `$fflush` is what makes the last line reach the log at all.
+                    if (waited % 25000 == 0) begin
+                        $display("NOTE heartbeat operand %0d waited %0d st=%0d k=%0d fg=%0d blk=%0d tiles=%0d",
+                                 o, waited, int'(dut.st), int'(dut.k_q), int'(dut.fg_q), int'(dut.blk_q),
+                                 int'(dut.tiles));
+                        $fflush();
+                    end
                 end
                 checks++;
                 if (done !== 1'b1) begin fails++; $display("FAIL: operand %0d never finished", o); end
@@ -218,9 +232,9 @@ module tb_tile_encode
                     $display("FAIL: operand %0d clipped %0d records, a tile with the up rule cannot clip", o, clips);
                 end
                 checks++;
-                if (tiles != 32'(vnt[o])) begin
+                if ((tiles - tiles_prev) != 32'(vnt[o])) begin
                     fails++;
-                    $display("FAIL: operand %0d wrote %0d tiles, the file has %0d", o, tiles, vnt[o]);
+                    $display("FAIL: operand %0d wrote %0d tiles, the file has %0d", o, tiles - tiles_prev, vnt[o]);
                 end
             end
 

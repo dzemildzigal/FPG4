@@ -227,7 +227,9 @@ module tile_encode
                     st   <= S_WRITE;
                 end
                 S_WRITE: begin
-                    tiles <= tiles + 32'd1;
+                    // THE COUNTER COUNTS TILES, NOT RECORDS. It is called `tiles` and the caller compares it with the
+                    // number of tiles it asked for; incrementing per record made sixteen of them.
+                    if (k_q == 4'd15) tiles <= tiles + 32'd1;
                     if (k_q == 4'd15) begin
                         k_q <= '0;
                         st  <= S_NEXT;                           // one clock with no write, then the next tile
@@ -251,7 +253,9 @@ module tile_encode
                         st   <= S_AMAX;
                     end
                 end
-                S_DONE: st <= S_DONE;
+                // THE BLOCK MUST COME BACK. Holding `done` high leaves a caller that waits for `done` no run at all:
+                // the second operand was never started and the bench read an untouched region.
+                S_DONE: st <= S_IDLE;
                 default: st <= S_IDLE;
             endcase
         end
