@@ -6744,3 +6744,42 @@ the only way to separate two constants that happen to be equal in the real case.
 Fault 118 is the quiet kind. The failing line was "the run never finished" and the element-set count, not an address. The
 **element-set count is the check that says the run happened at all**, and it belongs in every bench that drives a
 sequencer.
+
+## 5.98 THE QUAD READ: FOUR BANKS OF ONE TILE IN ONE CLOCK, GREEN, 2026-12-08
+
+`tile_bank16` had two read ports: a row read (one bank's sixteen values) and a column read (one nibble from each of
+sixteen banks). Both families of the backward pass need a third shape, and it is the last one:
+
+| Operand | Per clock | Port |
+| :--- | :--- | :--- |
+| forward pass, `dA`'s `dZ` | one record | row read / column read, already there |
+| `dW`'s `A` | one record, broadcast to four lanes | row read, already there |
+| **`dW`'s `dZ` over four classes** | **four records, four banks of one tile** | **quad read** |
+| **`dA`'s `W` over four features** | **four records, four banks of one tile** | **quad read** |
+
+    quad_en, quad_tile, quad_bank[4]  ->  quad_vec[4][BLOCK], quad_scale, quad_valid
+
+**IT COSTS FOUR READS, NOT FOUR COPIES.** The banks are already sixteen separate arrays, so four reads of four
+*different* banks are four independent array reads: no element duplicated, no block RAM added. Only the tile index mux
+in front of each array grows, and the scale is returned once because all four banks of a tile share it.
+
+`PASS: tile_bank16 220 tiles, 268843 checks, 0 failures, 7700 reads in 7700 clocks` — up from 183,042 checks.
+Full tree **50 PASS, 0 FAIL**.
+
+### The three bank sets, and why three
+
+A port that always answered the same bank, or that copied one bank onto all four, would pass a bench that asked for
+banks nought to three once. So the bench asks for **three sets**: ascending `0 1 2 3`, descending `15 14 13 12`, and a
+mixed `2 7 12 1`. Every record is checked twice: against the file, and against the **row read** of the same bank taken
+earlier in the same pass. Two ports of one store agreeing on the same values is what says the quad read is a read.
+
+### Two faults
+
+| # | Fault | Rule |
+| :--- | :--- | :--- |
+| **119** | `QLANES` was a `localparam` used in the **port list**, where only parameters exist. Two errors, and the honest answer was to inline the four with a comment saying why it is not a parameter | a localparam cannot appear in a port list |
+| **120** | `tb_tile_encode` left the new ports **open**. A floating input reaches the design as X, and an X on a strobe is a read nothing asked for. The tie-off then **used a signal before it was declared**, I read the lint line, and pushed anyway: the gate came back **GATES FAILED** | tie off every unused input, and **read the lint line before the push**. A line I read and ignore is a line I did not read |
+
+Fault 120 is the one to keep: the commit before it passed the full gate, and the tie-off was a *cosmetic* improvement.
+A cosmetic change still needs the gate, and the lint line that predicted the failure was already on the screen when I
+pushed.

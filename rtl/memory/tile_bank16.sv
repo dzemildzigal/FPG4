@@ -63,7 +63,24 @@ module tile_bank16
     input  logic [3:0]              col_nib,
     output payload_t                col_block[BLOCK],
     output scale_t                  col_scale,
-    output logic                    col_valid
+    output logic                    col_valid,
+
+    // QUAD READ: FOUR banks of one tile in one clock, one whole record each. This is the port the weight gradient
+    // needs: four lanes, four output columns, four banks of the same tile. All four banks share the tile's scale, so
+    // the port returns ONE scale code.
+    //
+    // THE FOUR IS NOT A PARAMETER because the port exists for `dgemm`, whose lane count is four; a parameter that
+    // only ever takes one value is a trap for the next reader.
+    //
+    // IT COSTS FOUR READS, NOT FOUR COPIES. The banks are already sixteen separate arrays, so four reads of four
+    // DIFFERENT banks are four independent array reads. No value is duplicated and no block RAM is added; what grows is
+    // only the tile index mux in front of each array.
+    input  logic                    quad_en,
+    input  logic [TAW-1:0]          quad_tile,
+    input  logic [3:0]              quad_bank[4],
+    output payload_t                quad_vec[4][BLOCK],
+    output scale_t                  quad_scale,
+    output logic                    quad_valid
 );
 
     localparam int unsigned PW = PAYLOAD_W;                  // 4 bits per payload code
@@ -74,9 +91,9 @@ module tile_bank16
     logic [RW-1:0] bank_mem [16][NT];
     logic [SCALE_W-1:0] tile_sc [NT];
 
-    logic [RW-1:0]      row_q, col_q [16];
-    logic [SCALE_W-1:0] row_sc_q, col_sc_q;
-    logic               row_v_q, col_v_q;
+    logic [RW-1:0]      row_q, col_q [16], quad_q [4];
+    logic [SCALE_W-1:0] row_sc_q, col_sc_q, quad_sc_q;
+    logic               row_v_q, col_v_q, quad_v_q;
 
     // ------------------------------------------------------------------ the write port
     always_ff @(posedge clk) begin
@@ -116,15 +133,35 @@ module tile_bank16
         end
     end
 
+    // ------------------------------------------------------------------ the quad read, four banks, one tile
+    // One `always_ff` per group of registers, never two blocks driving the same signal (fault 92).
+    always_ff @(posedge clk) begin
+        if (clr) begin
+            quad_v_q  <= 1'b0;
+            quad_sc_q <= '0;
+            for (int l = 0; l < 4; l++) quad_q[l] <= '0;
+        end else begin
+            quad_v_q <= quad_en;
+            if (quad_en) begin
+                for (int l = 0; l < 4; l++) quad_q[l] <= bank_mem[quad_bank[l]][quad_tile];
+                quad_sc_q <= tile_sc[quad_tile];
+            end
+        end
+    end
+
     // ------------------------------------------------------------------ unpack the records onto the ports
     always_comb begin
         for (int i = 0; i < BLOCK; i++) row_block[i] = row_q[i*PW +: PW];
         for (int i = 0; i < BLOCK; i++) col_block[i] = col_q[i][PW-1:0];
+        for (int l = 0; l < 4; l++)
+            for (int i = 0; i < BLOCK; i++) quad_vec[l][i] = quad_q[l][i*PW +: PW];
     end
 
     assign row_scale = row_sc_q;
     assign col_scale = col_sc_q;
-    assign row_valid = row_v_q;
-    assign col_valid = col_v_q;
+    assign row_valid  = row_v_q;
+    assign col_valid  = col_v_q;
+    assign quad_scale = quad_sc_q;
+    assign quad_valid = quad_v_q;
 
 endmodule

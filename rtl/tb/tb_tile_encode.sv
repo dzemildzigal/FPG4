@@ -67,6 +67,8 @@ module tb_tile_encode
     scale_t                   rd_scale;
     logic                     rd_valid;
 
+    logic [3:0] tie_bank[4] = '{default: '0};   // declarations precede use
+
     tile_bank16 #(.NT(256), .TAW(TAW)) u_tiles (
         .clk(clk), .clr(clr),
         .wr_en(tw_en), .wr_tile(tw_tile), .wr_bank(tw_bank), .wr_block(tw_block),
@@ -74,7 +76,12 @@ module tb_tile_encode
         .row_en(rd_en), .row_tile(rd_tile), .row_bank(rd_bank),
         .row_block(rd_block), .row_scale(rd_scale), .row_valid(rd_valid),
         .col_en(1'b0), .col_tile('0), .col_nib('0),
-        .col_block(), .col_scale(), .col_valid());
+        .col_block(), .col_scale(), .col_valid(),
+        // THE UNUSED READ PORTS ARE TIED OFF, not left open. A floating input reaches the design as X, and an X on a
+        // strobe is a read that fires when nothing asked for it.
+        .quad_en(1'b0), .quad_tile('0), .quad_bank(tie_bank),
+        .quad_vec(), .quad_scale(), .quad_valid());
+
 
     // ---- the block under test
     logic        start = 1'b0, busy, done;

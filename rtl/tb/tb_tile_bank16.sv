@@ -33,9 +33,13 @@ module tb_tile_bank16
 
     logic clr = 1'b1;
     logic wr_en = 1'b0, sc_en = 1'b0;
-    logic [TAW-1:0] wr_tile = '0, sc_tile = '0, row_tile = '0, col_tile = '0;
+    logic [TAW-1:0] wr_tile = '0, sc_tile = '0, row_tile = '0, col_tile = '0, quad_tile = '0;
     logic [3:0] wr_bank = '0, row_bank = '0, col_nib = '0;
-    logic row_en = 1'b0, col_en = 1'b0;
+    logic row_en = 1'b0, col_en = 1'b0, quad_en = 1'b0;
+    logic [3:0] quad_bank[4];
+    payload_t   quad_vec[4][BLOCK];
+    scale_t     quad_scale;
+    logic       quad_valid;
     payload_t wr_block[16];
     scale_t sc_code = '0;
     payload_t row_block[16], col_block[16];
@@ -49,6 +53,8 @@ module tb_tile_bank16
         .row_en(row_en), .row_tile(row_tile), .row_bank(row_bank),
         .row_block(row_block), .row_scale(row_scale), .row_valid(row_valid),
         .col_en(col_en), .col_tile(col_tile), .col_nib(col_nib),
+        .quad_en(quad_en), .quad_tile(quad_tile), .quad_bank(quad_bank),
+        .quad_vec(quad_vec), .quad_scale(quad_scale), .quad_valid(quad_valid),
         .col_block(col_block), .col_scale(col_scale), .col_valid(col_valid));
 
     // ------------------------------------------------------------------ the vectors
@@ -116,11 +122,12 @@ module tb_tile_bank16
             sc_en = 1'b0;
         end
 
-        // -------------------------------------------------- a quiet clock must drop both valid strobes
+        // -------------------------------------------------- a quiet clock must drop every valid strobe
         @(negedge clk);
-        checks += 2;
+        checks += 3;
         if (row_valid !== 1'b0) begin fails++; $display("FAIL: row_valid high with no read"); end
         if (col_valid !== 1'b0) begin fails++; $display("FAIL: col_valid high with no read"); end
+        if (quad_valid !== 1'b0) begin fails++; $display("FAIL: quad_valid high with no read"); end
 
         // -------------------------------------------------- read every tile both ways
         for (int r = 0; r < nrec; r++) begin
@@ -157,6 +164,41 @@ module tb_tile_bank16
                 for (int b = 0; b < 16; b++) begin
                     check_int("col", int'(col_block[b]), vcode[r][b][c], r, c, b);
                     check_int("identity", int'(col_block[b]), int'(rows_got[b][c]), r, c, b);
+                end
+            end
+        end
+
+        // -------------------------------------------------- the quad read: four banks of one tile in one clock
+        //
+        // THREE BANK SETS, so a port that always answered the same bank cannot pass. The first set is ascending, the
+        // second descending, the third a mixed set, and every record is compared against the ROW read of the same bank
+        // taken above as well as against the file. Two ports agreeing on the same values is what says the quad read is
+        // a read and not a copy of one bank onto four.
+        for (int r = 0; r < nrec; r++) begin
+            int t;
+            logic [3:0] rows_got[16][16];
+            t = vbase[r] + vrg[r] * vcgs[r] + vcg[r];
+            for (int b = 0; b < 16; b++)
+                for (int i = 0; i < 16; i++) rows_got[b][i] = 4'(vcode[r][b][i]);
+            for (int set = 0; set < 3; set++) begin
+                for (int l = 0; l < 4; l++) begin
+                    if (set == 0) quad_bank[l] = 4'(l);              // 0 1 2 3
+                    else if (set == 1) quad_bank[l] = 4'(15 - l);    // 15 14 13 12
+                    else quad_bank[l] = 4'((l * 5 + 2) & 15);        // 2 7 12 1
+                end
+                quad_en   = 1'b1;
+                quad_tile = TAW'(t);
+                @(negedge clk);
+                quad_en = 1'b0;
+                clocks++; reads++;
+                checks++;
+                if (quad_valid !== 1'b1) begin fails++; $display("FAIL: record %0d quad set %0d gave no valid", r, set); end
+                check_int("quad scale", int'(quad_scale), vscale[r], r, set, 3);
+                for (int l = 0; l < 4; l++) begin
+                    for (int i = 0; i < 16; i++) begin
+                        check_int("quad code", int'(quad_vec[l][i]), int'(vcode[r][quad_bank[l]][i]), r, set, l*16 + i);
+                        check_int("quad identity", int'(quad_vec[l][i]), int'(rows_got[quad_bank[l]][i]), r, set, l*16 + i);
+                    end
                 end
             end
         end
