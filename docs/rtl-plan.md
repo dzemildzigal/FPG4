@@ -7072,3 +7072,29 @@ anywhere. That is why its cost is one add and not another memory.
 Fault 139 is the one to re-read. I wrote the rule in §5.103 as *"a stage that reads a register written in the same clock
 is one stage short"* and then built a block that does exactly that, in the same session. The rule did not fail; I did not
 apply it.
+
+## 5.106 `decode_at_p`: THE STORE DECODED, GREEN, 2026-12-08
+
+`PASS: decode_at_p 8 calls, 7186 blocks, 122133 checks, 0 failures, 7186 clocks`, in the gate. Full tree **58 PASS**.
+
+### The rule this fault adds, and it is the one Dzemo asked for
+
+**Before writing a block, list the Python functions it implements and check which of them already have a gated fabric
+block.** `store_project` is four functions and three already existed (`enc_block` with `STOCH` and `seed_bus` is the
+drawn payload of ADR-035 and was gated at build 90; `amax16p` is the block maximum; `store_step` is the subtraction and
+the error). I was about to write a module that re-implemented all four. Exactly one piece had no block: the scale shift
+from a code to an integer at the point P.
+
+     h  = MAG[code & 7]                    0 1 2 3 4 6 8 12
+     N  = 4 + (ws & 3)                     (1 << M) with M = 2
+     sh = (ws >> 2) + 68 - 31 - 2 - P - 1
+     v  = shift_rn(h N, sh)                 negative when bit 3 of the code is set
+
+Eight calls: `store_project` decodes the store it moves and the store it lands on, three layers, two steps.
+
+### Faults
+
+| # | Fault | Rule |
+| :--- | :--- | :--- |
+| **141** | `(1 << M)` with **M = 2 is 4**, and I wrote **2** — the shift count instead of its value. Every decoded weight came out **five sevenths** of its size, and a ratio of 5/7 passes every power-of-two sanity check ever written | **a constant that is the result of a shift gets written as the result**, `4`, and the comment says where it came from. The reference writes `(1 << M)` because M is a parameter there; here M is fixed at 2 |
+| **142** | the bench's directed case said "dirigible" in the comment | a comment is read by the next person; write what the case does |
