@@ -153,7 +153,16 @@ the record index or the nibble index.
 Bench at the join: one layer's `dW` and `dA` for one batch of 128, against `fixp_train.backward_fp4` on the
 same integers, element by element, including the `fit_bits` cut and the `rot_bwd` rotation.
 
-**Step 5. The update run.**
+**Step 5. The store update. BUILT 2026-12-08.**
+`PASS: store_step 23 cases, 275326 checks, 0 failures, 110120 clocks, 0 saturations reported`. Three of the cases are
+whole weight matrices of the shipped store, 55,040 values, with the target and the error from `store_project` itself,
+plus twenty synthetic shifts against `shift_rn`. The block owns the shift, the two saturating subtracts and the
+counters. **The real projection shifts by zero**, because `train_step` puts the step at the store's point with
+`step_at` before `store_project`; the conversion belongs to the Adam step. The rounding shift is now one function in
+`fpg4_pkg`, shared with `softmax_tap`. Faults 103 to 106 are in `rtl-plan` section 5.94, and one of them is a
+concatenation being unsigned, which made both saturation bounds compare unsigned.
+
+**Step 5, what is still missing: the Adam step itself.** It is its own step and it is not built.
 `dW` to Adam to a drawn store code to a write. `intupd` already holds the forms and `python/optim.py` holds the
 measured settings. The read-modify-write of one record per clock, with `m` at sixteen bits and `r` on the half
 octave grid.
