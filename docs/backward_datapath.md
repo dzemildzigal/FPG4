@@ -111,7 +111,13 @@ length. The lane count is four.
 Each step is small, each step has vectors from the Python function it must match, and each step leaves the gate
 green.
 
-**Step 1. `tile_bank16`: one tile store, sixteen banks, two read modes.**
+**Step 1. `tile_bank16`: one tile store, sixteen banks, two read modes. BUILT 2026-12-08.**
+`PASS: tile_bank16 220 tiles, 183042 checks, 0 failures, 7040 reads in 7040 clocks`. The vectors are the real
+weight tiles of the shipped store through the reference's own `encode_tiles`: 196 tiles for layer 1, 16 for layer
+2, 4 for layer 3, plus four tiles with one live cell each so a swapped bank or nibble reads a zero instead of a
+plausible number. 17 distinct scale codes. The bench writes every tile through the write port, reads every row and
+every column against Python cell by cell, and then checks the transpose identity inside itself, all 256 pairs of
+every tile. 7,040 reads in 7,040 clocks proves the one clock latency and the one per clock throughput.
 Ports: one write port of 72 bits, one address, broadcast; a row read that returns one bank's record; a column
 read that returns sixteen nibbles selected by an index. No arithmetic.
 Bench: write tiles with known payloads, read every row and every column, compare against the Python tile.
