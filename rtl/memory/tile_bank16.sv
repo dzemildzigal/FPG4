@@ -1,0 +1,130 @@
+// tile_bank16.sv
+//
+// One building block: the tile store of the backward pass. A tile is sixteen by sixteen values that share one scale
+// code, and the store holds it in SIXTEEN BANKS, one row of the tile per bank. Bank b keeps a packed record of the
+// sixteen payload codes of row b, so a record is 16 * 4 = 64 bits, and the tile's scale lives once, outside the banks.
+//
+// WHY BANKS AND NOT ONE MEMORY. The two consumers of a tile sum along the two different axes of it. The forward pass
+// takes sixteen values along k for one output row n, which is one ROW of the tile. The gradient-down pass takes
+// sixteen values along n for one input feature k, which is one COLUMN of the tile. One memory that returns sixteen
+// consecutive values can answer only the first. Sixteen banks answer both, in one clock each:
+//
+//   a row read     picks bank b, tile t, and gets its whole record             sixteen values along k
+//   a column read  picks nibble c, tile t, and takes that nibble from all banks  sixteen values along n
+//
+// The column read costs one nibble selector per bank, sixteen of them, which is a variable part select of four bits
+// out of sixty four. That is the whole price of the transpose. Nothing is copied and no value ever moves.
+//
+// THIS IS ADR-024 MADE PHYSICAL. That record says the transposed blocking is a decision about the encoder and about
+// the store, and that "1D and 16 by 16 present the same thing to a lane". Both reads below present exactly the same
+// thing: sixteen payload codes and one scale code, which is the lane's operand. The lane therefore needs no mode bit
+// and no change at all.
+//
+// THE ADDRESS MAP IS THE CALLER'S. The tile index, the bank and the nibble arrive as ports. The encoder decides that
+// tile index t is row group rg times the column group count plus column group cg, and this file does not care.
+//
+// READ LATENCY IS ONE CLOCK, both ports, and both may read in the same clock from any tiles. The outputs are
+// registered, which is what a block RAM does; a combinationally readable array would be registers and would cost
+// sixteen times as much for this depth.
+
+`timescale 1ns/1ps
+
+module tile_bank16
+  import fpg4_pkg::*;
+#(
+    parameter int unsigned NT  = 256,     // how many tiles the store holds, power of two for a clean address
+    parameter int unsigned TAW = 8        // the tile address width, log2 of NT
+)(
+    input  logic                    clk,
+    input  logic                    clr,
+
+    // ONE WRITE PORT, one bank of one tile per clock. The encoder writes the sixteen banks of a tile in sixteen clocks.
+    input  logic                    wr_en,
+    input  logic [TAW-1:0]          wr_tile,
+    input  logic [3:0]              wr_bank,
+    input  payload_t                wr_block[BLOCK],
+
+    // THE TILE'S SCALE, one code for all 256 values, written once per tile on its own small port
+    input  logic                    sc_en,
+    input  logic [TAW-1:0]          sc_tile,
+    input  scale_t                  sc_code,
+
+    // ROW READ: bank `row_bank` of tile `row_tile`, all sixteen payload codes at once
+    input  logic                    row_en,
+    input  logic [TAW-1:0]          row_tile,
+    input  logic [3:0]              row_bank,
+    output payload_t                row_block[BLOCK],
+    output scale_t                  row_scale,
+    output logic                    row_valid,
+
+    // COLUMN READ: nibble `col_nib` of all sixteen banks of tile `col_tile`, which is one value from each bank
+    input  logic                    col_en,
+    input  logic [TAW-1:0]          col_tile,
+    input  logic [3:0]              col_nib,
+    output payload_t                col_block[BLOCK],
+    output scale_t                  col_scale,
+    output logic                    col_valid
+);
+
+    localparam int unsigned PW = PAYLOAD_W;                  // 4 bits per payload code
+    localparam int unsigned RW = BLOCK * PW;                 // 64 bits, one bank's record for one tile
+
+    // Sixteen banks, each with its own copy of the tile list. A read of all sixteen banks costs sixteen array reads
+    // in one clock, which is what separate arrays give for free and one array cannot give at all.
+    logic [RW-1:0] bank_mem [16][NT];
+    logic [SCALE_W-1:0] tile_sc [NT];
+
+    logic [RW-1:0]      row_q, col_q [16];
+    logic [SCALE_W-1:0] row_sc_q, col_sc_q;
+    logic               row_v_q, col_v_q;
+
+    // ------------------------------------------------------------------ the write port
+    always_ff @(posedge clk) begin
+        if (wr_en) begin
+            for (int i = 0; i < BLOCK; i++) bank_mem[wr_bank][wr_tile][i*PW +: PW] <= wr_block[i];
+        end
+        if (sc_en) tile_sc[sc_tile] <= sc_code;
+    end
+
+    // ------------------------------------------------------------------ the row read, one bank, one record
+    always_ff @(posedge clk) begin
+        if (clr) begin
+            row_q    <= '0;
+            row_sc_q <= '0;
+            row_v_q  <= 1'b0;
+        end else begin
+            row_v_q <= row_en;
+            if (row_en) begin
+                row_q    <= bank_mem[row_bank][row_tile];
+                row_sc_q <= tile_sc[row_tile];
+            end
+        end
+    end
+
+    // ------------------------------------------------------------------ the column read, one nibble of all sixteen
+    always_ff @(posedge clk) begin
+        if (clr) begin
+            col_v_q  <= 1'b0;
+            col_sc_q <= '0;
+            for (int b = 0; b < 16; b++) col_q[b] <= '0;
+        end else begin
+            col_v_q <= col_en;
+            if (col_en) begin
+                for (int b = 0; b < 16; b++) col_q[b] <= bank_mem[b][col_tile][col_nib*PW +: PW];
+                col_sc_q <= tile_sc[col_tile];
+            end
+        end
+    end
+
+    // ------------------------------------------------------------------ unpack the records onto the ports
+    always_comb begin
+        for (int i = 0; i < BLOCK; i++) row_block[i] = row_q[i*PW +: PW];
+        for (int i = 0; i < BLOCK; i++) col_block[i] = col_q[i][PW-1:0];
+    end
+
+    assign row_scale = row_sc_q;
+    assign col_scale = col_sc_q;
+    assign row_valid = row_v_q;
+    assign col_valid = col_v_q;
+
+endmodule
