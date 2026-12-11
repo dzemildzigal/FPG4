@@ -6998,3 +6998,48 @@ leaving it out made the clamp fire on every element. **The fixture never fires i
 | **129** | the final stage was gated on the clock `e2_q` latched, and `eb_c` is **combinational on `e2_q`**. So the answer went out **one block behind**, dated correctly and carrying the wrong block's number. It looked like a latency error and was a pipeline-depth error | **a stage that reads a register written in the same clock is one stage short.** If a combinational block consumes a register, the register that consumes THAT block needs the next clock |
 | **130** | the bench's block count mixed the file's 3,449 blocks with the two **directed** cases and reported two extra | a count that answers a question about the fixture must count only the fixture |
 | **131** | the bench guessed the latency twice (nine clocks, then seven). The first guess read past the strobe, the second read before the answer | **measure the latency in the bench**: wait for the strobe, count the clocks, and print the count. The block now reports **eight**, and the number is a measurement |
+
+## 5.104 `step_at`, `bfp_round`, `v_store_r6`: THE THREE FORMATTERS, GREEN, 2026-12-08
+
+`PASS: step_fmt 3449 step_at, 3449 bfp_round, 3440 v_store_r6, 234272 checks, 0 failures, 10340 clocks`, in the gate.
+One bench, three blocks, because the three are called at different rates inside one layer and all three format state the
+earlier blocks already produced.
+
+| Block | What it does | Rounding |
+| :--- | :--- | :--- |
+| `step_at` | the block sum moved to the point P — **this is the weight step** | `shift_rn64`, half away from zero |
+| `bfp_round` | the wide sum stored at `mbits` per value, one power of two per block of 16 rows | **`rhe_shift64`, half to EVEN** |
+| `v_store_r6` | the stored v: r = 1/sqrt(v) on a 6-bit half-octave grid, which makes v a power of two | a threshold compare |
+
+`rhe_shift64` is new in the package. It is a **different rule** from `shift_rn64` and not a variant of it: the two differ
+on exactly the half cases, and `bfp_round` must use half-to-even because `np.rint` does. The window on `e2`, the store's
+`mbits`, and the `v` cap are all counters or tests with a driven case, never silent.
+
+### Faults
+
+| # | Fault | Rule |
+| :--- | :--- | :--- |
+| **132** | **`OFFSET` IS 68, NOT 8.** It is `2 (bias + M + 1)` = 2 (31 + 2 + 1), a format field of UE6M2. I read the name, wrote eight, and the shift went sixty places too far right — and sixty is exactly the width of a `wide_sum` unit, so every step rounded to zero and looked like an empty block sum. The reference's own comment records that this sign was wrong twice before; this is the third time | **read `fields_of` before writing any exponent.** A name like `offset` is not a value: 8 and 68 are both plausible and one of them is the wide-sum width |
+| **133** | `rhe_shift64` took its amount as **`logic signed [5:0]`**, which holds −32 to 31. A shift of **46** arrived as **−18**, took the `s <= 0` path, and passed the block through **unshifted** — while the exponent beside it was computed from the full amount. The stored value and its exponent disagreed by 2^46 | **a shift amount is unsigned and wide enough to hold the largest shift.** Same family as fault 126 (a magnitude has no sign bit): ask whether the quantity can ever be negative before declaring a port signed |
+
+### The process faults, and they cost four runs
+
+**134. `xsim.dir` wedged, and a stale sim log replayed as if it were the design.** A zombie `xsim.exe` held the snapshot
+directory. `xelab` printed `Built simulation snapshot` — and the build had failed with
+`Could not open file xsim.dir/snap_tb_step_fmt/xsim.type for writing`. `xsim` then ran the **old** snapshot, so four
+different sources produced the **same** output to the clock: `NOTE step_at latency is 40 clocks`, unchanged.
+
+The rule: **when a change reproduces the same output to the clock, nothing ran.** Check the elaboration log for `ERROR:`
+before reading the sim log, and delete `xsim.dir` between single-bench runs that follow a crash. `gate.bat` reports
+`GATES FAILED` with no `FAIL:` line for this, which is the signature to look for.
+
+**135. The bench dropped the strobe it was waiting for.** To avoid reading the previous block's answer, the first version
+did `while (valid) @(negedge)` before waiting for `valid`. A one-clock block raises its strobe on the posedge *inside*
+the arming window, so it is already high on the negedge that ends that window: the drop-wait threw away the current
+answer and then waited forty clocks. **The measurement is `w + 1`, counting from the enable's arming edge, and no drop is
+needed** because each iteration ends on a negedge with the line low.
+
+**136. A directed case whose arithmetic was not written into the comment.** The carry case drove `32767` and expected a
+second shift; `bit_length(32767) − 15 = 0`, so the first shift is nought and nothing carries. `65535` is the case that
+carries: it halves to 32767.5, rounds half-to-even to 32768, which is past the top, so the block lands on 16384 two
+octaves higher. **Write the arithmetic of a directed case, not its name.**

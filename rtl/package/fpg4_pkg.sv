@@ -255,6 +255,33 @@ package fpg4_pkg;
       end
   endfunction
 
+  // ------------------------------------------------------------------------------------ round half to EVEN
+  // `fixp_train.rhe_shift`: a right shift by a non negative amount that rounds a half to the EVEN neighbour. This is
+  // the rounding that stores `m`, and it is a different rule from `shift_rn64`'s half away from zero: the two differ on
+  // exactly the half cases, one value in 2^s, and a formatter that used the wrong one would drift by one unit per half.
+  //
+  //   q = a >>> s                 the floor, which is what `>>` gives for a negative a in the reference too
+  //   r = a - (q << s)            0 <= r < 2^s
+  //   up = r > half, or r == half AND q is odd
+  // THE AMOUNT IS SEVEN BITS AND UNSIGNED. A six bit SIGNED port holds -32 to 31, and a shift of 46 arrived in it as
+  // -18: every block then took the `s <= 0` path and passed its value through unshifted while the exponent beside it was
+  // computed from the full amount. The two disagreed by a factor of 2^46 and the stored value was the raw sum.
+  function automatic logic signed [63:0] rhe_shift64(input logic signed [63:0] v,
+                                                     input logic        [6:0]  s);
+      logic signed [63:0] q;
+      logic        [63:0] r, half;
+      logic        [6:0]  su;
+      if (s == 7'd0) begin
+          rhe_shift64 = v;
+      end else begin
+          su   = (s > 7'd62) ? 7'd62 : s;
+          q    = v >>> su;
+          r    = 64'(v) - (64'(q) << su);
+          half = 64'(1) << (su - 7'd1);
+          rhe_shift64 = q + ((r > half) || ((r == half) && q[0]) ? 64'sd1 : 64'sd0);
+      end
+  endfunction
+
   function automatic logic signed [ACC_W-1:0] shift_rn48(input logic signed [ACC_W-1:0] v,
                                                          input logic signed [8:0]     s,
                                                          output logic                 clamped);
