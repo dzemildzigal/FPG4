@@ -146,17 +146,96 @@ Bench: three Adam steps against `fixp_train`, bit for bit, on a 64 by 64 matrix.
   accuracy stay exactly as measured.
 - `softmax_tap`, `hadamard16`, `dz_colsum`, `grad_relu`: built, gated, and they are the joints this plan feeds.
 
-## 9. Three questions that change the work
+## 9. The three questions, and Dzemo's answers of 2026-12-08
+
+**1. One copy of `W` or two? Two for now**, with a note to check whether one is enough. The check is one board
+run with the tiled store only: 10,000 images, then compare the 120,000 logits and the accuracy against
+96.73 %.
+
+**2. Three more point fields per layer? Yes**, and watch the memory. Three nine bit fields per layer is 27
+bits of descriptor, which is nothing. The memory to watch is the weight and gradient store, and section 11
+gives it: the optimizer state is three quarters of it and ADR-038 already fixed that.
+
+**3. How wide is `dZ`? 40 bits.** Section 10 holds the measurement and the bound.
+
+The questions this section asked are answered. The build order in section 7 stands.
+
+## 9b. The questions as first written
 
 1. **One copy of `W` or two?** A tiled `W` serves the forward pass and `dA` from one copy, and the forward pass
    then holds one scale per 256 weights instead of one per 16. `docs/experiment_block.md` measures that cost:
    1.02 to 2.67 dB of SQNR, and on MNIST it decided nothing (−0.056). A second tiled copy costs 30.9 kB and
    keeps the proven forward path bit for bit. **Recommendation: two copies for now, because the forward path
-   is the only thing on the board that is exact today.**
+   is the only thing on the board that is exact today.
+   **Dzemo, 2026-12-08: two copies for now, and a note to check whether one is enough.** The check is one board
+   run: build with the tiled store only, run the 10,000 image test, and compare the 120,000 logits and the
+   accuracy against 96.73 %. `docs/experiment_block.md` predicts about −0.06 points on MNIST and no decision.**
 2. **Where does the backward pass get its point?** ADR-048 makes `P` a host field per layer per epoch. The
    gradients carry their own points (`pdz`, `pg`, `pa2` in the reference) and no gradient is shifted onto
    another tensor's point. So the fabric needs **three more point fields per layer**, written by the host. Is
    that inside ADR-048, or does it need its own record?
-3. **Does the fabric keep the reference's `dZ` at 32 bits?** `fixp_train` cuts `dZ` with `fit_bits(dz)` to 40
-   bits and then tiles it. A tile of `dZ` at 32 bits is what `dz_colsum` already assumes. Confirm the width
-   before the tile store is sized.
+3. ~~Does the fabric keep the reference's `dZ` at 32 bits?~~ **Answered by measurement on 2026-12-08. See
+   section 10.**
+
+## 10. Why the reference cuts at all, and how wide a gradient really is
+
+`fit_bits(a, p, bits=40)` is a **cap, not an operation**. It reads the widest element of a tensor, and when
+that element needs more than forty bits it shifts the whole tensor right and raises the point by the same
+count. The real value stays the same to within half a unit of the new point. Three facts set the number:
+
+| Fact | Bits |
+| :--- | :--- |
+| the accumulator path is 48 bits wide | 48 |
+| the encoder's stochastic draw allows | 46 |
+| a gradient summed over 128 samples can reach | 54 |
+| the cap the reference applies to every tensor that enters an encoder or the optimizer | **40** |
+
+The cap exists because an integer tensor has **one point for all of its values**. A tensor that outgrows its
+container overflows, and there is no exponent per value to rescue it. So the reference caps the width and
+publishes the point it moved to.
+
+**What the fixture actually holds.** One batch of 128 real MNIST images, points from the store, measured with
+`fixp_train` itself:
+
+| Tensor | Bits | Point |
+| :--- | ---: | ---: |
+| `input_int` | 24 | 52 |
+| layer 1 activation | 29 | 50 |
+| logits of layer 3 | 19 | 61 |
+| `zq`, the logits in Q16 nats | 28 | 68 |
+| `dZ` at the softmax, Q30 | **24** | 38 |
+| `db`, the column sum over 128 images | 29 | 38 |
+| `dA` of layer 3 before the rotation | 13 | 49 |
+| `dZ` entering layer 2 | 15 | 47 |
+| `dA` of layer 2 | 15 | 48 |
+| `dZ` entering layer 1 | 17 | 46 |
+| times the forty bit cut fired, in any layer | **0** | |
+
+**The disparity was mine and it is now explained.** `softmax_ce_int` returns `p - onehot` in Q30. Each
+probability is at most `2^30` and the onehot is `2^30`, so every entry of the last layer's `dZ` lies in
+`[-2^30, +2^30]`, which is **32 bits signed, for any data whatsoever**. That is where the 32 in `dz_colsum`
+came from, and for the last layer it is exact.
+
+The layers below the last get their `dZ` from `relu_mask(dA)`, and `dA` carries its own point, so nothing
+bounds it at 32. The cap is 40. **Therefore the `dZ` tile store and the `dz_colsum` port are 40 bits wide, not
+32.** `dz_colsum` needs its `W` parameter raised to 40 and a vector file at that width before it is wired. The
+current 32 bit vectors stay as one case, because they are still legal.
+
+## 11. The memory budget, in BRAM36 tiles of the XC7Z020
+
+| Item | Bits | Tiles | Share of 140 |
+| :--- | ---: | ---: | ---: |
+| Adam state, `m` 16 bits and `v` on the log grid, 28.0 bits per weight (ADR-038) | 1,537,536 | **41.7** | 29.8 % |
+| tiled copy of `W`, 54,912 weights, 16 bank tiles | 248,832 | 6.8 | 4.9 % |
+| `A` window, 16 images by 64 features at 40 bits | 40,960 | 1.1 | 0.8 % |
+| `dZ` window, 16 images by 64 values at 40 bits | 40,960 | 1.1 | 0.8 % |
+| the design as built at build 99 | | 31 | 22 % |
+| **total** | | **81** | **58 %** |
+
+The optimizer state is three quarters of the added memory and ADR-038 already fixed its format and measured its
+fallback: Adafactor gives up 4.90 points on the ruler and saves 10.9 tiles. The tiles and the two windows cost
+**9 tiles**, which is 6.4 % of the part, and the two windows can share one memory because no layer needs both
+at the same time. That saves one tile.
+
+**Verified arithmetic.** 28.0 bits per weight times 54,912 weights is 1,537,536 bits, which is 41.7 tiles of
+36,864 bits, and 41.7 of 140 is 29.8 %, which is the figure ADR-038 prints.
