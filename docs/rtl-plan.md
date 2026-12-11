@@ -6953,3 +6953,48 @@ promises, and the bench checks that range on every value as well as the value it
 **And a process fault, the second of its kind this week:** the lint error was on the screen, I read it, and I pushed.
 The gate came back failed. Fault 120's rule was written five sections ago and I broke it again: **read the lint line
 before the push, and a lint error is a stop, not a note.**
+
+## 5.103 `adam_delta`: THE ADAM STEP ITSELF, GREEN, 2026-12-08
+
+`rtl/datapath/adam_delta.sv` is `CT_t m / sqrt(v)`. `PASS: adam_delta 6 calls, 3451 blocks, 65542 checks, 0 failures,
+3451 clocks`, in the gate. Full tree **55 PASS, 0 FAIL**.
+
+### The staged product, with each cut paired to its exponent
+
+    k1 = max(bit_length(S) - 32, 0)   mn2 = shr_rn(S, k1)      <= 2^32     m keeps 32 bits
+    k2 = 24                           rm2 = shr_rn(rm, 24)     6 bits      r keeps 6
+    k3 = 20                           ct2 = ct >> 20           18 bits     CT_t keeps 20
+    comb = mn2 rm2 ct2                                          <= 2^56
+    e2   = ec + k1 + re + 4                                    the three cuts moved into one exponent
+
+Six bits of `r` is 1.5 percent relative, and the stored `r` is already a half-octave grid at 19 percent. Thirty two bits
+of `m` is the real constraint: 2^-32 of the block's top, four octaves finer than a payload level.
+
+### Three exponents and three directions, and they are all different
+
+| Block | Unit | Direction |
+| :--- | :--- | :--- |
+| `m_ema` | **60 bits UNDER** the block's top | every term shifted up onto the unit |
+| `v_ema` | the **larger** term's top, minus 60, per element | one term shifted up onto the other |
+| **`adam_delta`** | the **largest `e2` of the sixteen rows** | every row shifted **DOWN** onto it |
+
+The direction reverses here because the answer must fit sixty one bits: the largest row keeps its own exponent and the
+others lose bits, rather than gaining them.
+
+### The window and the two counters
+
+`e2` is clipped to **[-96, 80]** and the clip is **counted**, not silent: a step of 2^-97 is 2^-59 of one unit of the
+store and cannot move a weight, but this project's rule is that a silent clip is a lie. The fixture's own `eb` runs
+**-57 to -25**, so nothing clips, and the bench asserts the counter reads nought on every block.
+
+`hot` is the epsilon clamp: `r` never above `2^24`, tested on the **exponent of v** as `((-ve - 39) >> 1) >= E_MAX`. The
+thirty nine is the floor of `log2(vm)` because a stored mantissa lies in `[2^39, 2^40)`; the reference records that
+leaving it out made the clamp fire on every element. **The fixture never fires it**, so the bench drives it directly.
+
+### Three faults
+
+| # | Fault | Rule |
+| :--- | :--- | :--- |
+| **129** | the final stage was gated on the clock `e2_q` latched, and `eb_c` is **combinational on `e2_q`**. So the answer went out **one block behind**, dated correctly and carrying the wrong block's number. It looked like a latency error and was a pipeline-depth error | **a stage that reads a register written in the same clock is one stage short.** If a combinational block consumes a register, the register that consumes THAT block needs the next clock |
+| **130** | the bench's block count mixed the file's 3,449 blocks with the two **directed** cases and reported two extra | a count that answers a question about the fixture must count only the fixture |
+| **131** | the bench guessed the latency twice (nine clocks, then seven). The first guess read past the strobe, the second read before the answer | **measure the latency in the bench**: wait for the strobe, count the clocks, and print the count. The block now reports **eight**, and the number is a measurement |
