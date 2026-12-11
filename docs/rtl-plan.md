@@ -6579,3 +6579,33 @@ each GEMM family, with the arrays and the answers recorded from `fixp_train.back
 `python/dgemm_vectors.py`: the last layer's weight gradient (M 64, K 128 batch, N 16, eight blocks) and a hidden
 layer's gradient down (M 128, K 64, N 64, four blocks). The bench plays the stores, and every accumulator is compared
 at full 48 bit width.
+
+## 5.94 THE STORE UPDATE: ONE ROUNDING SHIFT AND FOUR FAULTS, 2026-12-08
+
+### One definition of the rounding shift
+
+`fixp_train.shift_rn` is the reference: a right shift that rounds to the nearest integer with a half away from zero,
+the same for both signs, and a left shift that saturates and says so. `rtl/number/softmax_tap.sv` carried its own copy
+inside a function. That is the shape of fault 93, two files holding one chain, so the function moved to
+`rtl/package/fpg4_pkg.sv` as `shift_rn48` and the tap now calls it. The tap's bench, 661 checks with three shift
+amounts and a saturation, passes on the moved function.
+
+### Faults 103 to 106
+
+| # | Fault | Rule it adds |
+| :--- | :--- | :--- |
+| **103** | **a concatenation is unsigned.** The saturation bounds were written `{1'b0, RN_MAX}` and `{1'b1, RN_MIN}` straight into the comparison, so SystemVerilog made both comparisons unsigned and `t_w < 2^48 + 2^47` held for every value the wire can carry. Every element reported a saturation and every target came back as the largest number the container holds. The bench said `t_over=1` on a value of 2^30 | hold a signed bound in a SIGNED parameter, and put each operand of a signed subtract into a signed wire before the subtract |
+| **104** | **an output declared and never driven.** `clamped_q` was assigned in the always_ff and the port was a different name, so the port read as Z for the whole run and every `!== 1'b0` fired | no lint, no port check and no driver check can see an undriven output, because it is legal. A flag needs a bench that reads it in BOTH directions on every value |
+| **105** | **a flag one clock narrower than the value it describes.** The clamp flag was cleared in the clock after it was set, so a caller reading it with `target` saw zero | a flag travels in the register that carries its answer, not in the stage that produced it |
+| **106** | **a fixture wider than the container.** Two synthetic cases asked for a shifted magnitude of 2^47, which the block cannot hold, so the block saturated and the fixture expected an exact number | a fixture is as large as its container. Clip the expected value the way the block contracts to, and mark the case as one that MUST report the clamp rather than excusing it |
+
+### What the store update does and does not own
+
+`store_step` owns the shift, the two subtracts, the saturation and the counters. **The real store projection shifts by
+zero**, because `train_step` calls `dw = step_at((Sd, ed), P)` and only then `store_project(wc, ws, dw, P)`: the step
+arrives at the store's point already and the projection subtracts it directly. So the point conversion is `step_at`'s
+and it belongs to the Adam step, where the exponent `ed` exists. The shift is exercised by twenty synthetic cases
+against `shift_rn` itself and will carry a real count as soon as Adam lands.
+
+`PASS: store_step 23 cases, 275326 checks, 0 failures, 110120 clocks, 0 saturations reported`. Three of the cases are
+whole weight matrices of the shipped store, 55,040 values, with the target and the error from `store_project` itself.

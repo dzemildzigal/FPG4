@@ -74,30 +74,13 @@ module softmax_tap
 
     // `v` times two to the `s`, for either sign of `s`. A left shift saturates and counts; a right shift rounds the
     // magnitude to the nearest integer with a half away from zero, which is `fixp_train.shr_rn` exactly.
+    // ONE DEFINITION OF THE ROUNDING SHIFT, in `fpg4_pkg`. This file used to carry its own copy; the tap and the store
+    // step both drop bits the same way, and two copies of a rounding rule is the fault this project already paid for
+    // once (fault 93, two files held one chain).
     function automatic logic signed [ZW-1:0] shift_one(input logic signed [ZW-1:0] v,
                                                        input logic signed [7:0]    s,
                                                        output logic                clamped);
-        logic signed [95:0] w;
-        logic        [ZW-1:0] mag, half;
-        int unsigned n;
-        clamped = 1'b0;
-        if (s >= 0) begin
-            w = 96'(v) <<< 7'(s);
-            if (w > 96'(ZMAX)) begin
-                w = 96'(ZMAX);
-                clamped = 1'b1;
-            end else if (w < 96'(ZMIN)) begin
-                w = 96'(ZMIN);
-                clamped = 1'b1;
-            end
-            return ZW'(w);
-        end
-        n = (s == -128) ? 7'd62 : int'(8'(-s));            // the reference clips at 62 bits
-        if (n > 62) n = 62;
-        mag  = (v[ZW-1]) ? ZW'(-v) : ZW'(v);                // |v|, exact for ZMIN because the width is ZW
-        half = (n == 0) ? '0 : (ZW'(1) << (n - 1));
-        mag  = (mag + half) >> n;
-        return (v[ZW-1]) ? ZW'(-mag) : mag;
+        return ZW'(shift_rn48(ACC_W'(v), 9'(s), clamped));
     endfunction
 
     // ---------------------------------------------------------------- the state

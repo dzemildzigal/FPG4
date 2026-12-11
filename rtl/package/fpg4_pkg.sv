@@ -207,4 +207,42 @@ package fpg4_pkg;
     logic [7:0]        d_kb;        // word 0 [7:0]   blocks along the reduction axis
   } desc_t;
 
+  // ================================================================================================================
+  // THE ONE ROUNDING SHIFT. `fixp_train.shift_rn` is the reference: a right shift that rounds to the nearest integer
+  // with a half away from zero, the same for both signs, and a left shift that saturates and says so. Every place in
+  // this design that drops bits calls this function, so there is one definition of the rule and not two.
+  //
+  // WHY A FUNCTION WITH A WIDTH PARAMETER AND NOT A MODULE. Its users need it inside their own state machines, at
+  // their own widths, one value per clock. A module would add a handshake to each of them and nothing else.
+  localparam logic signed [ACC_W-1:0] RN_MAX = {1'b0, {(ACC_W-1){1'b1}}};
+  localparam logic signed [ACC_W-1:0] RN_MIN = {1'b1, {(ACC_W-1){1'b0}}};
+
+  function automatic logic signed [ACC_W-1:0] shift_rn48(input logic signed [ACC_W-1:0] v,
+                                                         input logic signed [8:0]     s,
+                                                         output logic                 clamped);
+      logic signed [95:0]  w;
+      logic       [ACC_W-1:0] mag, half;
+      int unsigned n, su;
+      clamped = 1'b0;
+      if (s >= 0) begin
+          // A shift of more than 47 bits saturates any non-zero value, so the container never needs to be wider.
+          su = (s > 9'sd47) ? 32'd47 : int'(s);
+          w  = 96'(v) <<< su;
+          if (w > 96'(RN_MAX)) begin
+              w = 96'(RN_MAX);
+              clamped = (v != '0);
+          end else if (w < 96'(RN_MIN)) begin
+              w = 96'(RN_MIN);
+              clamped = (v != '0);
+          end
+          return ACC_W'(w);
+      end
+      n = (s == -9'sd256) ? 32'd62 : int'(-s);          // the reference clips the count at 62 bits
+      if (n > 62) n = 62;
+      mag  = v[ACC_W-1] ? ACC_W'(-v) : ACC_W'(v);        // |v|, exact even for the most negative value
+      half = (n == 0) ? '0 : (ACC_W'(1) << (n - 1));
+      mag  = (mag + half) >> n;
+      return v[ACC_W-1] ? ACC_W'(-mag) : mag;
+  endfunction
+
 endpackage
