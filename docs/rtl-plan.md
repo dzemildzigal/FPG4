@@ -6654,3 +6654,49 @@ now the pattern: **when two sides disagree, print both sides' number, not one si
 **A process fault worth naming beside faults 83 and 91:** I pushed to Ryzen while a one-bench gate was still running,
 which killed its simulation and left a log with no output. I then read that empty log as "the simulation stalls" and
 spent a run on a stall that did not exist. Check the done marker, then push.
+
+## 5.96 `dw_addr`: THE `dW` ADDRESS GENERATOR, GREEN, 2026-12-08
+
+`rtl/engine/dw_addr.sv` turns the sequencer's coordinates into the address of the two records one block of `dW` needs.
+It holds no memory and does no arithmetic beyond two adds and one multiply per clock, which is the point: the read
+structure is a cost with a decision attached, and that decision belongs to the layer loop.
+
+`PASS: dw_addr M 64 N 16 blocks 8, 11308 checks, 0 failures, 1024 accumulators, 4352 clocks`, in the gate.
+
+    activation tile = base_a + block * groups_a + (m >> 4)      bank = m & 15
+    gradient   tile = base_g + block * groups_g + (n0 >> 4)     bank = (n0 + lane) & 15
+
+**Four lanes share one tile index**, because `LANES` is four and `n0` is a multiple of four, so four consecutive
+classes never leave a group of sixteen. One adder for the tile and one for the banks.
+
+### The bench feeds the sequencer itself
+
+The bench **does not** feed the sequencer through the generator's addresses. It plays the stores from its own
+expression over the sequencer's own `o_m`, `o_n0` and `o_b`, and it **checks** the generator's outputs on every `ahead`
+beat against a separate expression. Two independent computations of the same address, and the accumulators compared
+with Python's. A bench that feeds through its own DUT cannot see a wrong address.
+
+The bases are not nought: the gradient tensor starts at tile 32, past the activation tensor's 32 tiles, so a generator
+that ignored its base reads activation tiles and fails the accumulator check at once.
+
+The bench also checks the **format**: the file's activation scales are constant inside a group of sixteen features, and
+its gradient scales inside a group of sixteen classes. A tile holds one scale, so a tensor whose scales vary inside a
+group cannot be stored as tiles at all. Both hold for this model, and that is now a measured fact, not an assumption.
+
+### Two faults, both in the bench
+
+| # | Fault | Rule |
+| :--- | :--- | :--- |
+| **116** | the bench used the **tile index as the group index**. A tile index is `base + block * groups + group`, so the group is the low part and the block is the high part. From block one onwards the read walked off the end of the array and fed noughts | a reader that wants the block from a tile index must divide by the group count |
+| **117** | the bench's store model loaded the next block's record and presented it to the sequencer **in the same clock**, so every element summed a set of blocks shifted by one. The trace did not show it, because the trace printed the port **before** the copy that broke it | a bench that models a store loads into the model and presents from the model, in the order the design does |
+
+Fault 117 cost four runs and taught the sharper lesson: **a trace that prints a register tells you what the register
+holds at that moment, not what the design sampled.** The trace showed the right record at every feed and the answer was
+still wrong, because the copy that spoiled it came one statement later. The bisect that ended it was to feed the
+sequencer from the file directly and check the addresses separately: one run, and it passed.
+
+### What is NOT proved here
+
+The store's one clock read latency. This bench feeds the sequencer on `feed`, so the latency lives where it already
+passed: `tb_tile_bank16` (`row_valid` one clock after `row_en`). The layer loop must take the record on the `feed`
+clock, which is the clock the address sent on the previous `ahead` beat answers on.
