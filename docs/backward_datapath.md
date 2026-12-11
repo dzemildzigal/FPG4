@@ -268,3 +268,50 @@ at the same time. That saves one tile.
 
 **Verified arithmetic.** 28.0 bits per weight times 54,912 weights is 1,537,536 bits, which is 41.7 tiles of
 36,864 bits, and 41.7 of 140 is 29.8 %, which is the figure ADR-038 prints.
+
+## 12. The wiring pass, and the loop order I got wrong
+
+`dgemm` runs one output element per pass: it clears the lane, feeds every block of the reduction, and reads the
+accumulator. That works **when every block of one element's reduction is available at the same time**, and it decides
+the order the stores must answer in.
+
+**`dA` fits.** Its reduction is the classes, which is one image's own vector: four blocks of sixteen from one image, all
+of them already in `dZ`, one image at a time. The lanes hold the accumulators, four output features at a time, and
+`dgemm` as built drives it end to end. Nothing needs to persist between element sets.
+
+**`dW` does not fit.** Its reduction is the batch, and the batch does not sit in one image. With a sixteen image window
+the eight blocks of a 128 image batch arrive one window at a time, so the loop order has to be:
+
+    for each batch block of sixteen    (fill the window, 8 windows for a batch of 128)
+        for every output pair (m, n0)
+            accumulate ONE term
+
+and the accumulators then have to persist across the eight windows. Six hundred and forty of them for the last layer,
+four thousand and ninety six for a hidden layer, which means the accumulator store and a read-modify-write per window.
+`dgemm`'s order is the other way round: it finishes an element before it starts the next.
+
+**Two ways out, and the choice is memory against complexity.**
+
+| Option | Window | Accumulators | Memory |
+| :--- | :--- | :--- | :--- |
+| a batch deep window, one pass | 128 images x 64 features x 40 bits | in the lanes, as `dgemm` does | **41 kB, about 9 BRAM36** |
+| sixteen image window, eight passes | 16 images x 64 features x 40 bits | in the accumulator store, read and written 8 times | 5 kB, about 2 BRAM36 |
+
+**Recommendation: the batch deep window, 128 images.** It costs seven more block RAM tiles than the sixteen image
+window, it keeps `dgemm` unchanged and already gated, and it keeps the accumulator store out of the loop. The vectors in
+`rtl/tb/vec_dgemm.txt` are already in exactly that layout, so the wiring pass can be proved against numbers that
+already exist. The sixteen image window stays as the documented low memory variant, and the parameter that chooses is
+the window depth, not a mode bit.
+
+**This is a correction to section 5, which sized the window at sixteen images and did not check that the loop order it
+implied was the one `dgemm` runs.** The sizes in section 11 move by one line: the two windows become one 41 kB window,
+which is 9 tiles in place of the 2.2 the sixteen image pair cost, so the total becomes about 88 of 140 tiles.
+
+**What the wiring pass still needs, in order of size:**
+
+1. `dgemm` gains an address phase: the coordinates one clock before `feed`, because `tile_bank16` answers one clock
+   after it is asked. Small, and its own bench proves the two coordinate sets are the same.
+2. The address generator for one layer's `dW`: `(m, n0, b)` to the activation record, the gradient record and their two
+   scale codes. One layer, one bench, against `vec_dgemm` case 0.
+3. The same for `dA`, against case 1, which needs the tile store's column read for `W`.
+4. Then the loop over layers, and the training step itself.
