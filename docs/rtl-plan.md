@@ -7098,3 +7098,32 @@ Eight calls: `store_project` decodes the store it moves and the store it lands o
 | :--- | :--- | :--- |
 | **141** | `(1 << M)` with **M = 2 is 4**, and I wrote **2** — the shift count instead of its value. Every decoded weight came out **five sevenths** of its size, and a ratio of 5/7 passes every power-of-two sanity check ever written | **a constant that is the result of a shift gets written as the result**, `4`, and the comment says where it came from. The reference writes `(1 << M)` because M is a parameter there; here M is fixed at 2 |
 | **142** | the bench's directed case said "dirigible" in the comment | a comment is read by the next person; write what the case does |
+
+## 5.107 `store_project`: THE STORE MOVED AND RE-GRIDDED, GREEN, 2026-12-08
+
+`PASS: store_project 3 calls, 3440 blocks, 227041 checks, 0 failures, 606 clips, 3440 clocks`, in the gate. Full tree
+**59 PASS, 0 FAIL**.
+
+The module holds **no arithmetic**. It is a sequencer over six gated blocks: one `decode_at_p` used twice, sixteen
+`store_step`, one `amax16p`, one `enc_block` with its stochastic draw. `store_project` in Python is four functions and
+every one of them already ran on silicon before this file existed.
+
+    target = decode_store(wc, ws, P) - dw
+    codes, scale = encode_blocks_sr(target, P, rng, "nearest")
+    err    = target - decode_store(codes, scale, P)      e, at the point, for `inject`
+
+**The bench runs with the draw OFF.** A stochastic payload cannot be bit-identical to numpy's PCG64 stream by
+construction; its equivalence is statistical, measured by `tb_enc_sr` (3744 payloads, both formats) and by the L6d rung.
+The datapath around the draw is what this bench proves, bit for bit, and that is where the constants live. **606 clips**
+are reported, not hidden: the block's own scale rule replaced a value above six scale units, the same counter
+`enc_block` already carries.
+
+### Faults
+
+| # | Fault | Rule |
+| :--- | :--- | :--- |
+| **143** | the sequencer fired the decode **on the clock it latched its inputs**, so the decode read the PREVIOUS block's codes and every answer was nought. The state that exists only to separate the two is `S_DEC1` for one clock | **a stage that latches an input cannot also be the stage that fires the block reading it.** One clock between latch and fire |
+| **144** | the sequence advanced on the next clock and assumed `store_step` answered in one; it takes **two**, so the block maximum got an unregistered copy of the old store | read a block's own `valid`; never a state that expects a latency |
+| **145** | the bench checked `busy` on the clock `done` was high. `done` is asserted **while** the sequencer is still in its last state, so `busy` is high there by construction | check a handshake on the clock after it, or check the pair the design actually defines |
+
+The measured latency is **29 clocks a block**, printed by the bench.
