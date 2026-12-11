@@ -6873,3 +6873,43 @@ written in hex cannot be misread by width, but the claim that decimal reading ca
 | 3 | 64 × 1 | -48 | -19 | -69 |
 | 4 | 64 × 12 | -16…0 | -8 | -61…0 |
 | 5 | 16 × 1 | -48 | -30 | -69 |
+
+## 5.101 `v_ema`: THE SECOND MOMENT, GREEN, 2026-12-08
+
+`rtl/datapath/v_ema.sv` is `fixp_train.v_ema`. `PASS: v_ema 6 calls, 3449 records, 113851 checks, 0 failures, 3450
+clocks`, in the gate. Full tree **53 PASS, 0 FAIL**.
+
+### It is not `m_ema` with a square, and the difference is the whole block
+
+`m` keeps ONE exponent per sixteen rows and column. **`v` keeps an exponent PER ELEMENT**, because a second moment
+spans as many decades as its gradients do, and one exponent per block would throw the small ones away. So there is no
+block maximum here: every element chooses its own larger term, its own unit exponent and its own shift.
+
+The four steps, from the reference:
+
+1. **cut the gradient to its top 23 bits** (`gn = shr_rn(|g|, bit_length(|g|) - 23)`), the width of a float32 mantissa,
+   which is what lets the square stay in an integer container;
+2. the two terms `t1 = B2_Q vm` at `ve - 16` and `t2 = B2C_Q gn^2` at `2 (eg + s) - 16` — the square doubles the shift
+   as well as the value;
+3. the **larger** term picks the unit (`ec = top - 60`) and the other is shifted onto it;
+4. **normalise**: bring the sum back to forty bits with its own exponent, one halving if the rounding carried.
+
+Step 4 exists because step 3 makes a number up to 2^62 wide. `m` keeps its wide sum; `v` cannot, because the next step
+multiplies it.
+
+### The one that has no sign: a width fault of a kind not seen before in this project
+
+| # | Fault | Rule |
+| :--- | :--- | :--- |
+| **126** | the mantissa port was **signed**. `v_norm` returns a value in **`[2^39, 2^40)`**, so its top bit is ALWAYS set and a signed forty bit port reads every second moment as a **negative** number. The product went negative with it, and the bench read mantissas like `-244334985216` which cannot exist | **a magnitude has no sign bit.** `m` is signed because it carries the gradient's sign; `v` is a magnitude and its mantissa is **unsigned**. Before declaring a port signed, ask whether the reference ever produces a negative value in it |
+| **127** | the bench waited **two** clocks for a one-clock `valid` pulse and read the clock after the answer: every record "gave no valid" | a strobe is a pulse. Read the answer on the clock the strobe is high, and count the latency from the state machine, not from the number of `@(negedge)` lines |
+
+Fault 126 is the useful one. It produced a *plausible* number, it passed 507 of 3,449 records (the ones whose mantissa
+happened to have the top bit clear after the cast), and the first failing value was negative for a quantity that cannot
+be negative. **A quantity that cannot be negative, printed negative, is a sign bit that should not be there.**
+
+### And the same method again
+
+Before the RTL ran, the numpy replica of this block's plan matched the reference on **55,184 elements, 0 mismatches**.
+That is why the two faults found by the bench were both *port* faults and not arithmetic: the arithmetic had already
+been proved against the reference in Python. Two runs, two faults, both in the wiring.

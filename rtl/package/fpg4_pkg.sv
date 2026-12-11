@@ -217,6 +217,17 @@ package fpg4_pkg;
   localparam logic signed [ACC_W-1:0] RN_MAX = {1'b0, {(ACC_W-1){1'b1}}};
   localparam logic signed [ACC_W-1:0] RN_MIN = {1'b1, {(ACC_W-1){1'b0}}};
 
+  // ------------------------------------------------------------------------------------ bit_length
+  // `fixp_train.bit_length`: the position of the top set bit of the MAGNITUDE, one based, and nought for a zero. It is
+  // the exponent of a term's top bit, so both of the moment blocks need it and neither may hold its own copy of the rule
+  // (fault 93: two files holding one chain).
+  function automatic logic [6:0] bl64(input logic signed [63:0] v);
+      logic [63:0] a;
+      a = (v < 0) ? -v : v;
+      bl64 = 7'd0;
+      for (int k = 63; k >= 0; k--) if (a[k] && bl64 == 7'd0) bl64 = 7'(k + 1);
+  endfunction
+
   // ------------------------------------------------------------------------------------ the wide rounding shift
   // `fixp_train.shift_rn` at sixty four bits: a LEFT shift for a positive amount, a right shift that rounds to the
   // nearest with a half away from zero for a negative one. The reference clips the right shift to 62 bits, so an amount

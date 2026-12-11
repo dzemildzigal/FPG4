@@ -107,8 +107,8 @@ module m_ema
         for (int i = 0; i < N; i++) begin
             // bit_length of a signed integer is the position of its top set bit in MAGNITUDE, one based. A zero term has
             // none, so it is given NEG and it can never be the block's top.
-            bl1[i] = bl_of(t1_q[i]);
-            bl2[i] = bl_of(t2_q[i]);
+            bl1[i] = bl64(t1_q[i]);
+            bl2[i] = bl64(t2_q[i]);
             tv1[i] = (t1_q[i] == '0) ? NEG_E : (e1_q + EW'(bl1[i]));
             tv2[i] = (t2_q[i] == '0) ? NEG_E : (e2_q + EW'(bl2[i]));
         end
@@ -154,14 +154,5 @@ module m_ema
         end
     end
 
-
-    // ---------------------------------------------------------------- bit_length, as a priority encoder
-    // The position of the highest set bit of the magnitude, one based: a value of one gives one, and nought gives nought.
-    function automatic logic [6:0] bl_of(input logic signed [63:0] v);
-        logic [63:0] a;
-        a = (v < 0) ? -v : v;
-        bl_of = 7'd0;
-        for (int k = 63; k >= 0; k--) if (a[k] && bl_of == 7'd0) bl_of = 7'(k + 1);
-    endfunction
 
 endmodule
