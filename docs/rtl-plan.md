@@ -6700,3 +6700,47 @@ sequencer from the file directly and check the addresses separately: one run, an
 The store's one clock read latency. This bench feeds the sequencer on `feed`, so the latency lives where it already
 passed: `tb_tile_bank16` (`row_valid` one clock after `row_en`). The layer loop must take the record on the `feed`
 clock, which is the clock the address sent on the previous `ahead` beat answers on.
+
+## 5.97 `da_addr`: THE `dA` ADDRESS GENERATOR, GREEN, 2026-12-08
+
+`rtl/engine/da_addr.sv` is `dw_addr` with the axes swapped, and that is the whole result: one generator shape serves both
+families of the backward pass because a reduction axis is the only thing that differs between them.
+
+`PASS: da_addr M 128 K 64 N 64 blocks 4, 57432 checks, 0 failures, 8192 accumulators, 26624 clocks`, in the gate.
+Full tree **50 PASS, 0 FAIL**.
+
+| | reduced over | the record holds | the read |
+| :--- | :--- | :--- | :--- |
+| `dW` | the batch | one feature | a tile **row**: bank = feature, positions = images |
+| `dA` | the classes | one image's classes / one feature's classes | a **column** on the gradient side, a row on the weight side |
+
+    gradient tile = base_z + (image >> 4) * groups_z + class_block     position = image & 15
+    weight   tile = base_w + class_block * groups_w + (feature >> 4)   bank     = (feature + lane) & 15
+
+The two operands of `dA` are **not the same kind of read**, which is the one place the two families differ in structure:
+
+- **`dZ` over sixteen classes of ONE image** is sixteen banks at one position: a **column** read, one record for all
+  four lanes.
+- **`W` over sixteen classes of ONE feature** is one bank at sixteen positions: a **row** read, four banks of one tile.
+
+`W` here is the **copy banked along its class axis**. A weight has two consumers: the forward pass reduces over its
+features and `dA` reduces over its classes, so the two want records that run along different axes. The project keeps two
+copies for now (section 9), and this block addresses the one that runs along the classes.
+
+### The blind spot the second instance closes
+
+In case 1 the gradient's group count and the weight's group count are **both four**, because the classes and the
+features are both sixty four. A generator that used the wrong one of the two would pass every check at the join. So the
+bench carries a **second instance**, driven by bench-owned coordinates, with `groups_z` three and `groups_w` five, and
+checks the formula directly over six triples. A DUT's output is never driven by the bench, so the second instance is
+the only way to separate two constants that happen to be equal in the real case.
+
+### One fault, in the bench
+
+| # | Fault | Rule |
+| :--- | :--- | :--- |
+| **118** | the bench never released `clr`. It comes up high, so the sequencer sat in reset for the whole run: **nought** element sets taken, and **every address check passed** because the sequencer never left its first state | a bench releases the clear before it starts anything. A run of nought element sets and a run of all-passing address checks look the same in a log that does not check the count |
+
+Fault 118 is the quiet kind. The failing line was "the run never finished" and the element-set count, not an address. The
+**element-set count is the check that says the run happened at all**, and it belongs in every bench that drives a
+sequencer.
