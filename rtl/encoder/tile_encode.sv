@@ -1,0 +1,260 @@
+// tile_encode.sv
+//
+// One building block: the backward pass's encoder. It reads a window of integers SIXTEEN IMAGES AT A TIME and writes
+// 16 by 16 tiles of payload codes into the tile store, with ONE scale code for each tile.
+//
+// WHY THIS EXISTS AT ALL. The lane's operand is sixteen payload codes and one scale code. The window holds integers at
+// forty bits. Something has to sit between them, and it has to give a whole tile ONE scale, because that is the shape
+// the backward pass was measured with (`fixp_train.encode_tiles`, ADR-024 and ADR-033): a 16 by 16 tile of 256 values
+// under a single scale.
+//
+// THE THREE PARTS ARE ALL GATED ALREADY.
+//
+//   `amax16p`    the maximum of 256 values, sixteen at a time. Its own bench runs 39 tiles of 256 values.
+//   `enc_block`  the payload codes and the scale of sixteen values, and it takes the maximum ON A PORT, which is
+//                exactly what a tile needs: the maximum of the TILE and not of the sixteen values it is coding.
+//   the window   sixteen images of one feature, one column per read, answered the next clock.
+//
+// So this file owns no arithmetic. It owns the ORDER: two passes over the window, one to find the tile's maximum and
+// one to code and write each of its sixteen records.
+//
+// A COLUMN COSTS TWO CLOCKS: one to ask the window, one to use the answer. `phi` is that phase, and it keeps the
+// address and the data one clock apart without a second counter. Thirty two clocks per pass, so a tile is about eighty
+// clocks and a whole layer of thirty two tiles is about two and a half thousand.
+//
+// THE AXIS ASSIGNMENT, AND WHY IT IS THE CHEAP ONE. Bank = feature within the tile, nibble position = image within the
+// block. The window's column read is sixteen images of ONE feature, which is exactly one record, so filling a tile costs
+// one record per column read: no transpose and no scatter. Put the banks on the images instead and one record needs
+// sixteen nibbles scattered into sixteen banks.
+//
+// THE TILE INDEX is `base + block * n_groups + group`. The reader computes the same expression from the same register.
+
+`timescale 1ns/1ps
+
+module tile_encode
+  import fpg4_pkg::*;
+#(
+    parameter int unsigned DW  = 40,      // bits per integer in the window
+    parameter int unsigned AW  = 6,       // log2 of the window's position count
+    parameter int unsigned BAW = 3,       // log2 of the window's block count
+    parameter int unsigned GAW = 2,       // log2 of the number of tiles along the positions
+    parameter int unsigned TAW = 8,       // the tile store's address width
+    parameter int unsigned QU    = 16,     // payload units inside `enc_block`, which sets the seed bus width
+    parameter bit          STOCH = 1'b0   // the payload draw, off for a nearest encode
+)(
+    input  logic                     clk,
+    input  logic                     clr,
+
+    // ONE RUN. Everything a run acts on arrives with `start` and is latched, so a run cannot pick up a later value.
+    input  logic                     start,
+    input  logic signed [8:0]        p_exp,       // the point of the operand
+    input  logic                     up,          // the scale rule: 0 nearest, 1 at or above (ADR-032)
+    // A COUNT NEEDS ONE MORE BIT THAN THE INDEX IT COUNTS TO. `n_blocks` is how many groups there are, so eight is a
+    // legal count and does not fit in the three bits an index of eight does. The first version passed both at the index
+    // width, so eight became nought and the run stopped after one group.
+    input  logic [GAW:0]             n_groups,    // tiles along the positions
+    input  logic [BAW:0]             n_blocks,    // groups of sixteen images
+    input  logic [TAW-1:0]           base,        // the first tile index of this operand
+    input  logic [16*QU-1:0]         seed_bus,
+    output logic                     busy,
+    output logic                     done,
+
+    // THE WINDOW'S READ PORT. One column per clock, answered on the next clock.
+    output logic                     win_en,
+    output logic [BAW-1:0]           win_blk,
+    output logic [AW-1:0]            win_pos,
+    input  logic signed [DW-1:0]     win_vec[16],
+    input  logic                     win_valid,
+
+    // THE TILE STORE'S WRITE PORT. One record of sixteen payload codes, and the tile's scale once per tile.
+    output logic                     tw_en,
+    output logic [TAW-1:0]           tw_tile,
+    output logic [3:0]               tw_bank,
+    output payload_t                 tw_block[BLOCK],
+    output logic                     tw_sc_en,
+    output scale_t                   tw_sc_code,
+    output logic [31:0]              tiles,
+    output logic [31:0]              clips
+);
+
+    typedef enum logic [2:0] {S_IDLE, S_AMAX, S_AWAIT, S_COL, S_CODE, S_WRITE, S_NEXT, S_DONE} state_e;
+    state_e st;
+
+    // the run's own values, latched when it starts
+    logic signed [8:0]       pe_q;
+    logic                    up_q;
+    logic [GAW:0]            ng_q;
+    logic [BAW:0]            nb_q;
+    logic [TAW-1:0]          base_q;
+
+    logic [BAW-1:0]          blk_q;        // the batch group
+    logic [GAW-1:0]          fg_q;         // the tile along the positions
+    logic [3:0]              k_q;          // the column inside the tile
+    logic                    phi;          // 0 the address clock, 1 the data clock
+    scale_t                  sc_q;         // the tile's scale code, latched when the first record is coded
+
+    // THE WINDOW ADDRESS. One column per two clocks: `phi` low asks, `phi` high uses the answer.
+    assign win_en  = ((st == S_AMAX) || (st == S_COL)) && !phi;
+    assign win_blk = blk_q;
+    assign win_pos = AW'({fg_q, k_q});
+
+    // ------------------------------------------------------------------ the tile's maximum
+    // THE WINDOW'S VALUES REACH THE MAXIMUM UNIT AT ITS OWN WIDTH. `amax16p` takes forty eight bit signed values and the
+    // window holds forty, so one conversion array sits between them. A negative value sign extends, which is the whole
+    // reason the conversion is here and not a cast at the port.
+    logic signed [ACC_W-1:0]  amax_v[16];
+
+    always_comb begin
+        for (int i = 0; i < 16; i++) amax_v[i] = ACC_W'(win_vec[i]);
+    end
+
+    logic                     amax_start, amax_valid, amax_last;
+    logic [ACC_W-1:0]         amax_mag;
+    logic                     amax_done;
+
+    assign amax_valid = (st == S_AMAX) && phi && win_valid;
+    assign amax_last  = (st == S_AMAX) && phi && win_valid && (k_q == 4'd15);
+    assign amax_start = (st == S_AMAX) && phi && win_valid && (k_q == 4'd0);
+
+    amax16p #(.UNITS(16)) u_amax (
+        .clk(clk), .clr(clr), .start(amax_start), .in_valid(amax_valid), .in_last(amax_last),
+        .v(amax_v), .mag(amax_mag), .done(amax_done));
+
+    // ------------------------------------------------------------------ the block coder
+    logic signed [ACC_W-1:0]  enc_v[BLOCK];
+    logic                     enc_vs[BLOCK];
+    logic                     enc_start, enc_amax_ok, enc_amax_take;
+    payload_t                 enc_p[BLOCK];
+    scale_t                   enc_scale;
+    logic                     enc_clip, enc_nan, enc_done;
+
+    // `enc_block` WANTS THE MAGNITUDE AND THE SIGN SEPARATELY, not a signed value. Its port comment says "the sixteen
+    // magnitudes at the layer point, from the collector", and the collector runs `mag48` on each value first. This file
+    // fed the signed value into the magnitude port, so every negative integer arrived as a forty eight bit two's
+    // complement number, which is a magnitude of about 2^48: every code clipped to the top of the grid.
+    logic [ACC_W-1:0]         enc_mag[BLOCK];
+
+    genvar gm;
+    generate
+        for (gm = 0; gm < BLOCK; gm++) begin : g_mag
+            mag48 u_mag (.v(ACC_W'(win_vec[gm])), .mag(enc_mag[gm]));
+        end
+    endgenerate
+
+    always_comb begin
+        for (int i = 0; i < BLOCK; i++) begin
+            enc_v[i]  = ACC_W'(enc_mag[i]);      // the magnitude, which is never negative
+            enc_vs[i] = win_vec[i][DW-1];        // and its sign
+        end
+    end
+
+    assign enc_start   = (st == S_COL) && phi && win_valid;
+    assign enc_amax_ok = 1'b1;                   // the maximum is already held: the first pass found it
+
+    enc_block #(.QUNITS(QU), .STOCH(STOCH)) u_enc (
+        .clk(clk), .clr(clr), .seed_bus(seed_bus),
+        .p_exp(pe_q), .start(enc_start), .up(up_q),
+        .v(enc_v), .vs(enc_vs),
+        .amax(amax_mag), .amax_ok(enc_amax_ok), .amax_take(enc_amax_take),
+        .p(enc_p), .scale(enc_scale), .clip(enc_clip), .nan(enc_nan), .done(enc_done),
+        .draw_dbg());
+
+    // ------------------------------------------------------------------ the write port
+    assign tw_en      = (st == S_WRITE);
+    // THE INDEX THE READER WILL ALSO COMPUTE: base + block * groups + group. Both sides read `n_groups` from the same
+    // register, so the two cannot disagree about a tile's address.
+    assign tw_tile    = TAW'(base_q) + TAW'(blk_q) * TAW'(ng_q) + TAW'(fg_q);
+    assign tw_bank    = k_q;
+    assign tw_sc_en   = (st == S_WRITE) && (k_q == 4'd0);
+    assign tw_sc_code = sc_q;
+
+    always_comb begin
+        for (int i = 0; i < BLOCK; i++) tw_block[i] = enc_p[i];
+    end
+
+    assign busy = (st != S_IDLE) && (st != S_DONE);
+    assign done = (st == S_DONE);
+
+    always_ff @(posedge clk) begin
+        if (clr) begin
+            st     <= S_IDLE;
+            pe_q   <= '0;
+            up_q   <= 1'b0;
+            ng_q   <= '0;
+            nb_q   <= '0;
+            base_q <= '0;
+            blk_q  <= '0;
+            fg_q   <= '0;
+            k_q    <= '0;
+            phi    <= 1'b0;
+            sc_q   <= '0;
+            tiles  <= 32'd0;
+            clips  <= 32'd0;
+        end else begin
+            phi <= ~phi;
+            case (st)
+                S_IDLE: if (start) begin
+                    pe_q   <= p_exp;
+                    up_q   <= up;
+                    ng_q   <= n_groups;
+                    nb_q   <= n_blocks;
+                    base_q <= base;
+                    blk_q  <= '0;
+                    fg_q   <= '0;
+                    k_q    <= '0;
+                    phi    <= 1'b0;
+                    st     <= S_AMAX;
+                end
+                S_AMAX: if (phi && win_valid) begin
+                    if (k_q == 4'd15) begin
+                        // THE MAXIMUM IS NOT READY YET. Sixteen groups have gone in and the fold takes three clocks after
+                        // the last, so the payload pass must wait for `amax_done`. Starting it here gave every column a
+                        // scale of nought, and every value then clipped.
+                        k_q <= '0;
+                        st  <= S_AWAIT;
+                    end else begin
+                        k_q <= k_q + 4'd1;
+                    end
+                end
+                S_AWAIT: if (amax_done) st <= S_COL;
+                S_COL: if (phi && win_valid) st <= S_CODE;      // `enc_start` is combinational on this clock
+                S_CODE: if (enc_done) begin
+                    if (enc_clip) clips <= clips + 32'd1;
+                    // THE TILE'S SCALE IS LATCHED HERE, one clock BEFORE the write that carries it. Latching it in the
+                    // write state put the PREVIOUS tile's scale on the port, because a non-blocking assignment does not
+                    // take effect in the clock that makes it.
+                    sc_q <= enc_scale;
+                    st   <= S_WRITE;
+                end
+                S_WRITE: begin
+                    tiles <= tiles + 32'd1;
+                    if (k_q == 4'd15) begin
+                        k_q <= '0;
+                        st  <= S_NEXT;                           // one clock with no write, then the next tile
+                    end else begin
+                        k_q <= k_q + 4'd1;
+                        st  <= S_COL;
+                    end
+                end
+                S_NEXT: begin
+                    // THE COMPARISON IS DONE AT THE COUNT WIDTH. `fg_q + 1` at the INDEX width wraps at the top, so the
+                    // last group compared as nought against a count of four and the machine looped for ever.
+                    if ((GAW+1)'(fg_q) + (GAW+1)'(1) >= ng_q) begin
+                        fg_q <= '0;
+                        if ((BAW+1)'(blk_q) + (BAW+1)'(1) >= nb_q) st <= S_DONE;
+                        else begin
+                            blk_q <= blk_q + BAW'(1);
+                            st    <= S_AMAX;
+                        end
+                    end else begin
+                        fg_q <= fg_q + GAW'(1);
+                        st   <= S_AMAX;
+                    end
+                end
+                S_DONE: st <= S_DONE;
+                default: st <= S_IDLE;
+            endcase
+        end
+    end
+
+endmodule
