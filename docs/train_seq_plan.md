@@ -12,6 +12,7 @@ research project.
 | a logit, on hardware, whole MNIST test set | board | 120,000/120,000 exact, 96.73 % |
 | the loss gradient, softmax and cross entropy | `softmax_row` | 1,151 checks, 103 clocks a row |
 | `dZ = p - onehot` in Q30, divided by the batch | `softmax_row` outputs `dz` | same bench |
+| `dZ` encoded at point 38 into 8 tiles | `tile_encode` | 11,528 checks, its generator builds `dz` with `softmax_ce_int` |
 | `dW` over the batch, all three layers | `step_full` | 206,420 checks, 3,440 records |
 | the record writer | `grad_rec` | 55,198 checks, 3,449 records |
 | the weight optimizer, four batch sizes | `train_state` | 441,744 checks |
@@ -71,7 +72,7 @@ sixteen values along the reduction axis and the encoder chose which sixteen thos
 | :--- | :--- | :--- | :--- |
 | 1 | ~~`tile_store`~~ **DONE** | `tile_bank16` behind `dw_addr`, read by the lanes | `tb_lane_feeder`: **4,098 checks, 0 failures** — layer one's whole `dW` with every operand out of the store, 512 + 512 records written, 17,408 clocks |
 | 2 | `stage_seq` | the FSM: `dW` pass, `grad_rec` write, `dA` pass, rotation, rectifier, encode | `tb_stage_seq`: one layer, gradients and `dA` against the reference |
-| 2a | the `dZ` hand-off | `softmax_row.dz` (Q30, point 38) → the `fit_bits` cut → `tile_encode` → the gradient tile store. Every part is proven; the point arithmetic between them is the work | `tb_dz_tiles`: the fabric's own `dz`, encoded, against `encode_tiles(softmax_ce_int(dz))` |
+| 2a | ~~the `dZ` hand-off~~ **ALREADY CLOSED, by two benches** | `tb_softmax_row` checks the fabric's `dz` against `softmax_ce_int` (1,151 checks); `tb_tile_encode` encodes **that same `dz`** — its generator computes `dz` with `softmax_ce_int`, cuts it with `fit_bits` and encodes it at point 38 — for 8 tiles and 11,528 checks. The gap between them is one sign-extending port connection | none needed; the evidence is the two benches |
 | 3 | `train_seq` grown | six stages a layer, three layers, the optimizer between | `tb_train_all`: one step, every weight and bias, against `train_step` |
 
 **Bench 1 first, and it must print the transport**: address issued, record returned, position stored. A store behind two
