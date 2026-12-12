@@ -1,6 +1,6 @@
 `timescale 1ns/1ps
 
-// tb_train_step: the ORDER of a step, and the handshakes between the blocks it commands.
+// tb_train_top: the ORDER of a step, and the handshakes between the blocks it commands.
 //
 // WHAT THIS BENCH TESTS, and what it deliberately does not. Every arithmetic block inside the step has its own bench with its
 // own reference values, so this one does not check arithmetic again: it fills the store with values that are right for a
@@ -17,7 +17,7 @@
 // yet: the bench writes `an_wr_*` into an array and answers `an_col_*` from it. That is the ONE memory between the proven
 // blocks and a closed loop, and it is named in the plan rather than hidden in a testbench.
 
-module tb_train_step
+module tb_train_top
   import fpg4_pkg::*;
   ();
 
@@ -40,7 +40,7 @@ module tb_train_step
     logic [6:0]               o_P_w[NL], o_P_b[NL], o_pg_w[NL], o_pg_b[NL];
     logic signed [47:0]       o_ct_w[NL], o_ct_b[NL], o_at_w[NL], o_at_b[NL];
 
-    logic        start = 1'b0, busy, done;
+    logic        start = 1'b0, busy, done, mode = 1'b1;
     logic        win_req, win_ack = 1'b0;
     logic [1:0]  win_sel;
     logic        wn_wr_en = 1'b0;
@@ -57,25 +57,12 @@ module tb_train_step
     logic [BLOCK-1:0] row_msk;
     logic        row_valid;
 
-    logic        an_wr_en;
-    logic [2:0]  an_wr_blk;
-    logic [3:0]  an_wr_img;
-    logic [5:0]  an_wr_f0;
-    logic signed [W-1:0] an_wr_v[LANES];
-    logic        an_col_en;
-    logic [2:0]  an_col_blk;
-    logic [5:0]  an_col_pos;
-    logic signed [W-1:0] an_col_vec[BLOCK];
-    logic        an_col_valid;
 
     logic        mk_en, mk_valid;
     logic [15:0] mk_tile;
     logic [3:0]  mk_bank;
     logic [BLOCK-1:0] mk_bits;
 
-    logic        dz_en;
-    logic [15:0] dz_img, dz_f0;
-    logic signed [OW-1:0] dz_v[BLOCK];
 
     logic        dwr_en;
     logic [31:0] dwr_addr;
@@ -92,12 +79,11 @@ module tb_train_step
     logic [31:0] clocks;
 
     // ---- the answer store, as a model
-    logic signed [W-1:0] ans [NBLK][NFEAT];
 
-    train_step #(.NLAYER(NL), .BLOCK(BLOCK), .LANES(LANES), .DW(40), .AW(6), .BAW(3), .GAW(2), .TAW(10),
-                 .NT(1024), .GW(W), .PW(7), .RAW(32))
+    train_top #(.NLAYER(NL), .BLOCK(BLOCK), .LANES(LANES), .DW(40), .GW(W), .NT(1024), .NB(8), .NF(NFEAT),
+                .PW(7), .RAW(32))
     dut (
-        .clk(clk), .clr(clr), .start(start),
+        .clk(clk), .clr(clr), .start(start), .mode(mode),
         .p_a(p_a), .p_z(p_z), .p_w(p_w), .p_g_dw(p_g_dw), .p_g_da(p_g_da),
         .n_img(n_img), .n_feat(n_feat), .n_cls(n_cls), .nb_a(nb_a), .ng_a(ng_a), .ng_w(ng_w),
         .base_a(base_a), .base_z(base_z), .base_w(base_w),
@@ -109,62 +95,12 @@ module tb_train_step
         .opt_w_start(opt_w_start), .opt_b_start(opt_b_start),
         .win_req(win_req), .win_sel(win_sel), .win_ack(win_ack),
         .wn_wr_en(wn_wr_en), .wn_wr_blk(wn_wr_blk), .wn_wr_img(wn_wr_img), .wn_wr_pos(wn_wr_pos), .wn_wr_val(wn_wr_val),
-        .rb_tile(rb_tile), .rb_bank(rb_bank), .rb_en(rb_en),
-        .row_block(row_block), .row_scale(row_scale), .row_msk(row_msk), .row_valid(row_valid),
-        .an_wr_en(an_wr_en), .an_wr_blk(an_wr_blk), .an_wr_img(an_wr_img), .an_wr_f0(an_wr_f0), .an_wr_v(an_wr_v),
-        .an_col_en(an_col_en), .an_col_blk(an_col_blk), .an_col_pos(an_col_pos),
-        .an_col_vec(an_col_vec), .an_col_valid(an_col_valid),
-        .mk_en(mk_en), .mk_tile(mk_tile), .mk_bank(mk_bank), .mk_bits(mk_bits), .mk_valid(mk_valid),
-        .dz_en(dz_en), .dz_img(dz_img), .dz_f0(dz_f0), .dz_v(dz_v),
         .dwr_en(dwr_en), .dwr_addr(dwr_addr), .dwr_data(dwr_data),
         .opt_start(opt_start), .opt_nblk(opt_nblk), .opt_P(opt_P), .opt_pg(opt_pg),
         .opt_ct(opt_ct), .opt_at(opt_at), .opt_layer(opt_layer), .opt_phase(opt_phase),
         .opt_w_done(opt_w_done), .opt_b_done(opt_b_done),
         .layer_q(layer_q), .clocks(clocks), .busy(busy), .done(done));
 
-    // ---- THE STORE IS REAL. The sequencer's readback ports are answered by `tile_bank16` itself, because a bench that
-    // drove the block's own outputs would be two drivers on every one of them (fault 194).
-    logic [9:0]  st_wr_tile = '0;
-    logic [3:0]  st_wr_bank = '0;
-    logic        st_wr_en = 1'b0;
-    payload_t    st_wr_block[BLOCK];
-    logic [BLOCK-1:0] st_wr_msk = '1;
-    logic        st_sc_en = 1'b0;
-    logic [9:0]  st_sc_tile = '0;
-    scale_t      st_sc_code = '0;
-    payload_t    st_col_block[BLOCK];
-    scale_t      st_col_scale;
-    logic        st_col_valid;
-    payload_t    st_quad_vec[4][BLOCK];
-    scale_t      st_quad_scale;
-    logic        st_quad_valid;
-
-    tile_bank16 #(.NT(1024), .TAW(10)) u_store (
-        .clk(clk), .clr(clr),
-        .wr_en(st_wr_en), .wr_tile(st_wr_tile), .wr_bank(st_wr_bank), .wr_block(st_wr_block), .wr_msk(st_wr_msk),
-        .sc_en(st_sc_en), .sc_tile(st_sc_tile), .sc_code(st_sc_code),
-        .row_en(rb_en), .row_tile(rb_tile), .row_bank(rb_bank),
-        .row_block(row_block), .row_scale(row_scale), .row_msk(row_msk), .row_valid(row_valid),
-        .col_en(1'b0), .col_tile(10'd0), .col_nib(4'd0),
-        .col_block(st_col_block), .col_scale(st_col_scale), .col_valid(st_col_valid),
-        .quad_en(1'b0), .quad_tile(10'd0), .quad_bank('{default: 4'd0}),
-        .quad_vec(st_quad_vec), .quad_scale(st_quad_scale), .quad_valid(st_quad_valid));
-
-    // ---- the answer store model: four features written per clock, sixteen images read per clock
-    always_ff @(posedge clk) begin
-        if (an_wr_en)
-            for (int l = 0; l < LANES; l++) ans[an_wr_blk][an_wr_f0 + 6'(l)] <= an_wr_v[l];
-    end
-
-    // THE STORE'S SCALES AND TILES, written once so a read answers a real code and a real payload.
-    initial begin
-        for (int b = 0; b < 16; b++)
-            for (int i = 0; i < BLOCK; i++) st_wr_block[i] = payload_t'(4'((b + i) % 8));
-    end
-    always_ff @(posedge clk) begin
-        an_col_valid <= an_col_en;
-        for (int i = 0; i < BLOCK; i++) an_col_vec[i] <= '0;
-    end
 
     // ---- bookkeeping: what the sequencer did, in order
     int checks = 0, fails = 0;
@@ -180,12 +116,12 @@ module tb_train_step
         if (clr) begin
             n_stage <= 0; n_rot <= 0; n_opt <= 0; n_done <= 0; n_wr <= 0;
         end else begin
-            if (dut.st == dut.S_STAGE && dut.st_q != dut.S_STAGE && n_stage < 8) begin
+            if (dut.u_step.st == dut.u_step.S_STAGE && dut.u_step.st_q != dut.u_step.S_STAGE && n_stage < 8) begin
                 lay_at_stage[n_stage] <= layer_q;
                 n_stage <= n_stage + 1;
             end
-            if (dut.st == dut.S_ROT && dut.st_q != dut.S_ROT && n_rot < 8) n_rot <= n_rot + 1;
-            if (dut.st == dut.S_OPT && dut.st_q != dut.S_OPT && n_opt < 8) n_opt <= n_opt + 1;
+            if (dut.u_step.st == dut.u_step.S_ROT && dut.u_step.st_q != dut.u_step.S_ROT && n_rot < 8) n_rot <= n_rot + 1;
+            if (dut.u_step.st == dut.u_step.S_OPT && dut.u_step.st_q != dut.u_step.S_OPT && n_opt < 8) n_opt <= n_opt + 1;
             if (done) n_done <= n_done + 1;
             if (dwr_en) begin n_wr <= n_wr + 1; last_addr <= dwr_addr; end
             win_ack <= win_req;                      // the window is always ready, one clock later
@@ -211,22 +147,6 @@ module tb_train_step
         clr = 1'b0;
         repeat (2) @(negedge clk);
 
-        // ---- fill the store: every tile, every bank, one scale code each, so a read is a real read
-        for (int t = 0; t < 1024; t++) begin
-            @(negedge clk);
-            st_sc_en   = 1'b1;
-            st_sc_tile = 10'(t);
-            st_sc_code = scale_t'(3'(t % 8));
-            st_wr_en   = 1'b1;
-            st_wr_tile = 10'(t);
-            for (int b = 0; b < 16; b++) begin
-                st_wr_bank = 4'(b);
-                @(negedge clk);
-            end
-        end
-        @(negedge clk);
-        st_sc_en = 1'b0;
-        st_wr_en = 1'b0;
 
         @(negedge clk);
         start = 1'b1;
@@ -245,24 +165,14 @@ module tb_train_step
             end
         join_none
 
-        // ---- the mask answers, so the rotation can run
-        fork
-            begin : mask_model
-                forever begin
-                    @(posedge clk);
-                    mk_valid <= mk_en;
-                    mk_bits  <= '1;
-                end
-            end
-        join_none
 
         begin : run
             int waited = 0;
             while (done !== 1'b1 && waited < 400000) begin waited++; @(negedge clk); end
             @(negedge clk);
             $display("NOTE wait: state %0d, stage_done %0b, dw_done %0b, da_done %0b, tiles a/z/w %0d/%0d/%0d, stage state %0d",
-                     dut.st, dut.ss_done, dut.dw_done, dut.da_done,
-                     dut.tiles_a, dut.tiles_z, dut.tiles_w, dut.u_stage.st);
+                     dut.u_step.st, dut.u_step.ss_done, dut.u_step.dw_done, dut.u_step.da_done,
+                     dut.u_step.tiles_a, dut.u_step.tiles_z, dut.u_step.tiles_w, dut.u_step.u_stage.st);
 
             // 1. the layer counter counts DOWN
             checks++;
@@ -294,10 +204,10 @@ module tb_train_step
             if (n_done != 1) begin fails++; $display("FAIL: done was high for %0d clocks, a step ends once", n_done); end
 
             if (fails == 0)
-                $display(" PASS: train_step %0d layers, the stage, the rotation and the optimizer in the reference's order, %0d checks, 0 failures",
+                $display(" PASS: train_top %0d layers, the stage, the rotation and the optimizer in the reference's order, %0d checks, 0 failures",
                          NL, checks);
             else
-                $display("FAIL: train_step %0d checks, %0d failures", checks, fails);
+                $display("FAIL: train_top %0d checks, %0d failures", checks, fails);
             $finish;
         end
     end

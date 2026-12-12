@@ -8485,3 +8485,52 @@ thrown away instead of grown.
 **The structural claim that matters**: the two pipelines do not share a datapath, and they should not. `fwd_top` is a
 streaming engine with no state; the training pipeline is a store, three memories and a sequencer. What they share is the tile
 **format**, the **encoders**, and the **DDR bridge**. A switch that tried to share more would be a second copy of both.
+
+## 5.139 `train_top` IS IN THE GATE, 2026-12-08
+
+` PASS: train_top 2 layers, the stage, the rotation and the optimizer in the reference's order, 7 checks, 0 failures`
+— **89,842 clocks, the same number `train_step` gives**, which is what a top that adds no logic must show.
+
+`top/train_top.sv` is the training pipeline as one block beside `fwd_top`: the mode bit, the layer descriptors, the operand
+window's fill and acknowledge, the records to DDR, and the optimizer's walks. **86 sources, 79 benches, 0 failures.**
+
+### Two facts I had wrong, found by reading the file instead of the port list
+
+| I wrote | The file says |
+| :--- | :--- |
+| "`stage_seq` exposes no window read path" | **it owns the window**: line 160 instantiates `grad_window` itself, and `wn_wr_*` is its write port |
+| a `train_top` with its own store | **`stage_seq` owns the store too**: line 189 instantiates `tile_bank16` |
+
+So the top owns **no** memory. It owns the switch, the descriptors and the two handoffs. A store or a window in the top would
+be a second decode of every address the sequencer already owns — the second place a bias hides.
+
+### The mask read is a phase, not an arbitration
+
+The store has one row port and three owners, and they are exclusive because the rotation is a **dependency** of the stage:
+
+| Phase | Owner | Ports |
+| :--- | :--- | :--- |
+| the stage | the reduction's readback | `rb_tile`, `rb_bank`, `rb_en` |
+| the stage | the two feeders | muxed inside `stage_seq` |
+| the rotation | the rectifier's mask | `mk_en`, `mk_tile`, `mk_bank` |
+
+`stage_seq` gained the mask port and `mk_bits` is the store's own `row_msk` — the store reads the tile and the bank asked
+for and hands back sixteen bits, one per image, which is exactly what the rectifier needs. **The mask never leaves the store.**
+
+### Fault 198
+
+Adding `mk_en` to `stage_seq` broke `tb_stage_seq` with `dW` all zero: **the new input was unconnected, so it was `z`, and
+`row_en = mk_en ? ...` put `z` on the store's read enable.** The store never read.
+
+**An unconnected input is not a default; it is `z`, and a ternary between `z` and a value is `z`.** This is fault 165's rule,
+third occurrence — and the first one that a full gate caught rather than a single bench, because the block it broke was not
+the block being changed.
+
+### Where the pipeline stands
+
+| Piece | State |
+| :--- | :--- |
+| `fwd_top` | inference, on the board, 96.73 %, 87,311 img/s |
+| **`train_top`** | **training, in the gate, 89,842 clocks for two layers** |
+| the switch | `mode`: `start & mode` gates the sequencer, one bit, no state shared |
+| the bitstream | **not rebuilt**: `train_top` is in `bd_top.tcl`, so the next build carries both |

@@ -71,12 +71,12 @@ module train_step
     input  logic [TAW-1:0]           rb_tile,
     input  logic [3:0]               rb_bank,
     input  logic                     rb_en,
-    // THE STORE ANSWERS, so these are inputs. A block that hands the store's answers back out as its own outputs shares
-    // every one of them with the store, and two module outputs on one net is a design that will not elaborate (fault 194).
-    input  payload_t                 row_block[BLOCK],
-    input  scale_t                   row_scale,
-    input  logic [BLOCK-1:0]         row_msk,
-    input  logic                     row_valid,
+    // THE STORE IS INSIDE `stage_seq`, so its answers come OUT of this block (fault 194's inverse: a passthrough owned by a
+    // child is an output here, and an input only when the parent owns the memory).
+    output payload_t                 row_block[BLOCK],
+    output scale_t                   row_scale,
+    output logic [BLOCK-1:0]         row_msk,
+    output logic                     row_valid,
 
     // ---- the answer window: the reduction's activation-gradient takes go out, the rotation's reads come in
     output logic                     an_wr_en,
@@ -90,12 +90,12 @@ module train_step
     input  logic signed [GW-1:0]     an_col_vec[BLOCK],
     input  logic                     an_col_valid,
 
-    // ---- the stored rectifier mask
+    // ---- the stored rectifier mask: asked here, answered by the store inside `stage_seq`
     output logic                     mk_en,
     output logic [15:0]              mk_tile,
     output logic [3:0]               mk_bank,
-    input  logic [BLOCK-1:0]         mk_bits,
-    input  logic                     mk_valid,
+    output logic [BLOCK-1:0]         mk_bits,
+    output logic                     mk_valid,
 
     // ---- the next layer's dz, straight from the chain
     output logic                     dz_en,
@@ -156,6 +156,9 @@ module train_step
 
     // ---- the rotation
     logic        ch_busy, ch_done;
+
+    // the mask's answer is the store's row answer, so its valid is the same signal
+    assign mk_valid = row_valid;
     logic [3:0]  ch_blk;
 
     // ---- the optimizer
@@ -223,6 +226,7 @@ module train_step
         .wn_wr_en(wn_wr_en), .wn_wr_blk(wn_wr_blk), .wn_wr_img(wn_wr_img), .wn_wr_pos(wn_wr_pos), .wn_wr_val(wn_wr_val),
         .dw_take(ss_dw_take), .dw_m(ss_dw_m), .dw_n0(ss_dw_n0), .dw_acc(ss_dw_acc),
         .da_take(ss_da_take), .da_m(ss_da_m), .da_n0(ss_da_n0), .da_acc(ss_da_acc),
+        .mk_en(mk_en), .mk_tile(mk_tile), .mk_bank(mk_bank), .mk_bits(mk_bits),
         .rb_tile(rb_tile), .rb_bank(rb_bank), .rb_en(rb_en),
         .row_block(row_block), .row_scale(row_scale), .row_msk(row_msk), .row_valid(row_valid),
         .tiles_a(tiles_a), .tiles_z(tiles_z), .tiles_w(tiles_w), .clocks(ss_clocks));

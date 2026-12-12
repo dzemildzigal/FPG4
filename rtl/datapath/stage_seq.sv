@@ -73,6 +73,13 @@ module stage_seq
     output logic signed [GW-1:0]      da_acc[LANES],
 
     // THE STORE, read back by the caller
+    // THE RECTIFIER'S MASK READ. The store is inside this file, so the block that reads the mask asks here. The rotation is a
+    // dependency of the stage, so the owner of the row port is a phase, not an arbitration.
+    input  logic                      mk_en,
+    input  logic [TAW-1:0]            mk_tile,
+    input  logic [3:0]                mk_bank,
+    output logic [BLOCK-1:0]          mk_bits,
+
     input  logic [TAW-1:0]            rb_tile,
     input  logic [3:0]                rb_bank,
     input  logic                      rb_en,
@@ -182,9 +189,14 @@ module stage_seq
         .tiles(enc_tiles), .clips(enc_clips));
 
     // ------------------------------------------------------------------ the store
-    assign row_en   = rb_on ? rb_en : fd_row_en;
-    assign row_tile = rb_on ? rb_tile : fd_row_tile;
-    assign row_bank = rb_on ? rb_bank : fd_row_bank;
+    // THREE OWNERS, exclusive by phase: the mask read while the rotation runs, the reduction's readback, the feeders.
+    assign row_en   = mk_en ? mk_en : (rb_on ? rb_en : fd_row_en);
+    assign row_tile = mk_en ? mk_tile : (rb_on ? rb_tile : fd_row_tile);
+    assign row_bank = mk_en ? mk_bank : (rb_on ? rb_bank : fd_row_bank);
+
+    // THE MASK IS THE STORE'S OWN ANSWER: the store reads the tile and the bank asked for and hands back sixteen bits, one
+    // per image, and that is exactly what the rectifier needs.
+    assign mk_bits  = row_msk;
 
     tile_bank16 #(.NT(NT), .TAW(TAW)) u_store (
         .clk(clk), .clr(clr),

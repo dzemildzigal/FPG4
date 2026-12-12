@@ -78,6 +78,7 @@ module tb_stage_seq
         .wn_wr_val(wn_wr_val),
         .dw_take(dw_take), .dw_m(dw_m), .dw_n0(dw_n0), .dw_acc(dw_acc),
         .da_take(da_take), .da_m(da_m), .da_n0(da_n0), .da_acc(da_acc),
+        .mk_en(1'b0), .mk_tile(10'd0), .mk_bank(4'd0), .mk_bits(),
         .rb_tile(rb_tile), .rb_bank(rb_bank), .rb_en(rb_en),
         .row_block(row_block), .row_scale(row_scale), .row_msk(row_msk), .row_valid(row_valid),
         .tiles_a(tiles_a), .tiles_z(tiles_z), .tiles_w(tiles_w), .clocks(clocks));
