@@ -8009,3 +8009,37 @@ power-of-two boundary.
 | the gradient into the record, the record into the optimizer | `grad_rec`, `opt_seq`, `train_state` | green |
 | the rotation `rot_bwd` and the rectifier | `hadamard16`, `relu` | arithmetic green, **sequencing open** |
 | one sequencer over the whole layer | — | **the remaining work** |
+
+## 5.130 THE RECTIFIER'S MASK, THE ONE DESIGN DECISION LEFT BEFORE THE SEQUENCER, 2026-12-08
+
+`backward_fp4` carries the gradient into the previous layer with two lines:
+
+```python
+if rot: da, pa2 = rot_bwd(da), pa2 - 2
+dz = np.where(caches[i - 1]["z"] > 0, da, 0)
+```
+
+**The rotation is solved.** `rot_bwd` is `butterfly16(g * tiles(HAD_SIGNS))` with the signs applied **first** and the
+point declared two lower, which is exactly `hadamard16` as gated. The only work is presentation: the GEMM's records hold
+sixteen **images** of one feature and the butterfly mixes sixteen **features** of one image, so the sequencer must hold
+sixteen records and read them column-wise. That is a 16 by 16 register block, 1,024 bits, and it is a buffer, not
+arithmetic.
+
+**The mask is the open decision.** `z` is the previous layer's pre-activation, and nothing in the training datapath holds
+it: the forward pass stores an encoded activation tile and nothing else.
+
+| Option | Exactness | Cost |
+| :--- | :--- | :--- |
+| **recover the sign from the stored payload** — bit 3 of the FP4 code, and a zero payload masks | not exact. A positive `z` smaller than half the tile's smallest payload encodes to 0 and Python keeps its `da` where the fabric would drop it | zero storage, zero logic |
+| **store a sign mask at encode time** — `tile_encode` already sees every integer, so it can emit one bit per value | exact | 16 bits per tile record, or a parallel mask store at the same address |
+| **compare the decoded activation against zero** | identical to the first option, because it is the same numbers | a comparator per value |
+
+**The decision, and why**: the first option is cheap and wrong by construction, and a training datapath whose gradient
+differs from the reference on a boundary case is not bit-identical, which is the rule this whole stretch is built on
+(§5.106). So the verdict is **store the mask**, and the place is the encoder that already has the integer: one bit per
+value, 16 bits a record, written beside the tile.
+
+**The measurement that decides whether it matters** is worth making before the RTL: count, over one batch, how many values
+have `z > 0` and payload 0. If the count is zero for this model and this format, the cheap option is *provably* exact for
+the runs we have and the mask store moves to the back of the queue. **Measure it, do not assume it** — that is the same
+rule that made `P` a measured field (ADR-048) instead of a fitted one.
