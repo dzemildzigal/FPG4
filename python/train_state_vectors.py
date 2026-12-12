@@ -25,7 +25,8 @@ import fixp_train as F
 import model3_board as M3
 import mnist
 
-OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "rtl", "tb", "vec_train_state.txt")
+BATCH = int(sys.argv[1]) if len(sys.argv) > 1 else 128
+OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "rtl", "tb", "vec_train_state_%d.txt" % BATCH)
 NSTEP = 2
 REC = [False]
 rec = {}
@@ -53,11 +54,11 @@ def main():
     reals, hooks = {}, {}
     for nm in FUNCS:
         reals[nm], hooks[nm] = wrap(nm)
-    M3.IMAGES = 128
+    M3.IMAGES = BATCH   # THE BATCH SIZE. The optimizer's record count does not depend on it; the gradient does.
     wc, ws, bb, pp = M3.load_store()
     X, y = mnist.get_x_y_test(mnist.DATA)
-    X = np.asarray(X)[:128]
-    y = np.asarray(y)[:128].astype(np.int64)
+    X = np.asarray(X)[:BATCH]
+    y = np.asarray(y)[:BATCH].astype(np.int64)
     p_in = F.input_point()
     store = [dict(wc=wc[i], ws=ws[i], b=bb[i], pb=pp[i]) for i in range(len(wc))]
     cfg = F.rung_settings("L7d")
@@ -123,7 +124,7 @@ def main():
             total += nb * C
             print("layer %d %-6s %3d x %3d ->%5d records, P %d" % (layer, kind, R, C, nb * C, P))
     open(OUT, "w").write("\n".join(lines) + "\n")
-    print("TRAIN_STATE_VECTORS %d records, %d lines, wrote %s" % (total, len(lines), OUT))
+    print("TRAIN_STATE_VECTORS batch %d: %d records, %d lines, wrote %s" % (BATCH, total, len(lines), OUT))
     return 0
 
 

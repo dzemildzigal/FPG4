@@ -105,6 +105,7 @@ module tb_train_state
 
     longint t16[N];
     int checks = 0, fails = 0;
+    int BSZ[4] = '{16, 32, 64, 128};
 
     // the record under construction, wide enough for the bias record
     logic [NWB*64-1:0] wtmp, btmp;
@@ -114,12 +115,22 @@ module tb_train_state
         int fd, k, nrec, isb, Pv, pgv, ctv, atv, nlines;
         int tensors = 0, records = 0;
 
-        fd = $fopen("tb/vec_train_state.txt", "r");
-        if (fd == 0) begin $display("FAIL: cannot open tb/vec_train_state.txt"); $fatal; end
-
         repeat (3) @(negedge clk);
         clr = 1'b0;
         repeat (2) @(negedge clk);
+
+        // FOUR BATCH SIZES. The record count is the tensor's shape and does not move with the batch; the gradient does.
+        // So the same 3,449 records are run at B = 16, 32, 64 and 128, and every one of them has to match Python.
+        for (int bi = 0; bi < 4; bi++) begin : batches
+            int bsz, t0, r0;
+            string fname;
+            bsz = BSZ[bi];
+            t0 = tensors;
+            r0 = records;
+            $sformat(fname, "tb/vec_train_state_%0d.txt", bsz);
+            fd = $fopen(fname, "r");
+            if (fd == 0) begin $display("FAIL: cannot open %s", fname); fails++; end
+            else begin
 
         // the file is a run of tensors; each is read, placed, run and compared before the next is read
         while (!$feof(fd)) begin
@@ -265,16 +276,18 @@ module tb_train_state
             end
             @(negedge clk);
         end
-        $fclose(fd);
-
-        checks += 2;
-        if (tensors != 6) begin fails++; $display("FAIL: %0d tensors, the step has 6", tensors); end
-        if (records != 3449) begin fails++; $display("FAIL: %0d records, the step has 3449", records); end
+            $fclose(fd);
+            checks += 2;
+            if (tensors - t0 != 6) begin fails++; $display("FAIL: batch %0d has %0d tensors, the step has 6", bsz, tensors - t0); end
+            if (records - r0 != 3449) begin fails++; $display("FAIL: batch %0d has %0d records, the step has 3449", bsz, records - r0); end
+            $display("NOTE batch %0d: %0d tensors, %0d records, checked", bsz, tensors - t0, records - r0);
+            end
+        end
 
         if (fails == 0)
-            $display(" PASS: train_state %0d tensors, %0d records, %0d checks, 0 failures", tensors, records, checks);
+            $display(" PASS: train_state 4 batch sizes, %0d tensors, %0d records, %0d checks, 0 failures", tensors, records, checks);
         else
-            $display("FAIL: train_state %0d tensors, %0d records, %0d checks, %0d failures", tensors, records, checks, fails);
+            $display("FAIL: train_state 4 batch sizes, %0d tensors, %0d records, %0d checks, %0d failures", tensors, records, checks, fails);
         $finish;
     end
 

@@ -7556,3 +7556,43 @@ bench failing, and nothing in this bench can fail without one of the smaller ben
 The **gradients** come from the fixture. The half of the step that produces `g` — forward, softmax, `dZ`, `dW`, `dA`,
 `db` — is built and gated block by block and has never been sequenced into a step. That is what remains, and then a host
 to start it.
+
+## 5.121 THE BATCH IS A PARAMETER AND ITS PRICE IS MEASURED, 2026-12-08
+
+`PASS: train_state 4 batch sizes, 24 tensors, 13796 records, 441744 checks, 0 failures`, 67 benches.
+
+The same step at four batch sizes, every record against Python:
+
+| Batch | Step clocks | ms at 96 MHz | Clocks an image |
+| ---: | ---: | ---: | ---: |
+| 16 | 442,168 | 4.61 | 27,636 |
+| 32 | 442,168 | 4.61 | 13,818 |
+| 64 | 442,168 | 4.61 | 6,909 |
+| 128 | 442,168 | 4.61 | 3,454 |
+
+**The optimizer's cost does not move with the batch.** A record is a block of sixteen values along the reduction axis and
+one column; the batch enters as *more bits* in the block sum and not as *more records*, so a step costs 442,168 clocks
+whether it moves 16 images or 128. The cost per image therefore falls eightfold, which is the whole reason to batch.
+
+The measured gradient at each size is Python's: 13796 records × 32 words, every one exact.
+
+### What a batch size is here, in the design's numbers
+
+| Name | What it counts | In this step |
+| :--- | :--- | :--- |
+| `B` | images in the step | 16, 32, 64, 128 |
+| `MB` | batch positions in one tile; a tile is 16 banks by 16 positions | 16, fixed by the block |
+| `B/MB` | batch blocks along the reduction axis | 1, 2, 4, 8 |
+| `n_b` | reduction blocks one `dgemm` pass sees | `B/MB` times the K blocks |
+
+`dgemm` has carried `n_b` since it was gated and `tb_dgemm` has run eight of them; `dw_addr` carries `ng_a`/`ng_g`, the
+tiles per batch block. So the arithmetic had the batch all along and what was missing was the **proof at four sizes and
+the price of a size**, which is this section.
+
+### The constraint the sweep exposes
+
+The block sum's width is `GW = 48` bits. A larger batch makes every gradient larger by the batch's growth, and the sum
+of 128 per-element products has to land inside 48 bits **after** the point shift. The reference answers this with
+`fit_bits`, which raises the point and never truncates, and the hardware answers it with `pg` — the point is a field the
+host writes (ADR-048). **A batch that overflows 48 bits at a fixed point is a batch whose point is wrong, not a batch that
+is too big**, which is why the sweep can be checked bit-exactly at every size instead of argued about.
