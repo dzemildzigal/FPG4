@@ -65,7 +65,7 @@ module tb_step_layer
     logic signed [47:0] r_acc[LANES];
 
     dgemm #(.LANES(LANES)) u_dg (
-        .clk(clk), .clr(clr), .start(r_start), .n_m(r_nm), .n_n(r_nn), .n_b(r_nb), .p_exp(r_p),
+        .clk(clk), .clr(clr), .start(r_start), .n_m(r_nm), .n_n(r_nn), .n_b(r_nb), .p_exp(r_p), .hold(1'b0),
         .busy(r_busy), .done(r_done), .ia(r_ia), .iw(r_iw), .sc_a(r_sca), .sc_w(r_scw),
         .o_m(o_m), .o_n0(o_n0), .o_b(o_b), .feed(r_feed),
         .a_m(), .a_n0(), .a_b(), .ahead(),

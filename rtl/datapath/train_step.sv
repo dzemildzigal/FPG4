@@ -80,8 +80,9 @@ module train_step
 
     // ---- the answer window: the reduction's activation-gradient takes go out, the rotation's reads come in
     output logic                     an_wr_en,
-    output logic [3:0]               an_wr_img,
-    output logic [3:0]               an_wr_f0,
+    output logic [2:0]               an_wr_blk,       // which image block, from the answer's row
+    output logic [3:0]               an_wr_img,       // which image inside it
+    output logic [5:0]               an_wr_f0,        // the first feature of the lane group, up to sixty
     output logic signed [GW-1:0]     an_wr_v[LANES],
     output logic                     an_col_en,
     output logic [BAW-1:0]           an_col_blk,
@@ -191,6 +192,15 @@ module train_step
         after_w = s * RAW'(n);
     endfunction
 
+    // THE PACING. `grad_rec` takes four values into 64-bit words, so it needs three clocks for every take the reduction
+    // issues in one. The take is not dropped: the reduction is held while the writer for that stream is not ready, and the
+    // answer stays on its ports until it is taken.
+    logic hold;
+
+    always_comb begin
+        hold = (ss_dw_take && !dw_rdy) || (ss_da_take && !da_rdy);
+    end
+
     // THE REDUCTION'S TAKES, gathered into the writer's four-lane shape.
     always_comb begin
         dw_lane_g = '0;
@@ -203,7 +213,7 @@ module train_step
 
     stage_seq #(.BLOCK(BLOCK), .LANES(LANES), .DW(DW), .AW(AW), .BAW(BAW), .GAW(GAW), .TAW(TAW), .NT(NT), .GW(GW))
     u_stage (
-        .clk(clk), .clr(clr), .start(st == S_STAGE),
+        .clk(clk), .clr(clr), .start(st == S_STAGE), .hold(hold),
         .p_a(p_a[lay]), .p_z(p_z[lay]), .p_w(p_w[lay]), .p_g_dw(p_g_dw[lay]), .p_g_da(p_g_da[lay]),
         .n_img(n_img[lay]), .n_feat(n_feat[lay]), .n_cls(n_cls[lay]),
         .nb_a(nb_a[lay]), .ng_a(ng_a[lay]), .ng_w(ng_w[lay]),
@@ -238,8 +248,9 @@ module train_step
 
     // THE ANSWER WINDOW'S WRITE PORT IS THE REDUCTION'S OTHER CONSUMER: four features of one image, one take each clock.
     assign an_wr_en  = ss_da_take;
+    assign an_wr_blk = ss_da_m[7:4];
     assign an_wr_img = ss_da_m[3:0];
-    assign an_wr_f0  = ss_da_n0[3:0];
+    assign an_wr_f0  = ss_da_n0[5:0];
     always_comb begin
         for (int l = 0; l < LANES; l++) an_wr_v[l] = ss_da_acc[l];
     end
@@ -288,9 +299,11 @@ module train_step
                 // THE STAGE IS DONE WHEN THE REDUCTION AND BOTH WRITERS ARE. A writer that is still flushing at take 1,024
                 // has records left, and a step that leaves them unwritten writes the next layer over the top of them.
                 S_STAGE: st <= S_STAGE_W;
-                S_STAGE_W: if (ss_ok && dw_ok && da_ok) st <= S_ROT;
-                // THE LAST LAYER HAS NO LAYER BELOW IT, so its gradient has nowhere to go.
-                S_ROT:   st <= (lay == 4'd0) ? S_NEXT : S_ROT_W;
+                // THE LAST LAYER HAS NO LAYER BELOW IT, so it does not rotate at all: the phase is skipped, not entered
+                // and abandoned. A phase that is entered still starts its block, and a chain started for the last layer
+                // rotates a gradient that nothing will read.
+                S_STAGE_W: if (ss_ok && dw_ok && da_ok) st <= (lay == 4'd0) ? S_NEXT : S_ROT;
+                S_ROT:   st <= S_ROT_W;
                 S_ROT_W: if (ch_ok) st <= S_NEXT;
                 S_NEXT:  if (lay == 4'd0) st <= S_OPT;
                          else begin lay <= lay - 4'd1; st <= S_STAGE; end

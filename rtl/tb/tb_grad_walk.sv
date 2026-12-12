@@ -55,7 +55,7 @@ module tb_grad_walk
     logic signed [47:0] acc[LANES];
 
     dgemm #(.LANES(LANES)) dut (
-        .clk(clk), .clr(clr), .start(start),
+        .clk(clk), .clr(clr), .start(start), .hold(1'b0),
         .n_m(n_m), .n_n(n_n), .n_b(n_b), .p_exp(p_exp),
         .busy(busy), .done(done),
         .ia(ia), .iw(iw), .sc_a(sc_a), .sc_w(sc_w),

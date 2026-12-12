@@ -67,7 +67,7 @@ module tb_da_addr
         .z_tile(z_tile), .z_pos(z_pos), .w_tile(w_tile), .w_bank(w_bank));
 
     dgemm #(.LANES(LANES)) u_seq (
-        .clk(clk), .clr(clr), .start(start),
+        .clk(clk), .clr(clr), .start(start), .hold(1'b0),
         .n_m(n_m), .n_n(n_n), .n_b(n_b), .p_exp(p_exp),
         .busy(busy), .done(done),
         .ia(ia), .iw(iw), .sc_a(sc_a), .sc_w(sc_w),

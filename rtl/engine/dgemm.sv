@@ -34,6 +34,10 @@ module dgemm
 
     // ONE RUN. The three counts and the point are latched when `start` arrives, so a run acts on its own values only.
     input  logic                            start,
+    // THE REDUCTION CAN BE PAUSED. The record writer takes four values into words of sixty four bits, so it needs three
+    // clocks for every take this block issues. Without a pause the takes are lost, and a lost take is a record with
+    // forty values missing that the caller never learns about.
+    input  logic                            hold,
     input  logic [15:0]                     n_m,       // output rows
     input  logic [15:0]                     n_n,       // output columns, a multiple of LANES
     input  logic [7:0]                      n_b,       // blocks along the reduction axis
@@ -187,7 +191,8 @@ module dgemm
                     end
                 end
                 S_TAKE: begin
-                    if (n_q + 16'(LANES) >= nn_q) begin
+                    if (hold) st <= S_TAKE;      // THE ANSWER AND ITS ADDRESSES STAY ON THE PORTS UNTIL TAKEN
+                    else if (n_q + 16'(LANES) >= nn_q) begin
                         n_q <= '0;
                         if (m_q + 16'd1 >= nm_q) st <= S_DONE;
                         else begin

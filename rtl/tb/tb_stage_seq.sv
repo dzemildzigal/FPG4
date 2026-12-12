@@ -68,7 +68,7 @@ module tb_stage_seq
     logic [31:0] tiles_a, tiles_z, tiles_w, clocks;
 
     stage_seq dut (
-        .clk(clk), .clr(clr), .start(start),
+        .clk(clk), .clr(clr), .start(start), .hold(1'b0),
         .p_a(p_a), .p_z(p_z), .p_w(p_w), .p_g_dw(p_g_dw), .p_g_da(p_g_da),
         .n_img(n_img), .n_feat(n_feat), .n_cls(n_cls), .nb_a(nb_a), .ng_a(ng_a), .ng_w(ng_w),
         .base_a(base_a), .base_z(base_z), .base_w(base_w),

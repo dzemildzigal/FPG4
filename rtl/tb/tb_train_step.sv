@@ -58,7 +58,9 @@ module tb_train_step
     logic        row_valid;
 
     logic        an_wr_en;
-    logic [3:0]  an_wr_img, an_wr_f0;
+    logic [2:0]  an_wr_blk;
+    logic [3:0]  an_wr_img;
+    logic [5:0]  an_wr_f0;
     logic signed [W-1:0] an_wr_v[LANES];
     logic        an_col_en;
     logic [2:0]  an_col_blk;
@@ -109,7 +111,7 @@ module tb_train_step
         .wn_wr_en(wn_wr_en), .wn_wr_blk(wn_wr_blk), .wn_wr_img(wn_wr_img), .wn_wr_pos(wn_wr_pos), .wn_wr_val(wn_wr_val),
         .rb_tile(rb_tile), .rb_bank(rb_bank), .rb_en(rb_en),
         .row_block(row_block), .row_scale(row_scale), .row_msk(row_msk), .row_valid(row_valid),
-        .an_wr_en(an_wr_en), .an_wr_img(an_wr_img), .an_wr_f0(an_wr_f0), .an_wr_v(an_wr_v),
+        .an_wr_en(an_wr_en), .an_wr_blk(an_wr_blk), .an_wr_img(an_wr_img), .an_wr_f0(an_wr_f0), .an_wr_v(an_wr_v),
         .an_col_en(an_col_en), .an_col_blk(an_col_blk), .an_col_pos(an_col_pos),
         .an_col_vec(an_col_vec), .an_col_valid(an_col_valid),
         .mk_en(mk_en), .mk_tile(mk_tile), .mk_bank(mk_bank), .mk_bits(mk_bits), .mk_valid(mk_valid),
@@ -151,7 +153,7 @@ module tb_train_step
     // ---- the answer store model: four features written per clock, sixteen images read per clock
     always_ff @(posedge clk) begin
         if (an_wr_en)
-            for (int l = 0; l < LANES; l++) ans[an_col_blk][an_wr_f0 + 4'(l)] <= an_wr_v[l];
+            for (int l = 0; l < LANES; l++) ans[an_wr_blk][an_wr_f0 + 6'(l)] <= an_wr_v[l];
     end
 
     // THE STORE'S SCALES AND TILES, written once so a read answers a real code and a real payload.
@@ -178,12 +180,12 @@ module tb_train_step
         if (clr) begin
             n_stage <= 0; n_rot <= 0; n_opt <= 0; n_done <= 0; n_wr <= 0;
         end else begin
-            if (dut.st == dut.S_STAGE && n_stage < 8) begin
+            if (dut.st == dut.S_STAGE && dut.st_q != dut.S_STAGE && n_stage < 8) begin
                 lay_at_stage[n_stage] <= layer_q;
                 n_stage <= n_stage + 1;
             end
-            if (dut.st == dut.S_ROT && n_rot < 8) n_rot <= n_rot + 1;
-            if (dut.st == dut.S_OPT && n_opt < 8) n_opt <= n_opt + 1;
+            if (dut.st == dut.S_ROT && dut.st_q != dut.S_ROT && n_rot < 8) n_rot <= n_rot + 1;
+            if (dut.st == dut.S_OPT && dut.st_q != dut.S_OPT && n_opt < 8) n_opt <= n_opt + 1;
             if (done) n_done <= n_done + 1;
             if (dwr_en) begin n_wr <= n_wr + 1; last_addr <= dwr_addr; end
             win_ack <= win_req;                      // the window is always ready, one clock later

@@ -156,7 +156,7 @@ module tb_encode_dw
         .dbg_ta(), .dbg_ba(), .dbg_tg(), .dbg_bg0(), .dbg_issued());
 
     dgemm #(.LANES(LANES)) u_dg (
-        .clk(clk), .clr(clr), .start(dg_start), .n_m(n_m), .n_n(n_n), .n_b(n_b), .p_exp(dg_p),
+        .clk(clk), .clr(clr), .start(dg_start), .n_m(n_m), .n_n(n_n), .n_b(n_b), .p_exp(dg_p), .hold(1'b0),
         .busy(dg_busy), .done(dg_done), .ia(ia), .iw(iw), .sc_a(sc_a), .sc_w(sc_w),
         .o_m(o_m), .o_n0(o_n0), .o_b(o_b), .feed(feed),
         .a_m(a_m), .a_n0(a_n0), .a_b(a_b), .ahead(ahead),

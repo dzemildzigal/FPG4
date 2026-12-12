@@ -8394,3 +8394,67 @@ FIFO by definition (`wptr`, `rptr`, `count` — fault 158's rule, third use).
 
 `tb_train_step` is deliberately **out of the gate's run list** while it fails. A bench that is red in the list makes the whole
 gate red and tells nothing; the module is still compiled by the gate, so a syntax break is still caught.
+
+## 5.137 THE STEP SEQUENCER CLOSES, 2026-12-08
+
+` PASS: train_step 2 layers, the stage, the rotation and the optimizer in the reference's order, 7 checks, 0 failures`
+— **89,842 clocks** for a two-layer step whose arithmetic is driven entirely through the pipeline.
+
+` PASS: ans_store 128 images by 64 features, four written per clock and sixteen read, 8709 checks, 0 failures`
+— the last memory between the reduction and the rotation.
+
+### The pacing gap had one answer, and it was not a FIFO
+
+`grad_rec` takes **four values** of one image into words of **sixty four bits**, so it needs **three clocks** for every take
+`dgemm` issues in one. A buffer cannot fix a **three to one average mismatch**: it only moves the moment the buffer fills.
+The reduction has to pause, so `dgemm` gained a `hold` input and `S_TAKE` stays put while it is high — the answer and its
+addresses stay on the ports until they are taken.
+
+`stage_seq` passes the pause through, and `train_step` raises it from the writer that is live:
+
+```systemverilog
+hold = (ss_dw_take && !dw_rdy) || (ss_da_take && !da_rdy);
+```
+
+Nine sites instantiate `dgemm`; eight of them tie `hold` low in one line each, and the ninth is the real one.
+
+| Before | After |
+| :--- | :--- |
+| 409 of 512 activation-gradient records, takes dropped silently | **512 of 512**, no drop |
+| the step waited for ever | 89,842 clocks, `GATES DONE` |
+
+### Fault 197, twice in one increment
+
+| Where | Fault | Rule |
+| :--- | :--- | :--- |
+| `ans_store.wr_f0` | declared **4 bits**, carrying a feature index that runs to **sixty**. `4'(48)` is nought, so every write landed in feature 0 and the store held only the last group of every image | **a port's width is the width of the index space it carries.** A feature group start is not a lane number, even though both count by four |
+| the same bench | the **cast** was still `4'(f)` after the port was widened, so the fix changed nothing and the second run failed identically | **when a width is wrong, search every site that carries it** — a widened port with an unwidened cast is the same fault wearing a fix |
+
+The second occurrence cost one run instead of four, and the bench's failure message named the value, which is why it took one
+run: `block 0 feature 0 image 0 is 48, the write put 0 there` — a value that **names its own index** tells you which index is
+wrong.
+
+### The last layer does not rotate
+
+`S_ROT` is a phase that is **skipped**, not entered and abandoned. The first version entered it for the last layer and started
+the chain, which rotated a gradient that nothing would read; the bench caught it as `2 rotations ran, the step has 1 layers
+above the last`. A phase that is entered still starts its block — so `S_STAGE_W` goes straight to `S_NEXT` on layer nought.
+
+### What `train_step` proves, and what it does not
+
+| Proven | Where |
+| :--- | :--- |
+| the layer counter counts **down**, layer nought last | `tb_train_step` 7 checks |
+| one stage per layer, one rotation per layer above the last | the encode counts, 32/40/44 per layer |
+| the step waits for the reduction **and both writers** | 13,814 record words, 512/512 records |
+| the optimizer is handed every tensor once | `train_seq` hand-off |
+| `done` is one clock | the bench's counter |
+
+| Not proven there | Where it is proven |
+| :--- | :--- |
+| the **values** of the answer path | `tb_dz_chain`, 8,194 checks against the reference's rectified rows |
+| the **values** of the gradients | `tb_stage_seq` 8,967, `tb_encode_dw` 11,653, `tb_encode_da` 11,461 |
+| the **weights** after a step | `tb_step_full` 206,420, `tb_train_state` 441,744 |
+
+`tb_train_step` fills the store with values that are right for a handshake and meaningless as numbers, and says so at the top
+of the file. It is a sequencer bench; the arithmetic has sixteen other benches.

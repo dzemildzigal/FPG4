@@ -45,6 +45,7 @@ module stage_seq
 
     // THE RUN'S DESCRIPTOR: every number is a host-written field (ADR-048), latched in `u_run`
     input  logic                      start,
+    input  logic                      hold,
     input  logic signed [8:0]         p_a, p_z, p_w, p_g_dw, p_g_da,
     input  logic [15:0]               n_img, n_feat, n_cls, nb_a, ng_a, ng_w, base_a, base_z, base_w,
 
@@ -242,7 +243,7 @@ module stage_seq
     end
 
     dgemm #(.LANES(LANES)) u_dg (
-        .clk(clk), .clr(clr), .start(dg_start), .n_m(dg_m), .n_n(dg_n), .n_b(dg_b), .p_exp(dg_p),
+        .clk(clk), .clr(clr), .start(dg_start), .hold(hold), .n_m(dg_m), .n_n(dg_n), .n_b(dg_b), .p_exp(dg_p),
         .busy(dg_busy), .done(dg_done), .ia(ia), .iw(iw), .sc_a(sc_a), .sc_w(sc_w),
         .o_m(), .o_n0(), .o_b(), .feed(feed),
         .a_m(a_m), .a_n0(a_n0), .a_b(a_b), .ahead(ahead),
