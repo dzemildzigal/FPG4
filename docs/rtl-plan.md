@@ -8158,3 +8158,50 @@ wide.** Every one of them reads as a hardware fault and none of them is one.
 | rotate with the signs first | `hadamard16` | green, **not sequenced** |
 | mask with the previous pre-activation | the stored mask + `relu` | mask green, **not sequenced** |
 | the order of a whole step | `train_seq` | the optimizer half green |
+
+## 5.133 THE ROTATION AND THE RECTIFIER, 2026-12-08
+
+`PASS: rot_mask 128 images by 64 features, rotation, true mask and clear mask, 24582 checks, 0 failures`, **77 benches**.
+
+The two stages between the activation gradient and the next layer now run in fabric: `fixp_train.rot_bwd` — the signs first,
+then the butterfly, the point two lower — and the rectifier, masked by the previous layer's pre-activation, which the encoder
+stored as one bit per value.
+
+| Check | Mask fed | Compared with | Meaning |
+| :--- | :--- | :--- | :--- |
+| mode 1 | every bit set | `rot_bwd(da)` | the butterfly and the sign pattern are right |
+| mode 2 | the reference's own mask | `np.where(z > 0, da, 0)` | the mask lands on the right value |
+| mode 0 | every bit clear | nought | the rectifier cannot invent a value |
+
+**The transpose costs nothing.** The butterfly mixes sixteen features of one image; the reduction answers sixteen images of
+one feature. `ans_block16` holds the answers as sixteen banks (features) by sixteen entries (images), so the butterfly's
+sixteen inputs are one entry from each bank — a wire each, read in one clock. The block is 16 by 16 because that is the only
+size the butterfly has, so a call is one image block and one feature group, and a layer is thirty two calls.
+
+### The faults, and the one that bit twice
+
+| # | Fault | Rule |
+| :--- | :--- | :--- |
+| **191** | the mask port is registered, so bits arriving belong to the bank asked for **one clock earlier**. Capturing under the current `k_q` lost the first bank, filed the last under the wrong feature, and — after that fix — dropped the sixteenth answer entirely because the phase ended on its own request | **a registered source answers the previous question.** Capture under the latched request, and give the phase one clock past its last ask |
+| **192** | `4'd16` is **nought**, because four bits cannot hold sixteen. Written twice in one file — `k_q == 4'd16` ended the mask phase on its first clock, and `k_q < 4'd16` made every request conditional on a comparison against zero, so no mask was ever read | **a sized literal must be at least as wide as the value it holds.** `n'dV` with `V ≥ 2^n` is a zero that reads like a constant, and xsim does not warn for it |
+
+Fault 192 is fault 141's family one level lower: there a constant *computed* by a shift was written as the shift, here a
+constant *written* with a width that cannot hold it. Both are zeros that look like numbers, and both cost a gate run per site.
+
+### What is green now, in order
+
+| Stage | Block | Evidence |
+| :--- | :--- | :--- |
+| tile a tensor and choose its scale | `tile_encode` | 11,528 checks |
+| hold the record, its scale and its mask | `tile_bank16` | 268,843 checks |
+| reduce along the images | `lane_feeder` + `dgemm` | 11,653 checks |
+| reduce along the classes | `da_feeder` + `dgemm` | 11,461 checks |
+| the order of one layer's gradients | `stage_seq` | 8,967 checks |
+| hold sixteen features for the butterfly | `ans_block16` | 1,072 checks |
+| rotate and rectify | **`rot_mask`** | **24,582 checks** |
+| the optimizer, four batch sizes | `train_state` | 441,744 checks |
+| a whole three-layer step | `step_full` | 206,420 checks |
+
+**The training datapath is complete block by block.** What remains is not a block: it is the step sequencer that calls
+`stage_seq` three times, `rot_mask` per layer, and `opt_seq` once per tensor, and a bench that runs one whole step against
+`fixp_train.train_step`.
