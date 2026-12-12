@@ -7339,3 +7339,44 @@ returned the same numbers to the bit, which is fault 134's signature and means a
 | **154** | I pushed with **twelve lint errors on screen** (`buf` read as a gate primitive) and gated anyway. **Third time for this rule**, twice in one week | a lint error is a stop. Not a note, not a thing to fix after the run |
 | **155** | `buf` is a **gate primitive**. The parser refused the declaration and I had already met this word — fault 135's neighbour was the same word, written down two sections earlier | a reserved word bites twice. Grep the new identifier against the language's primitives before the first run |
 | **156** | `fill_idx` was assigned in both an `always_comb` and an `always_ff`: `xsim` refused the elaboration with "invalid combination of procedural drivers". The fix is two names — the computed one and the latched one | a value that is computed and remembered is two signals |
+
+## 5.115 `rec_fetch`: A RECORD OUT OF MEMORY, AND THE FAULT THAT BLINDED FOUR RUNS, 2026-12-08
+
+`PASS: rec_fetch 32 words, 34 checks, 0 failures`, in the gate, **63 benches**.
+
+One record, word by word, assembled in address order, with `dbg_wr` and `dbg_wcnt` reporting the store position at the
+moment a word is stored. The two-buffer prefetch is **not** in the build; this is its first half, and it is green.
+
+### Fault 157, the one that mattered
+
+The first line the bench printed:
+
+    NOTE issue  addr 0   mem holds 0123456789abcdef
+    NOTE answer word 0123456789abcdef
+    NOTE store  position 0
+    NOTE issue  addr 32  mem holds c8127c9772fb508f
+
+Addresses **0, 32, 64, 96** through a single record. The expression was
+
+    rd_addr <= base + wcnt * stride
+
+`stride` is the distance between **records**. Words inside a record are **consecutive**. The block was reading a real word,
+a real tensor's word, from the wrong place in it — so every word was plausible, no word was x, and the value it produced
+(`c8127c9772fb508f`) was a word the tensor really holds. Four runs on the two-buffer version never found it because no
+bench printed the address.
+
+**The rule: a stride separates records; a word count separates words. Two counters that look alike get different names
+(`wcnt` and `fetch_q`), and a bench that cannot fail on a wrong address will not.**
+
+### Why the bench prints now
+
+The earlier version asked "is the record equal to the memory" and answered "no" — 32 times, with no address. A testbench
+for a transport prints the transport: the address issued, the word answered, the position stored. A wrong word then names
+its own address, and the bug is one line of division rather than an afternoon of guessing. This is the same rule as fault
+140 (a comment is a measurement or a guess) applied to a bench: a bench that reports only a verdict is a guess.
+
+### What is still not built
+
+`rec_buf`, the two-buffer prefetch, failed again with the address rule fixed: words nought to three correct and the rest
+from wrong addresses, the fill still moving between buffers. It is out of the tree. The next attempt starts from
+`rec_fetch`, which is green, and grows the second buffer one failing bench at a time.
