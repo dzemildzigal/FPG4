@@ -7639,3 +7639,46 @@ The gradient arrives at `grad_rec`'s port **from a fixture**. The reduction that
 `dw_addr` reading the tiles — is gated on its own (`tb_dgemm`, eight reduction blocks) and has never been sequenced into a
 walk that fills a whole tensor. That is the next block, and until it exists the training datapath has one joint still
 held by a text file.
+
+## 5.123 THE WHOLE GRADIENT TENSOR OUT OF THE REDUCTION, 2026-12-08
+
+`PASS: grad_walk 64 by 64 gradient, 256 records, 8195 checks, 0 failures`, 69 benches.
+
+Layer one's weight gradient is 64 features by 64 columns. The reduction runs **8,192 feeds and 1,024 element sets**, every
+answer is Python's `grads[1]["g"]`, and the 256 records the writer produces hold the same numbers in ADR-049's `g` field.
+
+### The fixture did not need stitching, and that is worth knowing
+
+I expected `backward_fp4` to call `block_gemm` once per group of columns, so the generator stitches the groups and
+**checks the stitch against `backward_fp4`'s returned gradient**. It found that layer one's dW is **one call**: M 64,
+K 128, N 64, eight reduction blocks, point 45. The check is what makes that a fact rather than an assumption, and it is
+the check that would have caught a wrong grouping.
+
+### A record is sixteen rows of one column
+
+`dgemm` walks output row m, then four columns, then the reduction blocks; the reference's tensors are (row, column). A
+record of the state layout is **sixteen rows of one column**, so the walk assembles the transpose the layout wants by
+place, not by moving anything: element `i` of record `(m/16)*N + n` is answer `[m][n]`. This is where Dzemo's rule pays:
+nothing is transposed, the record's element index is the row's low four bits.
+
+### The two faults
+
+| # | Fault | Rule |
+| :--- | :--- | :--- |
+| **172** | `int va[64][128]` fed through `payload_t` casts into a **packed** port type failed to elaborate; the port wants `payload_t ia[LANES][BLOCK]`, an unpacked array of the package's own type | **a port's type is the package's type and its shape is the port's**; a cast cannot fix a shape |
+| **173** | every **negative** answer failed and every positive one passed: `longint'(unsigned 48-bit)` zero-extends, so −1,750 read as 281,474,976,708,906. Fault 161, in a new bench, two days later | **a cast drops the sign**; take it back with `$signed`, and expect to be bitten again |
+
+**173 is the third occurrence of the same fault in three benches**, and the pattern is the same each time: a bench compares
+a wide value through a cast, the cast widens the sign away, and every negative number in the fixture fails while the
+machine is right. The rule is now a check: any `longint'(x)` in a bench where `x` is narrower than sixty-four bits and
+may be negative is a bug.
+
+### What the training datapath now has, and what it does not
+
+| Piece | State |
+| :--- | :--- |
+| the reduction that makes `dW` | **proven for a whole tensor**, layer one |
+| the record writer | proven for all six tensors of a step |
+| the optimizer | proven for all six tensors at four batch sizes |
+| `dA`, `db`, the loss gradient `dZ` | proven block by block, **not sequenced into a walk** |
+| one step end to end | **not done**: the gradient half is proven for one tensor, the optimizer for all six |
