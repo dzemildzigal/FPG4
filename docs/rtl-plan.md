@@ -7488,3 +7488,29 @@ in the file. The record holds bit patterns; the mask says which bits the field o
 
 This is fault 138's family one more time: a cast is a width and drops the sign, and a comparison across a width boundary
 is where a sign gets lost silently.
+
+## 5.119 `opt_seq`: A WHOLE TENSOR THROUGH THE MACHINE, 2026-12-08
+
+`PASS: opt_seq 256 weight records and 4 bias records, 4613 checks, 0 failures`, in the gate, **66 benches**.
+
+Memory in, `rec_buf`, `opt_engine`, memory out. Layer one's weight is 256 records; its bias column is four. Every record
+is written back at the address it came from and the memory afterwards equals Python's tensor. **128 clocks a record** —
+61 of arithmetic, 32 of write, and the rest of walk — against the 63 that ADR-049 says the optimizer alone costs.
+
+The write does not overlap the compute. Thirty-two clocks against sixty-three would save a third of the pass, and the
+first version of a block that shares one port between two machines is the version that drops a word. It says so in the
+module rather than looking faster than it is.
+
+### Four faults, and one of them was a tool
+
+| # | Fault | Rule |
+| :--- | :--- | :--- |
+| **162** | the bench fed the fixture's `eg` to `opt_engine` as `pg`. **`vec_optim_loop.txt` writes `eg`; `vec_step_walk.txt` writes `pg`** — two fixtures, two conventions, neither written on the line | **a fixture's field convention lives in its generator.** Read the generator before reading the file |
+| **163** | the store's scale `ws` was read from the fixture and **never placed in the record**, so every record decoded at a scale of nought. The answers came back *close but wrong*, which reads as a rounding fault in the datapath | a fixture that places fields must place **every** field, and a bench prints the record it built before it blames the arithmetic |
+| **164** | rows nought and one of every tensor are zeros. A wrong exponent, a wrong scale and a wrong offset all give the right answer on them, so the first eight rows of a bench can pass while the machine is broken | **the first record with data is the first test.** A fixture that starts with zeros starts with a free pass |
+| **165** | `.base(32'(NWW))` and `.stride(32'(NWB))` on a **forty-eight-bit** port left both inputs high-impedance inside the block. The address was `z`, every write missed, and the tensor came back holding its own input. `32'd0` for `base` did the same | **connect a port at the port's own width.** An unconnected input is `z`, not a default, and a `z` in an address is a write to nowhere |
+| **166** | `bit` and `expect` are both SystemVerilog keywords; `int bit;` and `input bit expect` stopped the parser at the declaration | a parser error at a declaration is usually a reserved word. `buf`, `bit`, `expect` — the list grows, and so does the habit of grepping a new name |
+
+**164 is the one to keep.** Every fixture in this project starts with zeros, because the first blocks of a fresh tensor have
+no momentum and no gradient. A bench that begins there begins with a free pass, and the honest statement is the one made
+here: the machine was broken and one thousand two hundred and fifty checks passed anyway.

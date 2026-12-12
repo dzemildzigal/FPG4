@@ -48,6 +48,7 @@ module opt_engine
     output logic [N*64-1:0]      dw_o,
     output logic [N*64-1:0]      err_o,
     output logic [4:0]           hot_o,
+    output logic [4:0]           inj_o,
     output logic [5:0]           clip_o,
     output logic                 enc_clip_o,
     output logic                 busy,
@@ -123,6 +124,7 @@ module opt_engine
             l_start    <= 1'b0;
             done       <= 1'b0;
             hot_o      <= '0;
+            inj_o      <= '0;
             clip_o     <= '0;
             enc_clip_o <= 1'b0;
             dw_o       <= '0;
@@ -132,6 +134,7 @@ module opt_engine
             done    <= l_done;
             if (l_done) begin
                 hot_o      <= l_hot;
+                inj_o      <= l_inj;
                 clip_o     <= l_clip;
                 enc_clip_o <= l_eclip;
                 dw_o       <= '0;
