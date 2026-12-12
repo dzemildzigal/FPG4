@@ -7770,3 +7770,57 @@ fixture that pads will pass two of three layers and fail the third, and the thir
 The step above consumes the reference's `dZ`-derived gradients. A step that makes its own `dZ` from `softmax_row`'s output
 is the next block, and it is the last one between this project and a training loop that runs on the board without a
 fixture for the gradient.
+
+## 5.126 THE TILE STORE FEEDS THE LANES, 2026-12-08
+
+`PASS: lane_feeder 64 by 64 gradient from the store, 4098 checks, 0 failures`, **71 benches**.
+
+Layer one's whole dW tensor, with **every operand read out of `tile_bank16`** through `dw_addr`, at the one-clock
+handshake the design was built around: 512 activation records and 512 gradient records written into the store, 17,408 clocks
+of reduction, and every answer Python's.
+
+### Why one clock is enough, stated as the design states it
+
+| Clock | What happens |
+| :--- | :--- |
+| t | `dgemm` raises `ahead` and puts the **next** feed's coordinates on `a_m`, `a_n0`, `a_b` |
+| t | `dw_addr` answers combinationally: one activation tile and bank, one gradient tile and four banks |
+| t | `lane_feeder` raises `row_en` and `quad_en` with those addresses; `tile_bank16` registers the records |
+| t+1 | `dgemm` raises `feed` and the lane's operand ports already hold the sixteen values and the scale |
+
+**`ahead` exists because the store is a block RAM**: one clock of registered read, and an address that arrived with the
+feed would be a clock too late. The bench proves the arrangement rather than asserting it: if the feeder were one clock
+late, the first answer would belong to the wrong block and every element would fail.
+
+### The two reads, and the transpose that is not there
+
+| Operand | Read | Returns |
+| :--- | :--- | :--- |
+| activation, `A[m][16 images]` | **row** read, bank `m & 15`, tile `base_a + a_b*ng_a + (a_m >> 4)` | 16 values along the reduction, one per lane set |
+| gradient, `dZ[n][16 images]`, four classes | **quad** read, banks `(n0 + l) & 15`, tile `base_g + a_b*ng_g + (a_n0 >> 4)` | four records in one clock, one a lane |
+
+`dW = A^T dZ` needs a transpose in a machine that stores rows. The design answers it with the encoder's choice of which
+sixteen values share a record (ADR-024) and with sixteen banks, so the transposed operand is a **different bank of the same
+tile**. Nothing is copied, nothing is rotated, and the bench's addresses are the store's own.
+
+### The fault, and the one the reset caused
+
+| # | Fault | Rule |
+| :--- | :--- | :--- |
+| **178** | the bench passed `.BLOCK(16)` to `tile_bank16`, which has no such parameter — two parameters, depth and address width, and a block is fixed by the package | **a parameter that is not in the port list is not a parameter.** Read the module's parameter list before instantiating it |
+| **179** | Ryzen went offline mid-run: three pushes failed with `scp: Connection closed`, then ping and ssh both timed out, and the work continued on a machine that could not be measured | **a measurement needs a live host, and a commit made without one says so.** The state was committed with the gate unrun rather than reported green |
+
+### What the gradient half now is
+
+| Stage | Evidence |
+| :--- | :--- |
+| tile store, written and read through both address machines | **this bench** |
+| the reduction, eight blocks of sixteen, four lanes | `dgemm`, `grad_walk`, **this bench** |
+| the gradient into the record | `grad_rec`, `step_full` |
+| the record through the optimizer | `opt_seq`, `train_state`, `step_full` |
+| the weights after the step | `step_full`, 3,440 records, 206,420 checks |
+| `dZ` from the logits | `softmax_row` outputs `dz` in Q30 and the loss; **not sequenced** into the GEMMs |
+| `dA`, `db` | arithmetic gated; **not sequenced** |
+
+The remaining work is one sequencer (`docs/train_seq_plan.md`), and the pieces it drives now each have a bench at the
+join rather than an array standing in for a memory.
