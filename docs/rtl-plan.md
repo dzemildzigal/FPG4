@@ -7380,3 +7380,40 @@ its own address, and the bug is one line of division rather than an afternoon of
 `rec_buf`, the two-buffer prefetch, failed again with the address rule fixed: words nought to three correct and the rest
 from wrong addresses, the fill still moving between buffers. It is out of the tree. The next attempt starts from
 `rec_fetch`, which is green, and grows the second buffer one failing bench at a time.
+
+## 5.116 THE TWO-BUFFER PREFETCH: THIRD ATTEMPT, THIRD REVERT, AND WHAT IT PROVED, 2026-12-08
+
+`rec_buf` is out of the tree a third time. `rec_fetch` — one record, thirty-two words, address order — stays in, green.
+**63 benches.** The rule I am not breaking: a block I cannot explain does not stay in the gate.
+
+### Attempt three was measurable, and that is the progress
+
+Grown from the green `rec_fetch`, with the address rule from fault 157 intact and the buffer chosen once per record:
+
+| Record | Words correct |
+| :--- | :--- |
+| nought | **all thirty-two** |
+| one | words nought and one; the rest were record nought's |
+
+Record one came back as `[mem 32, mem 33, mem 2, mem 3, ...]`. That is a buffer which still held record nought with two
+words of record one written over the front of it. **The fill targeted the presented buffer.**
+
+### Why, exactly
+
+`fill_sel = full[cur] ? ~cur : cur`. It is correct while the presented record is still flagged full. It is wrong the
+moment the walk **takes** it: `full[cur]` clears, `cur` does **not** move because the other buffer is not complete yet, and
+so the next record's first word is steered into the buffer the walk has just released — while a fill for the record after
+it is already in flight into the other buffer. Two fills, one owner, no producer index.
+
+**The shape of the bug is that `cur`, `full` and the fill target are three pieces of state with no single owner between
+them.** A two-buffer store is a FIFO with two slots, and a FIFO has a write index and a read index and nothing else.
+
+### What the next attempt does differently, and it is not a detail
+
+Write it as a **two-entry FIFO**: `wptr` and `rptr`, each a one-bit index, occupancy `count` of nought, one or two, and
+the fetch engine allowed to start a record only when `count < 2`. No `cur`, no separate `full` bits, no `fill_sel`
+expression that has to reason about who owns what. Taking a record increments `rptr` and decrements `count`; finishing a
+fill writes at `wptr`, increments it, increments `count`. The presented record is `hold_q[rptr]`.
+
+That is not a nicer version of the same thing. It is the standard form, and the reason it is standard is that every
+owner is a single index and the occupancy is a number rather than four flags that can disagree.
