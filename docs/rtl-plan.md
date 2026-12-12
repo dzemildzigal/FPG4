@@ -7417,3 +7417,37 @@ fill writes at `wptr`, increments it, increments `count`. The presented record i
 
 That is not a nicer version of the same thing. It is the standard form, and the reason it is standard is that every
 owner is a single index and the occupancy is a number rather than four flags that can disagree.
+
+## 5.117 `rec_buf`: THE TWO-ENTRY FIFO, AND WHY THE AD-HOC VERSIONS COULD NOT WORK, 2026-12-08
+
+`PASS: rec_buf 40 records of 32 words, 1322 checks, 0 failures, 40 fetched`, in the gate, **64 benches**.
+
+Four attempts. The first three are gone and the fourth is the standard form, and the difference is the whole lesson:
+**a two-buffer store is a FIFO with two slots, and it has exactly three pieces of state — a write index, a read index, and
+an occupancy count.**
+
+    wptr    the slot the next record is written into
+    rptr    the slot the walk is reading
+    count   nought, one or two: the only thing that decides whether a fetch may start
+
+Starting a record needs `count < 2`. Taking a record needs `count != 0`. Inside a record the fetch consults nothing,
+because a half-written record has already claimed its slot.
+
+### What the first three versions had instead, and why each failed
+
+| Attempt | State | The failure it produced |
+| :--- | :--- | :--- |
+| one | `cur`, `full[2]`, a `filling` flag | the fetch gated on `!filling`, which means "half filled" and stays high for the whole record, so the fetch stopped after the **first word** |
+| two | `cur`, `full[2]`, `fill_sel` at every word | the fill hopped buffers; each buffer held every other word |
+| three | `cur`, `full[2]`, `fill_sel` once per record | record nought perfect, record one was `[mem 32, mem 33, mem 2, mem 3, ...]`: the fill landed in the buffer the walk had just released, because `full[cur]` cleared and `cur` did not move |
+
+**The fourth version has no `cur`, no per-buffer `full` bits and no expression that has to reason about ownership.** Every
+owner is one index. The occupancy is a number, not four flags that can disagree with each other.
+
+### The rules this stretch added
+
+| # | Fault | Rule |
+| :--- | :--- | :--- |
+| **157** | `base + wcnt * stride` walked addresses 0, 32, 64 inside **one** record; every word was a real tensor word from the wrong place, so nothing was unknown and nothing matched | **a stride separates records; a word count separates words.** Two counters that look alike get different names |
+| **158** | three versions of a two-slot store built from `cur` plus per-slot flags, each failing in a different way | **a two-slot store is a FIFO**: write index, read index, occupancy. If the state needs an expression to work out who owns a slot, the state is wrong, not the expression |
+| **159** | a bench that reported only "the record is wrong", thirty-two times, with no address | **a testbench for a transport prints the transport** — address issued, word answered, position stored. A bench that reports only a verdict is a guess, in the same way a comment that is not a measurement is a guess |
