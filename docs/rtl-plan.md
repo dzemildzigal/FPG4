@@ -7876,3 +7876,46 @@ verdict together ends the guessing in one run; a bench that prints only the verd
 | a whole three-layer step | closed in §5.125 |
 | `dA = dZ W^T`, rotation, rectifier | arithmetic gated; **not sequenced** |
 | the one sequencer over all of it | **the remaining work** |
+
+## 5.128 THE dA FAMILY: THE STORE'S COLUMN READ, WRITTEN AND NOT YET GREEN, 2026-12-08
+
+**State: `da_feeder` written, `tb_encode_da` written, 12 of 12 tiles read back correct, the reduction NOT green.**
+
+### What is proven
+
+| Claim | Evidence |
+| :--- | :--- |
+| `tile_encode` writes the **weight copy transposed** at point 32 into 4 tiles, and the gradient at point 38 into 8 tiles | `NOTE readback: 8 gradient tiles and 4 weight tiles checked` with no failure — 3,072 code checks and 12 scales |
+| `da_addr` + `da_feeder` issue the store's **column read** and **quad read** together, one clock ahead | the reduction ran 20,480 clocks and the first answers match |
+
+The weight copy is transposed and that is the reference's own choice: `backward_fp4` hands the GEMM
+`np.ascontiguousarray(wt_codes.T)`, whose rows are classes (the reduction) and columns are features (the output); a tile
+holds its bank on the tensor's second axis, so the encoder must see `W.T`. `da_addr`'s port name `w_bank` says the same.
+
+### What is not
+
+`dA[0..31][*]` matches the reference. `dA[32..127][*]` reads **zero**, and the transport print says why:
+
+```
+NOTE take 0:   r_m 0  r_n0 0  acc0 -2880
+NOTE take 511: r_m 31 r_n0 60 acc0 1440
+NOTE reduction: 128 images by 64 features, one block, 20480 clocks
+```
+
+512 takes = 128 records, and the last one carries `r_m = 31`. So the reduction **stopped after two image blocks of
+eight**, and the remaining 384 records were never produced — the zero answers are unwritten array slots, not wrong
+arithmetic. `n_m` was given as 128 and `n_b` as 1.
+
+The next three things to read, in this order:
+
+1. `dgemm`'s row loop: does it bound the row count by `n_m` or by `n_m` divided by the number of reduction blocks? With
+   `n_b = 1` the row loop may be sharing a counter with the block loop.
+2. What `r_m` means at `take`: a single row, or the first row of the record. The dW bench never showed this because there
+   `n_b = 8`.
+3. `da_addr`'s `z_tile` for `a_m` above 31: whether the image block is `a_m >> 4` or `a_b`.
+
+### Fault
+
+| # | Fault | Rule |
+| :--- | :--- | :--- |
+| **183** | the fixture header described `W` untransposed (64 by 16) while the file held the transposed view (16 by 64), so the bench drove 4 blocks by 1 group instead of 1 by 4 and eleven of twelve tiles were written at the wrong address | **a header describes the file, not the tensor it was derived from.** When a generator emits a transposed view, every count in the header moves with it |
