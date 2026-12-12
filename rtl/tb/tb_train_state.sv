@@ -94,7 +94,7 @@ module tb_train_state
     end
 
     opt_seq #(.N(N), .MW(40), .VW(VW), .EW(EW), .GW(GW), .PW(PW), .WW(WW), .AW(AW), .QUNITS(QU),
-              .STOCH(1'b0), .R6(1'b1), .BIAS(1'b1)) u_b (
+              .STOCH(1'b0), .R6(1'b1), .BIAS(1'b1), .GRADW(12), .OFFGW(26)) u_b (
         .clk(clk), .clr(clr), .start(b_start), .nrec(b_nrec), .base(48'd0), .stride(48'd38),
         .P(b_P), .pg(b_pg), .ct(b_ct), .at_in(b_at), .seed_bus('0),
         .rd_en(b_rd_en), .rd_addr(b_rd_addr), .rd_data(b_rd_data), .rd_valid(b_rd_valid),
@@ -127,7 +127,7 @@ module tb_train_state
             bsz = BSZ[bi];
             t0 = tensors;
             r0 = records;
-            $sformat(fname, "tb/vec_train_state_%0d.txt", bsz);
+            $sformat(fname, "tb/vec_ts_%0d.txt", bsz);
             fd = $fopen(fname, "r");
             if (fd == 0) begin $display("FAIL: cannot open %s", fname); fails++; end
             else begin
@@ -170,6 +170,10 @@ module tb_train_state
                     k = $fscanf(fd, "%h", t16[i]);
                     if (isb == 1) btmp[BOFF_G + i*GW +: GW] = t16[i][GW-1:0];
                     else          wtmp[WOFF_G + i*GW +: GW] = t16[i][GW-1:0];
+                    // THE GRADIENT COMES BACK UNCHANGED, so the expected record carries it: without this line the expected
+                    // gradient is nought and a write-back that zeroed the field would read as a pass.
+                    if (isb == 1) bexp_t[BOFF_G + i*GW +: GW] = t16[i][GW-1:0];
+                    else          wexp_t[WOFF_G + i*GW +: GW] = t16[i][GW-1:0];
                 end
                 for (int i = 0; i < N; i++) begin
                     k = $fscanf(fd, "%h", t16[i]);

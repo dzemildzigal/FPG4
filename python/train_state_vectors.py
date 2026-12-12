@@ -26,7 +26,7 @@ import model3_board as M3
 import mnist
 
 BATCH = int(sys.argv[1]) if len(sys.argv) > 1 else 128
-OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "rtl", "tb", "vec_train_state_%d.txt" % BATCH)
+OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "rtl", "tb", "vec_ts_%d.txt" % BATCH)
 NSTEP = 2
 REC = [False]
 rec = {}

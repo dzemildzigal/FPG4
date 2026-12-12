@@ -7596,3 +7596,46 @@ of 128 per-element products has to land inside 48 bits **after** the point shift
 `fit_bits`, which raises the point and never truncates, and the hardware answers it with `pg` — the point is a field the
 host writes (ADR-048). **A batch that overflows 48 bits at a fixed point is a batch whose point is wrong, not a batch that
 is too big**, which is why the sweep can be checked bit-exactly at every size instead of argued about.
+
+## 5.122 THE GRADIENT FIELD AND THE OPTIMIZER MEET, 2026-12-08
+
+Two blocks and three faults. `PASS: grad_rec 6 tensors, 3449 records, 55198 checks, 0 failures`, and `opt_seq` now at
+7,733 checks against 4,613.
+
+### The defect the batch sweep found in my own bench
+
+`opt_seq` wrote back all thirty-two words of the record, and the optimizer does not own the gradient. Every run of the
+step's optimizer therefore returned a record with `g` **zeroed**, and `tb_train_state` passed 441,744 checks on it because
+the bench never placed an expected gradient: nought against nought, in twelve words, 3,449 times.
+
+**A field the machine does not own is a field a bench must expect.** The records now carry `g` back unchanged, the bench
+expects it, and the write-back stops at the last field the optimizer owns.
+
+### `grad_rec`: sixteen values of forty-eight bits into twelve words
+
+| Port | Meaning |
+| :--- | :--- |
+| `base`, `stride`, `nrec`, `goff` | latched when `start` arrives (§5.77) |
+| `vld`, `lane_g[4][48]` | one lane set a clock; four make a block |
+| `ready` | the block is at a beat and takes one this clock |
+| `wr_en`, `wr_addr`, `wr_data` | twelve words of the `g` field |
+
+`goff` is a **port** and not a parameter: the weight layout puts the gradient at word 20 and the bias at word 26, and one
+instance serves both. Measured: **4 beats and 12 writes a record, 16 clocks a record.**
+
+### Three faults, one of them mine and two of them Windows
+
+| # | Fault | Rule |
+| :--- | :--- | :--- |
+| **167** | `wr_en` was a **register of the state** rather than the state, so it stayed high one clock after `S_WRITE` and wrote a thirteenth word into the next record's first word. Records nought to 384 were right and everything after was wrong | **an enable is the state, not a register of it.** A registered enable writes one word too many |
+| **168** | `start` was listened for in `S_IDLE` only, so the second tensor hung with `ready` low and no error | **a block that runs one tensor must listen for `start` from `done` too** |
+| **169** | `rmdir /s /q xsim.dir` **reported nothing and deleted nothing** because a stale `xsimk.exe` held the snapshot, so the next build failed with *could not open xsim.type for writing* and I spent four runs blaming the bench | **an `rd` that does not verify is not a cleanup.** `clean.bat` kills by name, waits, removes twice and prints whether the directory and the processes are gone |
+| **170** | the bench drove a 768-bit signal into a 192-bit port; xelab warned and simulated a truncation I had not intended | a port's width is the port's width; the lane set is four lanes |
+| **171** | the routine push carried **130 MB of fixtures** and one of them was locked, so `tar` refused to unpack and the gate ran against stale files. Third time in this project that a measurement was taken on files that were not the files | **fixtures move on request**, `./push.sh --vec`, and sources move every time |
+
+### What is still missing, stated plainly
+
+The gradient arrives at `grad_rec`'s port **from a fixture**. The reduction that makes it — `dgemm` over the batch with
+`dw_addr` reading the tiles — is gated on its own (`tb_dgemm`, eight reduction blocks) and has never been sequenced into a
+walk that fills a whole tensor. That is the next block, and until it exists the training datapath has one joint still
+held by a text file.

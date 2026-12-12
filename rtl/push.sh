@@ -13,6 +13,8 @@
 # connection, one unpack, and one batch file that hashes every file on the remote side and prints the results in the same
 # order the local list has them.
 set -e
+# ./push.sh        sources only, the routine edit
+# ./push.sh --vec  sources and every fixture
 RYZEN=dzemi@192.168.0.50
 RTL_DIRS="package number datapath encoder engine memory stream registers top"
 cd "$(dirname "$0")"
@@ -21,7 +23,11 @@ cd "$(dirname "$0")"
 # exits 2 because no folder holds a plain Verilog file except `top/`. Measured: exit status 2, no output.
 FILES=$( { ls *.tcl *.bat *.bd 2>/dev/null || true
            for d in $RTL_DIRS; do ls $d/*.sv $d/*.v 2>/dev/null || true; done
-           ls tb/*.sv tb/*.txt 2>/dev/null || true; } )
+           ls tb/*.sv 2>/dev/null || true
+           # THE FIXTURES ARE NOT PART OF THE ROUTINE PUSH. There are 130 MB of them and they change when a generator
+           # changes, not when a module does; moving them on every edit made the push slow and left one locked often
+           # enough that `tar` refused to unpack and the gate ran against stale files. `./push.sh --vec` sends them.
+           if [ "${1:-}" = "--vec" ]; then ls tb/*.txt 2>/dev/null || true; fi; } )
 NFILES=$(echo $FILES | wc -w)
 echo $FILES | tr ' ' '\n' > /tmp/push_files.txt
 

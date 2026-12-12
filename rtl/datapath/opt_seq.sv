@@ -25,6 +25,8 @@ module opt_seq
     parameter int unsigned PW    = 7,
     parameter int unsigned WW    = 8,
     parameter int unsigned AW    = 48,
+    parameter int unsigned GRADW = 12,      // words of the gradient field, written by the gradient half and not by us
+    parameter int unsigned OFFGW = 20,      // which word the gradient field starts at, in this layout
     parameter int unsigned QUNITS = 2,
     parameter bit          STOCH = 1'b0,
     parameter bit          R6    = 1'b1,
@@ -156,9 +158,13 @@ module opt_seq
                 end
                 S_WRITE: begin
                     wr_en   <= 1'b1;
-                    wr_addr <= base_q + AW'(rec_q) * stride_q + AW'(wcnt);
+                    // THE OPTIMIZER WRITES THE FIELDS IT OWNS AND NOTHING ELSE. `g` is the gradient, and the gradient is
+                    // produced by the machine that reduced over the batch; the optimizer reads it and never holds it. A
+                    // write-back that covers the whole record returns a record with the gradient zeroed, and a bench
+                    // that never placed an expected gradient calls that a pass - which is how this was found.
+                    wr_addr <= base_q + AW'(rec_q) * stride_q + AW'(wcnt) + ((wcnt >= OFFGW) ? AW'(GRADW) : AW'(0));
                     wr_data <= rec_o[wcnt*64 +: 64];
-                    if (wcnt + 32'd1 >= 32'(NWORDS)) begin
+                    if (wcnt + 32'd1 >= 32'(NWORDS - GRADW)) begin
                         wcnt   <= '0;
                         rec_q  <= rec_q + 32'd1;
                         if (rec_q + 32'd1 >= nrec_q) st <= S_DONE;

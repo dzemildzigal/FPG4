@@ -51,6 +51,8 @@ module tb_opt_seq
     logic [63:0] wmem[NWR*NWW], bmem[NBR*NWB];
     logic [63:0] wexp[NWR*NWW];
     logic        wfilled[NWR*NWW];   // a word the fixture has an expected value for
+    logic [63:0] bexp[NBR*NWB];
+    logic        bfilled[NBR*NWB];
 
     // ---- the weight sequence
     logic w_start = 1'b0, w_done, w_busy, w_rd_en, w_rd_valid, w_wr_en;
@@ -99,7 +101,7 @@ module tb_opt_seq
     end
 
     opt_seq #(.N(N), .MW(40), .VW(VW), .EW(EW), .GW(GW), .PW(PW), .WW(WW), .AW(AW), .QUNITS(QU),
-              .STOCH(1'b0), .R6(1'b1), .BIAS(1'b1)) u_b (
+              .STOCH(1'b0), .R6(1'b1), .BIAS(1'b1), .GRADW(12), .OFFGW(26)) u_b (
         .clk(clk), .clr(clr), .start(b_start), .nrec(32'(NBR)), .base(48'd0), .stride(48'd38),
         .P(b_P), .pg(b_pg), .ct(b_ct), .at_in(b_at), .seed_bus('0),
         .rd_en(b_rd_en), .rd_addr(b_rd_addr), .rd_data(b_rd_data), .rd_valid(b_rd_valid),
@@ -111,12 +113,18 @@ module tb_opt_seq
     // ONE PLACEMENT ROUTINE, USED FOR THE INPUT AND FOR THE EXPECTED VALUES. The first version wrote the two with two
     // copies of the same bit arithmetic, and a wrong offset in one copy reads as a datapath fault. A fixture that
     // places bits twice has two chances to be wrong and one place to look for it.
+    // THE EXPECTED ARRAY IS THE TENSOR'S OWN. This task wrote every expected word into the WEIGHT array, so the bias
+    // tensor's answers landed at the bias's bit offsets inside the weight's memory and the weight's comparison read them
+    // as its own: five words wrong, in a tensor that was right.
     task automatic place(input int isb, input int baseword, input int off, input int w, input int i,
                          input longint v, input bit as_exp);
         for (int j = 0; j < w; j++) begin
             int bp;
             bp = off + i*w + j;
-            if (as_exp) begin
+            if (as_exp && isb == 1) begin
+                bexp[baseword + bp/64][bp%64] = v[j];
+                bfilled[baseword + bp/64] = 1'b1;
+            end else if (as_exp) begin
                 wexp[baseword + bp/64][bp%64] = v[j];
                 wfilled[baseword + bp/64] = 1'b1;
             end else if (isb == 1) begin
@@ -148,7 +156,7 @@ module tb_opt_seq
         int fd, k, nrec_w, nrec_b, Pw, pgw, ctw, atw, Pb, pgb, ctb, atb;
 
         for (int i = 0; i < NWR*NWW; i++) begin wmem[i] = '0; wexp[i] = '0; wfilled[i] = 1'b0; end
-        for (int i = 0; i < NBR*NWB; i++) bmem[i] = '0;
+        for (int i = 0; i < NBR*NWB; i++) begin bmem[i] = '0; bexp[i] = '0; bfilled[i] = 1'b0; end
 
         fd = $fopen("tb/vec_step_walk.txt", "r");
         if (fd == 0) begin $display("FAIL: cannot open tb/vec_step_walk.txt"); $fatal; end
@@ -184,6 +192,9 @@ module tb_opt_seq
                         for (int i = 0; i < N; i++) begin
                             k = $fscanf(fd, "%h", t16[i]);
                             place(isb, bw, off, w, i, t16[i], 1'b0);
+                            // THE GRADIENT IS NOT THE OPTIMIZER'S TO CHANGE. It arrives in the record, it is read, and it
+                            // comes back the same; so the expected record carries it too.
+                            if (fld == 3) place(isb, bw, off, w, i, t16[i], 1'b1);
                         end
                     end
                 end
@@ -255,6 +266,18 @@ module tb_opt_seq
         checks += 2;
         if (b_done !== 1'b1) begin fails++; $display("FAIL: the bias sequence never finished"); end
         if (b_nwalk !== 32'(NBR)) begin fails++; $display("FAIL: walked %0d bias records, the tensor has %0d", b_nwalk, NBR); end
+        // THE BIAS RECORDS ARE CHECKED TOO. They were not: this bench read four bias records, wrote four back, counted
+        // their clocks, and compared nothing, which is a chain stage with no success line of its own (fault 36).
+        for (int r = 0; r < NBR; r++) begin
+            for (int wd = 0; wd < NWB; wd++) begin
+                if (!bfilled[r*NWB + wd]) continue;
+                checks++;
+                if (bmem[r*NWB + wd] !== bexp[r*NWB + wd]) begin
+                    fails++;
+                    if (fails <= 12) $display("FAIL: bias record %0d word %0d is %h, python %h", r, wd, bmem[r*NWB + wd], bexp[r*NWB + wd]);
+                end
+            end
+        end
 
         if (fails == 0)
             $display(" PASS: opt_seq %0d weight records and %0d bias records, %0d checks, 0 failures, %0d clocks",
