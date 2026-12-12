@@ -73,6 +73,17 @@ def main():
         int(pa2)))
     lines.append("%d %d %d" % (da.shape[0], da.shape[1], 1))
 
+    # THE TWO STAGES AFTER THE GEMM, from the reference's own functions: the rotation with its signs first and its point
+    # two lower, and the rectifier whose mask is the PREVIOUS layer's pre-activation. `backward_fp4` keeps both inside the
+    # loop, so this file calls the same two functions in the same order rather than re-deriving them.
+    dar = F.rot_bwd(da)
+    pmask = int(caches[LAYER - 1]["P"])
+    zmask = np.asarray(caches[LAYER - 1]["z"], dtype=np.int64)
+    if zmask.shape != da.shape:
+        raise SystemExit("the mask is %s and dA is %s; the previous layer's pre-activation must match this layer's input"
+                         % (zmask.shape, da.shape))
+    dznext = np.where(zmask > 0, dar, 0)
+
     for name, codes, tc, T in (("dZ", zcodes, ztc, dZp), ("W", cwt, twt, Wt)):
         nb_r, nb_c = codes.shape[0] // 16, codes.shape[1] // 16
         lines.append("%s" % name)
@@ -91,11 +102,23 @@ def main():
         for f in range(da.shape[1]):
             lines.append(" ".join(str(int(da[ib * 16 + i, f])) for i in range(16)))
 
+    # THE ROTATION AND THE RECTIFIED RESULT, one record per (block of sixteen images, feature) like the GEMM's answer
+    lines.append("%d" % int(pa2 - 2))
+    for arr in (dar, dznext):
+        for ib in range(arr.shape[0] // 16):
+            for f in range(arr.shape[1]):
+                lines.append(" ".join(str(int(arr[ib * 16 + i, f])) for i in range(16)))
+    # AND THE MASK ITSELF, so the bench can check the store's mask bits against the reference rather than against itself
+    for ib in range(zmask.shape[0] // 16):
+        for f in range(zmask.shape[1]):
+            lines.append(" ".join("1" if int(zmask[ib * 16 + i, f]) > 0 else "0" for i in range(16)))
+
     with open(OUT, "w") as f:
         f.write("\n".join(lines) + "\n")
-    print("wrote %s: dZ %dx%d at %d (8 tiles), W %dx%d at %d (4 tiles), dA %dx%d at %d, %d records, |dA| max %d"
-          % (os.path.basename(OUT), Zr, Zc, pdz, Wr, Wc, PW, da.shape[0], da.shape[1], int(pa2),
-             nrec, int(np.abs(da).max())))
+    print("wrote %s: dZ %dx%d at %d, W %dx%d at %d, dA %dx%d at %d, rotated at %d, %d records, |dA| max %d, "
+          "%d of %d masked values kept"
+          % (os.path.basename(OUT), Zr, Zc, pdz, Wr, Wc, PW, da.shape[0], da.shape[1], int(pa2), int(pa2 - 2),
+             nrec, int(np.abs(da).max()), int((zmask > 0).sum()), zmask.size))
 
 
 if __name__ == "__main__":

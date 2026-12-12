@@ -36,6 +36,7 @@ module tb_tile_bank16
     logic [TAW-1:0] wr_tile = '0, sc_tile = '0, row_tile = '0, col_tile = '0, quad_tile = '0;
     logic [3:0] wr_bank = '0, row_bank = '0, col_nib = '0;
     logic row_en = 1'b0, col_en = 1'b0, quad_en = 1'b0;
+    logic [15:0] msk_bus = '0, row_msk;
     logic [3:0] quad_bank[4];
     payload_t   quad_vec[4][BLOCK];
     scale_t     quad_scale;
@@ -48,10 +49,10 @@ module tb_tile_bank16
 
     tile_bank16 #(.NT(NT), .TAW(TAW)) dut (
         .clk(clk), .clr(clr),
-        .wr_en(wr_en), .wr_tile(wr_tile), .wr_bank(wr_bank), .wr_block(wr_block),
+        .wr_en(wr_en), .wr_tile(wr_tile), .wr_bank(wr_bank), .wr_block(wr_block), .wr_msk(msk_bus),
         .sc_en(sc_en), .sc_tile(sc_tile), .sc_code(sc_code),
         .row_en(row_en), .row_tile(row_tile), .row_bank(row_bank),
-        .row_block(row_block), .row_scale(row_scale), .row_valid(row_valid),
+        .row_block(row_block), .row_scale(row_scale), .row_msk(row_msk), .row_valid(row_valid),
         .col_en(col_en), .col_tile(col_tile), .col_nib(col_nib),
         .quad_en(quad_en), .quad_tile(quad_tile), .quad_bank(quad_bank),
         .quad_vec(quad_vec), .quad_scale(quad_scale), .quad_valid(quad_valid),

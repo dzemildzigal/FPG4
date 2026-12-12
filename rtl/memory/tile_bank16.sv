@@ -43,6 +43,9 @@ module tile_bank16
     input  logic [TAW-1:0]          wr_tile,
     input  logic [3:0]              wr_bank,
     input  payload_t                wr_block[BLOCK],
+    // THE MASK THAT TRAVELS WITH THE RECORD (docs/rtl-plan.md 5.131): bit i is the sign of value i. Held beside the
+    // payloads because the rectifier needs `z > 0` and a payload cannot supply it.
+    input  logic [BLOCK-1:0]        wr_msk,
 
     // THE TILE'S SCALE, one code for all 256 values, written once per tile on its own small port
     input  logic                    sc_en,
@@ -55,6 +58,9 @@ module tile_bank16
     input  logic [3:0]              row_bank,
     output payload_t                row_block[BLOCK],
     output scale_t                  row_scale,
+    // THE MASK THAT TRAVELLED WITH THE RECORD (docs/rtl-plan.md 5.131): bit i is the sign of value i of that record, held
+    // beside the payloads because the rectifier needs `z > 0` and the payload cannot supply it.
+    output logic [BLOCK-1:0]        row_msk,
     output logic                    row_valid,
 
     // COLUMN READ: nibble `col_nib` of all sixteen banks of tile `col_tile`, which is one value from each bank
@@ -89,16 +95,19 @@ module tile_bank16
     // Sixteen banks, each with its own copy of the tile list. A read of all sixteen banks costs sixteen array reads
     // in one clock, which is what separate arrays give for free and one array cannot give at all.
     logic [RW-1:0] bank_mem [16][NT];
+    logic [BLOCK-1:0] msk_mem [16][NT];
     logic [SCALE_W-1:0] tile_sc [NT];
 
     logic [RW-1:0]      row_q, col_q [16], quad_q [4];
     logic [SCALE_W-1:0] row_sc_q, col_sc_q, quad_sc_q;
+    logic [BLOCK-1:0]   row_msk_q;
     logic               row_v_q, col_v_q, quad_v_q;
 
     // ------------------------------------------------------------------ the write port
     always_ff @(posedge clk) begin
         if (wr_en) begin
             for (int i = 0; i < BLOCK; i++) bank_mem[wr_bank][wr_tile][i*PW +: PW] <= wr_block[i];
+            msk_mem[wr_bank][wr_tile] <= wr_msk;
         end
         if (sc_en) tile_sc[sc_tile] <= sc_code;
     end
@@ -108,12 +117,14 @@ module tile_bank16
         if (clr) begin
             row_q    <= '0;
             row_sc_q <= '0;
+            row_msk_q <= '0;
             row_v_q  <= 1'b0;
         end else begin
             row_v_q <= row_en;
             if (row_en) begin
                 row_q    <= bank_mem[row_bank][row_tile];
                 row_sc_q <= tile_sc[row_tile];
+                row_msk_q <= msk_mem[row_bank][row_tile];
             end
         end
     end
@@ -158,6 +169,7 @@ module tile_bank16
     end
 
     assign row_scale = row_sc_q;
+    assign row_msk   = row_msk_q;
     assign col_scale = col_sc_q;
     assign row_valid  = row_v_q;
     assign col_valid  = col_v_q;

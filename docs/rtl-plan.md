@@ -8108,3 +8108,53 @@ data is the first test).
 1. the 16 by 16 answer buffer, so `hadamard16` sees sixteen **features** of one image while the records hold sixteen images
    of one feature — a buffer with sixteen writes and sixteen column reads, no arithmetic
 2. `stage_seq`, one layer backwards, whose order is `backward_fp4`'s, extracted in §5.127
+
+## 5.132 ONE LAYER'S WHOLE GRADIENT STAGE, SEQUENCED, 2026-12-08
+
+`PASS: stage_seq one layer's gradient from the store, dW 64x12 and dA 128x64, 8967 checks, 0 failures`, **75 benches**.
+
+`stage_seq` owns the **order** and nothing else. In one simulation it runs `backward_fp4`'s sequence for one layer: three
+encodes, then the two reductions, and both gradients equal the reference's.
+
+| Stage | What runs | Evidence |
+| :--- | :--- | :--- |
+| the activation is tiled | `tile_encode` at point 42, 8 blocks by 4 groups | 32 tiles |
+| the gradient is tiled **once** | `tile_encode` at point 38, 8 blocks | 8 tiles |
+| the weight copy is tiled transposed | `tile_encode` at point 32, 1 block by 4 groups | 4 tiles |
+| `dW = A^T dZ` | `lane_feeder` + `dgemm`, reduced along the images | 256 takes, 64 by 12 answers |
+| `dA = dZ W^T` | `da_feeder` + `dgemm`, reduced along the classes | 2,048 takes, 128 by 64 answers |
+| the whole stage | one state machine, three window handoffs | **8,967 checks, 0 failures, 47,642 clocks** |
+
+**One reduction unit serves both gradients.** The operand ports are muxed by `mode`: `mode_w` takes `lane_feeder` (row and
+quad reads) and its complement takes `da_feeder` (column and quad reads). Both feeders drive the same store, so the second
+gradient costs the mux and nothing else.
+
+**The tile counter is cumulative across runs**, so each encode is a delta: 32, then 32+8, then 40+4. A bench that compares
+the total against one run's count reports a fault that is not there.
+
+### The three faults, all in the bench, all of them mine
+
+| # | Fault | Rule |
+| :--- | :--- | :--- |
+| **188** | `row_bank` was connected by name but never declared, so it was an **implicit one-bit net** and reached the store as `z`. Every read answered X while the memory held the right words, and `int'()` printed the X as nought for two runs | **a net that is connected by name and not declared is one bit wide and `z`.** Declare every signal a mux or a port uses, and print `%h` (fault 187) before believing a zero |
+| **189** | the parser skipped `vec_encode_dw.txt`'s second operand section, then used the count from the **other** fixture (`znb`), which was still unknown at that point — so it skipped nothing and read the answers 264 lines early | **a count belongs to the file it counts.** Reading a section means reading exactly its tiles; skipping it means skipping exactly its tiles, and the two counts are never interchangeable |
+| **190** | two feeders drove the same store port (`quad_en`) and `xelab` refused the design | **a shared port gets a mux, not two drivers.** The mux belongs beside the mode bit that chooses it, and it is declared after the signals it reads |
+
+Fault 188 is the third appearance of the same family in this stretch (faults 173, 182, 186): **a value that is silently
+converted — a sign dropped by a cast, a fixture narrowed into `int`, an array indexed past its bounds, a net one bit
+wide.** Every one of them reads as a hardware fault and none of them is one.
+
+### What the training datapath is now
+
+| Stage | Block | Gate |
+| :--- | :--- | :--- |
+| tile a tensor, choose the scale, round the payloads | `tile_encode` | green |
+| hold a record and its scale **and its sign mask** | `tile_bank16` | green |
+| read it four ways: row, column, quad, and the mask | `tile_bank16` | green |
+| reduce along the images | `lane_feeder` + `dgemm` | green |
+| reduce along the classes | `da_feeder` + `dgemm` | green |
+| hold sixteen features for the butterfly | `ans_block16` | green |
+| the order of one layer | **`stage_seq`** | **green** |
+| rotate with the signs first | `hadamard16` | green, **not sequenced** |
+| mask with the previous pre-activation | the stored mask + `relu` | mask green, **not sequenced** |
+| the order of a whole step | `train_seq` | the optimizer half green |

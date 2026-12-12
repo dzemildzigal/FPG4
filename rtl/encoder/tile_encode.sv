@@ -73,6 +73,11 @@ module tile_encode
     output payload_t                 tw_block[BLOCK],
     output logic                     tw_sc_en,
     output scale_t                   tw_sc_code,
+    // THE RECTIFIER'S MASK (docs/rtl-plan.md 5.130, 5.131). `z > 0` is positive AND not zero, which a sign bit alone is
+    // not: 602 of 7,897 positive pre-activations in one batch encode to a zero payload. So the encoder, which holds the
+    // integer, emits one bit per value with the record it belongs to.
+    output logic                     tw_msk_en,
+    output logic [BLOCK-1:0]         tw_msk,
     output logic [31:0]              tiles,
     output logic [31:0]              clips
 );
@@ -148,6 +153,17 @@ module tile_encode
         end
     end
 
+    // ONE WINDOW READ IS EXACTLY ONE RECORD: sixteen images at one position are the record's sixteen payloads, so the mask
+    // is latched here and held until S_WRITE, with no buffer in between.
+    logic [BLOCK-1:0] msk_q;
+    always_ff @(posedge clk) begin
+        if (clr) begin
+            msk_q <= '0;
+        end else if ((st == S_COL) && phi && win_valid) begin
+            for (int i = 0; i < BLOCK; i++) msk_q[i] <= (win_vec[i] > 0);
+        end
+    end
+
     assign enc_start   = (st == S_COL) && phi && win_valid;
     assign enc_amax_ok = 1'b1;                   // the maximum is already held: the first pass found it
 
@@ -167,6 +183,8 @@ module tile_encode
     assign tw_bank    = k_q;
     assign tw_sc_en   = (st == S_WRITE) && (k_q == 4'd0);
     assign tw_sc_code = sc_q;
+    assign tw_msk_en  = (st == S_WRITE);
+    assign tw_msk     = msk_q;
 
     always_comb begin
         for (int i = 0; i < BLOCK; i++) tw_block[i] = enc_p[i];

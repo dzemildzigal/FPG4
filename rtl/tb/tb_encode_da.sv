@@ -60,6 +60,8 @@ module tb_encode_da
     logic signed [DW-1:0] win_vec_q[BLOCK];
     logic                 win_valid_q = 1'b0;
     logic tw_en, tw_sc_en;
+    logic [15:0] tw_msk;    // the rectifier's mask travels with the record (5.131)
+    logic        tw_msk_en;
     logic [TAW-1:0] tw_tile;
     logic [3:0] tw_bank;
     payload_t tw_block[BLOCK];
@@ -83,6 +85,7 @@ module tb_encode_da
         .busy(busy), .done(done),
         .win_en(win_en), .win_blk(win_blk), .win_pos(win_pos), .win_vec(win_vec_q), .win_valid(win_valid_q),
         .tw_en(tw_en), .tw_tile(tw_tile), .tw_bank(tw_bank), .tw_block(tw_block),
+        .tw_msk_en(tw_msk_en), .tw_msk(tw_msk),
         .tw_sc_en(tw_sc_en), .tw_sc_code(tw_sc_code),
         .tiles(tiles), .clips(clips));
 
@@ -93,6 +96,7 @@ module tb_encode_da
     payload_t    row_block[BLOCK], col_block[BLOCK], quad_vec[LANES][BLOCK];
     scale_t      row_scale, col_scale, quad_scale;
     logic        row_valid, col_valid, quad_valid;
+    logic [15:0] row_msk_x;   // the mask the store answers with the record (5.131)
 
     // the bench's readback, live only before the reduction
     logic [TAW-1:0] rb_tile = '0;
@@ -105,10 +109,10 @@ module tb_encode_da
 
     tile_bank16 #(.NT(NT), .TAW(TAW)) u_store (
         .clk(clk), .clr(clr),
-        .wr_en(tw_en), .wr_tile(tw_tile), .wr_bank(tw_bank), .wr_block(tw_block),
+        .wr_en(tw_en), .wr_tile(tw_tile), .wr_bank(tw_bank), .wr_block(tw_block), .wr_msk(tw_msk),
         .sc_en(tw_sc_en), .sc_tile(tw_tile), .sc_code(tw_sc_code),
         .row_en(row_en), .row_tile(TAW'(row_tile)), .row_bank(row_bank),
-        .row_block(row_block), .row_scale(row_scale), .row_valid(row_valid),
+        .row_block(row_block), .row_scale(row_scale), .row_msk(row_msk_x), .row_valid(row_valid),
         .col_en(col_en), .col_tile(TAW'(col_tile)), .col_nib(col_nib),
         .col_block(col_block), .col_scale(col_scale), .col_valid(col_valid),
         .quad_en(quad_en), .quad_tile(TAW'(quad_tile)), .quad_bank(quad_bank),
@@ -158,9 +162,10 @@ module tb_encode_da
     always @(posedge clk) begin
         if (tw_en === 1'b1 && wr_seen < 4) begin
             wr_seen <= wr_seen + 1;
-            $display("NOTE write %0d: tile %0d bank %0d codes %0d %0d %0d %0d",
+            $display("NOTE write %0d: tile %0d bank %0d codes %0d %0d %0d %0d msk_en %b msk %b",
                      wr_seen, int'(tw_tile), int'(tw_bank),
-                     int'(tw_block[0]), int'(tw_block[1]), int'(tw_block[2]), int'(tw_block[3]));
+                     int'(tw_block[0]), int'(tw_block[1]), int'(tw_block[2]), int'(tw_block[3]),
+                     tw_msk_en, tw_msk);
         end
         if (tw_sc_en === 1'b1 && sc_seen < 4) begin
             sc_seen <= sc_seen + 1;
@@ -196,9 +201,11 @@ module tb_encode_da
     // read one tile back: bank = the tensor's column, payload = its row (fault 180)
     task automatic readback(input int t, input int groups, input logic is_w, input int base_t);
         longint want;
+        logic [15:0] mwant;
         begin
             rb_on = 1'b1;
             for (int b = 0; b < BLOCK; b++) begin
+                mwant = '0;
                 @(negedge clk);
                 rb_tile = TAW'(base_t + t);
                 rb_bank = 4'(b);
@@ -206,6 +213,15 @@ module tb_encode_da
                 for (int i = 0; i < BLOCK; i++) begin
                     if (is_w) want = vWc[(t / groups) * BLOCK + i][(t % groups) * BLOCK + b];
                     else      want = vZc[(t / groups) * BLOCK + i][(t % groups) * BLOCK + b];
+                    // THE MASK IS THE SIGN OF THE INTEGER, NOT OF THE CODE. A code of nought comes from a positive
+                    // integer whenever the value rounds away (602 values a batch, docs/rtl-plan.md 5.130), and a code
+                    // with its sign bit set stands for a value that may be positive. So the check reads the fixture's
+                    // integers, exactly as the encoder does.
+                    if (is_w) begin
+                        if (vW[(t / groups) * BLOCK + i][(t % groups) * BLOCK + b] > 0) mwant[i] = 1'b1;
+                    end else begin
+                        if (vZ[(t / groups) * BLOCK + i][(t % groups) * BLOCK + b] > 0) mwant[i] = 1'b1;
+                    end
                     checks++;
                     if (longint'(row_block[i]) !== want) begin
                         fails++;
@@ -213,6 +229,13 @@ module tb_encode_da
                             $display("FAIL: %s tile %0d bank %0d element %0d is %0d, the reference encoded %0d",
                                      is_w ? "W" : "dZ", t, b, i, longint'(row_block[i]), want);
                     end
+                end
+                checks++;
+                if (row_msk_x !== mwant) begin
+                    fails++;
+                    if (fails <= 12)
+                        $display("FAIL: %s tile %0d bank %0d mask is %b, the integers give %b",
+                                 is_w ? "W" : "dZ", t, b, row_msk_x, mwant);
                 end
                 checks++;
                 if (int'(row_scale) !== (is_w ? vWSc[t] : vZSc[t])) begin

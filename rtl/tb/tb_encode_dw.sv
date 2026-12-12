@@ -67,6 +67,8 @@ module tb_encode_dw
     logic signed [DW-1:0] win_vec_q[BLOCK];
     logic                 win_valid_q = 1'b0;
     logic tw_en, tw_sc_en;
+    logic [15:0] tw_msk;    // the rectifier's mask travels with the record (5.131)
+    logic        tw_msk_en;
     logic [TAW-1:0] tw_tile;
     logic [3:0] tw_bank;
     payload_t tw_block[BLOCK];
@@ -92,6 +94,7 @@ module tb_encode_dw
         .busy(busy), .done(done),
         .win_en(win_en), .win_blk(win_blk), .win_pos(win_pos), .win_vec(win_vec_q), .win_valid(win_valid_q),
         .tw_en(tw_en), .tw_tile(tw_tile), .tw_bank(tw_bank), .tw_block(tw_block),
+        .tw_msk_en(tw_msk_en), .tw_msk(tw_msk),
         .tw_sc_en(tw_sc_en), .tw_sc_code(tw_sc_code),
         .tiles(tiles), .clips(clips));
 
@@ -106,6 +109,8 @@ module tb_encode_dw
     payload_t    row_block[BLOCK], quad_vec[LANES][BLOCK];
     scale_t      row_scale, quad_scale;
     logic        row_valid, quad_valid;
+    logic [15:0] row_msk_x;
+  // the mask the store answers with the record
 
     // the bench's readback request, live only before the reduction
     logic        rb_en = 1'b0;
@@ -122,10 +127,10 @@ module tb_encode_dw
 
     tile_bank16 #(.NT(NT), .TAW(TAW)) u_store (
         .clk(clk), .clr(clr),
-        .wr_en(tw_en), .wr_tile(tw_tile), .wr_bank(tw_bank), .wr_block(tw_block),
+        .wr_en(tw_en), .wr_tile(tw_tile), .wr_bank(tw_bank), .wr_block(tw_block), .wr_msk(tw_msk),
         .sc_en(tw_sc_en), .sc_tile(tw_tile), .sc_code(tw_sc_code),
         .row_en(row_en), .row_tile(TAW'(row_tile)), .row_bank(row_bank),
-        .row_block(row_block), .row_scale(row_scale), .row_valid(row_valid),
+        .row_block(row_block), .row_scale(row_scale), .row_msk(row_msk_x), .row_valid(row_valid),
         .col_en(1'b0), .col_tile('0), .col_nib('0), .col_block(), .col_scale(), .col_valid(),
         .quad_en(quad_en), .quad_tile(TAW'(quad_tile)), .quad_bank(quad_bank),
         .quad_vec(quad_vec), .quad_scale(quad_scale), .quad_valid(quad_valid));
@@ -205,6 +210,7 @@ module tb_encode_dw
     task automatic readback(input int t, input int nb_c, input int groups, input logic is_a, input int tn);
         int base_t;
         longint want;
+        logic [15:0] mwant;
         begin
             base_t = is_a ? 0 : GBS;
             for (int b = 0; b < BLOCK; b++) begin

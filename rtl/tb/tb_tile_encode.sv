@@ -55,7 +55,8 @@ module tb_tile_encode
         .col_en(win_en), .col_blk(win_blk), .col_pos(win_pos), .col_vec(win_vec), .col_valid(win_valid));
 
     // ---- the tile store
-    logic                     tw_en, tw_sc_en;
+    logic                     tw_en, tw_sc_en, tw_msk_en;
+    logic [BLOCK-1:0]         tw_msk;
     logic [TAW-1:0]           tw_tile;
     logic [3:0]               tw_bank;
     payload_t                 tw_block[BLOCK];
@@ -71,10 +72,10 @@ module tb_tile_encode
 
     tile_bank16 #(.NT(256), .TAW(TAW)) u_tiles (
         .clk(clk), .clr(clr),
-        .wr_en(tw_en), .wr_tile(tw_tile), .wr_bank(tw_bank), .wr_block(tw_block),
+        .wr_en(tw_en), .wr_tile(tw_tile), .wr_bank(tw_bank), .wr_block(tw_block), .wr_msk(tw_msk),
         .sc_en(tw_sc_en), .sc_tile(tw_tile), .sc_code(tw_sc_code),
         .row_en(rd_en), .row_tile(rd_tile), .row_bank(rd_bank),
-        .row_block(rd_block), .row_scale(rd_scale), .row_valid(rd_valid),
+        .row_block(rd_block), .row_scale(rd_scale), .row_msk(), .row_valid(rd_valid),
         .col_en(1'b0), .col_tile('0), .col_nib('0),
         .col_block(), .col_scale(), .col_valid(),
         // THE UNUSED READ PORTS ARE TIED OFF, not left open. A floating input reaches the design as X, and an X on a
@@ -100,6 +101,7 @@ module tb_tile_encode
         .busy(busy), .done(done),
         .win_en(win_en), .win_blk(win_blk), .win_pos(win_pos), .win_vec(win_vec), .win_valid(win_valid),
         .tw_en(tw_en), .tw_tile(tw_tile), .tw_bank(tw_bank), .tw_block(tw_block),
+        .tw_msk_en(tw_msk_en), .tw_msk(tw_msk),
         .tw_sc_en(tw_sc_en), .tw_sc_code(tw_sc_code),
         .tiles(tiles), .clips(clips));
 

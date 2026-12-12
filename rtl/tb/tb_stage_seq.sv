@@ -1,0 +1,374 @@
+`timescale 1ns/1ps
+
+// tb_stage_seq: ONE LAYER'S WHOLE GRADIENT STAGE, from the two fixtures the reference wrote.
+//
+// `stage_seq` owns the order and nothing else. This bench owns the three window fills, because in the machine the forward
+// pass fills the window and here nothing does. Everything else is the machine: the encoder chooses every scale, the store
+// holds every record, both feeders read it, and `dgemm` reduces twice.
+//
+// WHAT IS CHECKED, and against what:
+//
+//   dW  64 features by 12 classes at point 58   against `vec_encode_dw.txt`'s answer
+//   dA  128 images by 64 features at point 49   against `vec_encode_da.txt`'s answer
+//   the three encoders' tile counts              32, 8 and 4
+//
+// THE WINDOW PROTOCOL. The sequence raises `win_req` with a selector; this bench fills the window for that selector, raises
+// `win_ack`, and lowers it again when `win_req` falls. A held acknowledge would pass the second and third asks at once.
+
+module tb_stage_seq
+  import fpg4_pkg::*;
+  ();
+
+    localparam int BLOCK = 16, LANES = 4, DW = 40, AW = 6, BAW = 3, GW = 48, TAW = 10;
+    localparam int IMAX = 128, FMAX = 64, CMAX = 16, KMAX = 128, MMAX = 64;
+    localparam int BASE_A = 0, BASE_Z = 512, BASE_W = 640;
+
+    logic clk = 1'b0;
+    always #5 clk = ~clk;
+    logic clr = 1'b1;
+
+    // ---- the activation fixture (vec_encode_dw): A 128 by 64 at point 42, and dW 64 by 12 at 58
+    longint aA[KMAX][MMAX], aC[KMAX][MMAX], aDW[MMAX][CMAX];
+    int     aSc[64], aNr, ccR, ccC, ccP, cnnb, cnng, cZr2, cZc2, cPz2, cnbz, cngz, cOut;
+    int     aPG, aM, aNOut, aNgA, aNgW;
+
+    // ---- the gradient fixture (vec_encode_da): dZ 128 by 16 at 38, W 16 by 64 at 32, dA 128 by 64 at 49
+    int     zR, zC, zP, znb, zng, wR, wC, wP, wnb, wng, daP, daR, daC, daOne, daNRec;
+    longint vZ[IMAX][CMAX], vZc[IMAX][CMAX];
+    longint vW[CMAX][FMAX], vWc[CMAX][FMAX];
+    int     vZSc[64], vWSc[64];
+    longint vDA[IMAX][FMAX];
+
+    // ---- the run's descriptor
+    logic signed [8:0]  p_a = 9'd42, p_z = 9'd38, p_w = 9'd32, p_g_dw = 9'd58, p_g_da = 9'd49;
+    logic [15:0] n_img = 16'd128, n_feat = 16'd64, n_cls = 16'd16;
+    logic [15:0] nb_a = 16'd8, ng_a = 16'd4, ng_w = 16'd4;
+    logic [15:0] base_a = 16'(BASE_A), base_z = 16'(BASE_Z), base_w = 16'(BASE_W);
+    logic start = 1'b0, busy, done;
+    logic win_req, win_ack = 1'b0;
+    logic [1:0] win_sel;
+
+    logic wn_wr_en = 1'b0;
+    logic [BAW-1:0] wn_wr_blk = '0;
+    logic [3:0] wn_wr_img = '0;
+    logic [AW-1:0] wn_wr_pos = '0;
+    logic signed [DW-1:0] wn_wr_val = '0;
+
+    logic dw_take, da_take;
+    logic [15:0] dw_m, dw_n0, da_m, da_n0;
+    logic signed [GW-1:0] dw_acc[LANES], da_acc[LANES];
+
+    logic [TAW-1:0] rb_tile = '0;
+    logic [3:0] rb_bank = '0;
+    logic rb_en = 1'b0;
+    payload_t row_block[BLOCK];
+    scale_t row_scale;
+    logic [BLOCK-1:0] row_msk;
+    logic row_valid;
+    logic [31:0] tiles_a, tiles_z, tiles_w, clocks;
+
+    stage_seq dut (
+        .clk(clk), .clr(clr), .start(start),
+        .p_a(p_a), .p_z(p_z), .p_w(p_w), .p_g_dw(p_g_dw), .p_g_da(p_g_da),
+        .n_img(n_img), .n_feat(n_feat), .n_cls(n_cls), .nb_a(nb_a), .ng_a(ng_a), .ng_w(ng_w),
+        .base_a(base_a), .base_z(base_z), .base_w(base_w),
+        .busy(busy), .done(done),
+        .win_req(win_req), .win_sel(win_sel), .win_ack(win_ack),
+        .wn_wr_en(wn_wr_en), .wn_wr_blk(wn_wr_blk), .wn_wr_img(wn_wr_img), .wn_wr_pos(wn_wr_pos),
+        .wn_wr_val(wn_wr_val),
+        .dw_take(dw_take), .dw_m(dw_m), .dw_n0(dw_n0), .dw_acc(dw_acc),
+        .da_take(da_take), .da_m(da_m), .da_n0(da_n0), .da_acc(da_acc),
+        .rb_tile(rb_tile), .rb_bank(rb_bank), .rb_en(rb_en),
+        .row_block(row_block), .row_scale(row_scale), .row_msk(row_msk), .row_valid(row_valid),
+        .tiles_a(tiles_a), .tiles_z(tiles_z), .tiles_w(tiles_w), .clocks(clocks));
+
+    localparam int DW_RECS  = (MMAX / BLOCK) * 12;      // dW: four feature blocks by twelve classes
+    localparam int DA_RECS  = (IMAX / BLOCK) * FMAX;    // dA: eight image blocks by sixty four features
+
+    int checks = 0, fails = 0, ndw = 0, nda = 0, nwr = 0, nfeed = 0;
+    // THE OPERANDS THE LANES ACTUALLY SAW, printed while `feed` is high, with the reference's own codes beside them.
+    always @(posedge clk) begin
+        if (dut.feed === 1'b1 && dut.mode_w === 1'b1 && nfeed < 4) begin
+            nfeed <= nfeed + 1;
+            $display("NOTE dw feed: m %0d n0 %0d b %0d | ia %0d %0d %0d %0d sc_a %0d | iw %0d %0d %0d %0d sc_w %0d | A[0..3][0] %0d %0d %0d %0d | dZ[0][0..3] %0d %0d %0d %0d",
+                     int'(dut.a_m), int'(dut.a_n0), int'(dut.a_b),
+                     int'(dut.ia[0][0]), int'(dut.ia[0][1]), int'(dut.ia[0][2]), int'(dut.ia[0][3]), int'(dut.sc_a[0]),
+                     int'(dut.iw[0][0]), int'(dut.iw[0][1]), int'(dut.iw[0][2]), int'(dut.iw[0][3]), int'(dut.sc_w[0]),
+                     aC[0][0], aC[1][0], aC[2][0], aC[3][0],
+                     vZ[0][0], vZ[0][1], vZ[0][2], vZ[0][3]);
+        end
+    end
+    int probe = 0;
+    // WHAT THE STORE ACTUALLY HOLDS, read out of the array itself one clock after the first write. An encoder that emits
+    // codes and a store that reads zeros cannot both be right, and this says which of the two is lying.
+    always @(posedge clk) begin
+        if (probe == 0 && dut.tw_en === 1'b1) begin
+            probe <= 1;
+        end else if (probe == 1) begin
+            $display("NOTE store array after write 0: bank_mem[0][0] = %h, msk_mem[0][0] = %b",
+                     dut.u_store.bank_mem[0][0], dut.u_store.msk_mem[0][0]);
+            probe <= 2;
+        end
+    end
+    // THE ENCODER'S OWN WRITE PORT, read hierarchically. An empty store and a store written with zeros look the same from
+    // outside, and this tells them apart in one run.
+    always @(posedge clk) begin
+        if (dut.tw_en === 1'b1 && nwr < 6) begin
+            nwr <= nwr + 1;
+            $display("NOTE enc write %0d: tile %0d bank %0d codes %0d %0d %0d %0d msk %b",
+                     nwr, int'(dut.tw_tile), int'(dut.tw_bank),
+                     int'(dut.tw_block[0]), int'(dut.tw_block[1]), int'(dut.tw_block[2]), int'(dut.tw_block[3]),
+                     dut.tw_msk);
+        end
+    end
+    logic [47:0] gotW[DW_RECS][BLOCK];
+    logic [47:0] gotA[DA_RECS][BLOCK];
+
+    // ---- the window fills, one task per operand
+    task automatic fill_A();
+        begin
+            for (int b = 0; b < 8; b++)
+                for (int i = 0; i < BLOCK; i++)
+                    for (int p = 0; p < 64; p++) begin
+                        @(negedge clk);
+                        wn_wr_en  = 1'b1;
+                        wn_wr_blk = BAW'(b);
+                        wn_wr_img = 4'(i);
+                        wn_wr_pos = AW'(p);
+                        wn_wr_val = DW'(aA[b * BLOCK + i][p]);
+                    end
+        end
+    endtask
+
+    task automatic fill_Z();
+        begin
+            for (int b = 0; b < 8; b++)
+                for (int i = 0; i < BLOCK; i++)
+                    for (int p = 0; p < 16; p++) begin
+                        @(negedge clk);
+                        wn_wr_en  = 1'b1;
+                        wn_wr_blk = BAW'(b);
+                        wn_wr_img = 4'(i);
+                        wn_wr_pos = AW'(p);
+                        wn_wr_val = DW'(vZ[b * BLOCK + i][p]);
+                    end
+        end
+    endtask
+
+    task automatic fill_W();
+        begin
+            for (int i = 0; i < BLOCK; i++)
+                for (int p = 0; p < 64; p++) begin
+                    @(negedge clk);
+                    wn_wr_en  = 1'b1;
+                    wn_wr_blk = '0;
+                    wn_wr_img = 4'(i);
+                    wn_wr_pos = AW'(p);
+                    wn_wr_val = DW'(vW[i][p]);
+                end
+        end
+    endtask
+
+    initial begin
+        int fd, k, dummy;
+        int waited, nfill;
+        string nm;
+
+        // ---- the activation fixture
+        fd = $fopen("tb/vec_encode_dw.txt", "r");
+        if (fd == 0) begin $display("FAIL: cannot open tb/vec_encode_dw.txt"); $fatal; end
+        k = $fscanf(fd, "%d %d %d %d %d %d %d %d %d %d\n",
+                    ccR, ccC, ccP, cnnb, cnng, cZr2, cZc2, cPz2, cnbz, cOut);
+        k = $fscanf(fd, "%d %d %d %d %d\n", aPG, aM, aNOut, aNgA, aNgW);
+        for (int rg = 0; rg < cnnb; rg++)
+            for (int cg = 0; cg < cnng; cg++) begin
+                k = $fscanf(fd, "%d\n", aSc[rg * cnng + cg]);
+                for (int r = 0; r < BLOCK; r++)
+                    for (int c = 0; c < BLOCK; c++) k = $fscanf(fd, "%d", aA[rg*BLOCK + r][cg*BLOCK + c]);
+                for (int r = 0; r < BLOCK; r++)
+                    for (int c = 0; c < BLOCK; c++) k = $fscanf(fd, "%d", aC[rg*BLOCK + r][cg*BLOCK + c]);
+            end
+        // THE FILE HOLDS TWO OPERAND SECTIONS AND ONLY THE ACTIVATION IS WANTED HERE; the gradient comes from the other
+        // fixture. Skipping a section instead of reading it silently moved the answer section 264 lines early and every
+        // answer was compared against nonsense (docs/rtl-plan.md, fault 189).
+        // THE COUNT IS THIS FILE'S OWN (`cnbz`), not the other fixture's (`znb`), which is still unknown here and
+        // skipped nought tiles, leaving the answer section two hundred and sixty four lines early.
+        for (int rg = 0; rg < cnbz; rg++) begin
+            k = $fscanf(fd, "%d\n", dummy);
+            for (int r = 0; r < BLOCK; r++)
+                for (int c = 0; c < BLOCK; c++) k = $fscanf(fd, "%d", dummy);
+            for (int r = 0; r < BLOCK; r++)
+                for (int c = 0; c < BLOCK; c++) k = $fscanf(fd, "%d", dummy);
+        end
+        k = $fscanf(fd, "%d\n", aNr);
+        for (int r = 0; r < aNr; r++)
+            for (int i = 0; i < BLOCK; i++) k = $fscanf(fd, "%d", aDW[(r / aNOut) * BLOCK + i][r % aNOut]);
+        $fclose(fd);
+
+        // ---- the gradient fixture
+        fd = $fopen("tb/vec_encode_da.txt", "r");
+        if (fd == 0) begin $display("FAIL: cannot open tb/vec_encode_da.txt"); $fatal; end
+        k = $fscanf(fd, "%d %d %d %d %d %d %d %d %d %d %d\n",
+                    zR, zC, zP, znb, zng, wR, wC, wP, wnb, wng, daP);
+        k = $fscanf(fd, "%d %d %d\n", daR, daC, daOne);
+        k = $fscanf(fd, "%s\n", nm);
+        for (int rg = 0; rg < znb; rg++)
+            for (int cg = 0; cg < zng; cg++) begin
+                k = $fscanf(fd, "%d\n", vZSc[rg * zng + cg]);
+                for (int r = 0; r < BLOCK; r++)
+                    for (int c = 0; c < BLOCK; c++) k = $fscanf(fd, "%d", vZ[rg*BLOCK + r][cg*BLOCK + c]);
+                for (int r = 0; r < BLOCK; r++)
+                    for (int c = 0; c < BLOCK; c++) k = $fscanf(fd, "%d", vZc[rg*BLOCK + r][cg*BLOCK + c]);
+            end
+        k = $fscanf(fd, "%s\n", nm);
+        for (int rg = 0; rg < wnb; rg++)
+            for (int cg = 0; cg < wng; cg++) begin
+                k = $fscanf(fd, "%d\n", vWSc[rg * wng + cg]);
+                for (int r = 0; r < BLOCK; r++)
+                    for (int c = 0; c < BLOCK; c++) k = $fscanf(fd, "%d", vW[rg*BLOCK + r][cg*BLOCK + c]);
+                for (int r = 0; r < BLOCK; r++)
+                    for (int c = 0; c < BLOCK; c++) k = $fscanf(fd, "%d", vWc[rg*BLOCK + r][cg*BLOCK + c]);
+            end
+        k = $fscanf(fd, "%d\n", daNRec);
+        for (int r = 0; r < daNRec; r++)
+            for (int i = 0; i < BLOCK; i++) k = $fscanf(fd, "%d", vDA[(r / daC) * BLOCK + i][r % daC]);
+        $fclose(fd);
+        $display("NOTE fixture: A %0dx%0d at %0d -> dW %0dx%0d at %0d | dZ %0dx%0d at %0d, W %0dx%0d at %0d -> dA %0dx%0d at %0d",
+                 ccR, ccC, ccP, aM, aNOut, aPG, zR, zC, zP, wR, wC, wP, daR, daC, daP);
+        checks++;
+        if (aNOut != 12 || daC != 64 || daR != 128) begin
+            fails++;
+            $display("FAIL: the fixtures disagree with the descriptor: dW 64 by 12 and dA 128 by 64 expected, got %0d %0d %0d",
+                     daR, daC, aNOut);
+        end
+
+        repeat (4) @(negedge clk);
+        clr = 1'b0;
+        repeat (2) @(negedge clk);
+
+        // ---- run it, filling the window at each ask
+        @(negedge clk);
+        start = 1'b1;
+        @(negedge clk);
+        start = 1'b0;
+
+        nfill = 0;
+        waited = 0;
+        while (done !== 1'b1 && waited < 900000) begin
+            // THE HANDSHAKE, in the only order that cannot double count: fill while the ask is up with no acknowledge,
+            // raise the acknowledge, and hold it until the ask FALLS. A remember that stayed high would answer the next ask
+            // before the caller wrote anything.
+            if (win_req === 1'b1 && win_ack === 1'b0) begin
+                checks++;
+                if (int'(win_sel) !== nfill) begin
+                    fails++;
+                    $display("FAIL: window ask %0d has selector %0d", nfill, int'(win_sel));
+                end
+                case (nfill)
+                    0: fill_A();
+                    1: fill_Z();
+                    default: fill_W();
+                endcase
+                @(negedge clk);
+                wn_wr_en = 1'b0;
+                $display("NOTE window %0d filled, selector %0d", nfill, int'(win_sel));
+                win_ack = 1'b1;
+                nfill++;
+                waited = 0;
+            end else if (win_req === 1'b0) begin
+                win_ack = 1'b0;
+            end
+            if (dw_take === 1'b1) begin
+                if (ndw < 3)
+                    $display("NOTE dw take %0d: m %0d n0 %0d acc %0d %0d %0d %0d | ia %0d %0d sc_a %0d iw %0d %0d sc_w %0d",
+                             ndw, int'(dw_m), int'(dw_n0),
+                             longint'($signed(dw_acc[0])), longint'($signed(dw_acc[1])),
+                             longint'($signed(dw_acc[2])), longint'($signed(dw_acc[3])),
+                             int'(dut.ia[0][0]), int'(dut.ia[0][1]), int'(dut.sc_a[0]),
+                             int'(dut.iw[0][0]), int'(dut.iw[0][1]), int'(dut.sc_w[0]));
+                ndw++;
+                for (int l = 0; l < LANES; l++)
+                    gotW[(int'(dw_m)/BLOCK)*12 + int'(dw_n0) + l][int'(dw_m)%BLOCK] = GW'(dw_acc[l]);
+            end
+            if (da_take === 1'b1) begin
+                nda++;
+                for (int l = 0; l < LANES; l++)
+                    gotA[(int'(da_m)/BLOCK)*FMAX + int'(da_n0) + l][int'(da_m)%BLOCK] = GW'(da_acc[l]);
+            end
+            waited++;
+            @(negedge clk);
+        end
+        checks += 2;
+        if (done !== 1'b1) begin fails++; $display("FAIL: the stage never finished"); end
+        $display("NOTE stage: %0d clocks, fills %0d, tiles A %0d Z %0d W %0d (cumulative), takes %0d dW and %0d dA",
+                 clocks, nfill, tiles_a, tiles_z, tiles_w, ndw, nda);
+        // THE TILE COUNTER IS CUMULATIVE ACROSS RUNS, so each encode is a delta and not a total.
+        checks++;
+        if ((tiles_a !== 32) || (tiles_z - tiles_a !== 8) || (tiles_w - tiles_z !== 4)) begin
+            fails++;
+            $display("FAIL: the encoders wrote deltas %0d %0d %0d tiles, expected 32 8 4",
+                     tiles_a, tiles_z - tiles_a, tiles_w - tiles_z);
+        end
+        // WHAT THE STORE HOLDS, so an empty store and a dead reduction cannot look the same
+        for (int t = 0; t < 3; t++) begin
+            @(negedge clk);
+            rb_en = 1'b1;
+            rb_tile = TAW'(t);
+            rb_bank = 4'd0;
+            @(negedge clk);
+            // RAW HEX: an integer cast prints X as nought (fault 187), and the whole question here is whether the read
+            // gives a value or an unknown.
+            $display("NOTE store tile %0d bank 0: scale %0d codes %h %h %h %h | en %b tile %0d bank %0d v %b q %h",
+                     t, int'(row_scale), row_block[0], row_block[1], row_block[2], row_block[3],
+                     dut.u_store.row_en, int'(dut.u_store.row_tile), int'(dut.u_store.row_bank),
+                     dut.u_store.row_v_q, dut.u_store.row_q);
+            $display("NOTE store raw: rb_on %b row_en %b row_tile %h row_bank %h bench rb_tile %h rb_bank %h",
+                     dut.rb_on, dut.u_store.row_en, dut.u_store.row_tile, dut.u_store.row_bank,
+                     rb_tile, rb_bank);
+        end
+        // THE GRADIENT'S OWN TILES, against the fixture, so "the store is right" is checked for the second operand too
+        for (int t = 512; t < 514; t++) begin
+            @(negedge clk);
+            rb_en = 1'b1;
+            rb_tile = TAW'(t);
+            rb_bank = 4'd0;
+            @(negedge clk);
+            $display("NOTE grad store tile %0d bank 0: scale %0d codes %h %h %h %h | fixture %0d %0d %0d %0d (scale %0d)",
+                     t, int'(row_scale), row_block[0], row_block[1], row_block[2], row_block[3],
+                     vZc[0][0], vZc[0][1], vZc[0][2], vZc[0][3], vZSc[0]);
+        end
+        rb_en = 1'b0;
+
+        // ---- dW against the reference
+        for (int m = 0; m < 64; m++)
+            for (int n = 0; n < 12; n++) begin
+                checks++;
+                if (longint'($signed(gotW[(m/BLOCK)*12 + n][m % BLOCK])) !== longint'(aDW[m][n])) begin
+                    fails++;
+                    if (fails <= 10)
+                        $display("FAIL: dW [%0d][%0d] is %0d, python %0d", m, n,
+                                 longint'($signed(gotW[(m/BLOCK)*12 + n][m % BLOCK])), aDW[m][n]);
+                end
+            end
+
+        // ---- dA against the reference
+        for (int i = 0; i < 128; i++)
+            for (int f = 0; f < 64; f++) begin
+                checks++;
+                if (longint'($signed(gotA[(i/BLOCK)*FMAX + f][i % BLOCK])) !== longint'(vDA[i][f])) begin
+                    fails++;
+                    if (fails <= 20)
+                        $display("FAIL: dA [%0d][%0d] is %0d, python %0d", i, f,
+                                 longint'($signed(gotA[(i/BLOCK)*FMAX + f][i % BLOCK])), vDA[i][f]);
+                end
+            end
+
+        if (fails == 0)
+            $display(" PASS: stage_seq one layer's gradient from the store, dW 64x12 and dA 128x64, %0d checks, 0 failures",
+                     checks);
+        else
+            $display("FAIL: stage_seq %0d checks, %0d failures", checks, fails);
+        $finish;
+    end
+
+endmodule
