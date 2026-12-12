@@ -7514,3 +7514,45 @@ module rather than looking faster than it is.
 **164 is the one to keep.** Every fixture in this project starts with zeros, because the first blocks of a fresh tensor have
 no momentum and no gradient. A bench that begins there begins with a free pass, and the honest statement is the one made
 here: the machine was broken and one thousand two hundred and fifty checks passed anyway.
+
+## 5.120 ONE TRAINING STEP'S WHOLE OPTIMIZER, BIT-EXACT, 2026-12-08
+
+`PASS: train_state 6 tensors, 3449 records, 110436 checks, 0 failures`, in the gate, **67 benches**.
+
+Six tensors, three weight and three bias, every record `train_step` touched:
+
+| Tensor | Records | Clocks |
+| :--- | ---: | ---: |
+| layer 0 weight, 784 x 64 | 3,136 | 401,506 |
+| layer 0 bias | 4 | 670 |
+| layer 1 weight, 64 x 64 | 256 | 32,866 |
+| layer 1 bias | 4 | 670 |
+| layer 2 weight, 64 x 12 | 48 | 6,242 |
+| layer 2 bias | 1 | 214 |
+| **the step** | **3,449** | **442,168 = 4.6 ms at 96 MHz** |
+
+Memory in, `rec_buf`, `opt_engine`, memory out, and the memory afterwards is Python's tensor. **110,436 checks**, every
+word, every field, every block exponent and code.
+
+### The three fields the bench dropped, one at a time
+
+The first run reported one word wrong. It was the store's **new scale**, `ws`: read from the fixture and never placed, so
+expected was nought and the hardware was right. The second run reported the block exponent, same fault exactly: `me_i`
+placed, `me_o` dropped. The third run passed.
+
+That is §5.119's fault 163 in a second file within the hour: **a fixture that places fields by hand loses one, and the
+loss looks like a hardware fault.** The lesson is not "be careful" — it is that a fixture should place fields through one
+routine that takes the field's name, and that the bench should print the record it built. This bench does print, and it
+took three runs anyway because the printing was of the *run*, not of the *fixture*.
+
+### What this closes
+
+Every arithmetic block in the backward and optimizer datapath is now provable **together**, against the shipped
+`train_step`, at the granularity the hardware works in: a record. Nothing in the optimizer can be wrong without this
+bench failing, and nothing in this bench can fail without one of the smaller benches naming the block.
+
+### What it does not close
+
+The **gradients** come from the fixture. The half of the step that produces `g` — forward, softmax, `dZ`, `dW`, `dA`,
+`db` — is built and gated block by block and has never been sequenced into a step. That is what remains, and then a host
+to start it.
