@@ -7287,3 +7287,23 @@ bench drives a port the module drives.
 
 Forty-six clocks for three layers with stubs that answer in four and five clocks — the sequence costs nothing worth
 counting against a step's two hundred and eighteen thousand.
+
+## 5.113 THE STATE'S LAYOUT, AND WHY THE DMA MUST RUN AHEAD, 2026-12-08
+
+ADR-049 fixes the optimizer state as **one record per block of sixteen along K, at a fixed stride**. A weight record is
+32 words, 256 B; a bias record is 38 words, 304 B. The seven fields sit in a fixed order — the momentum then its block
+exponent, the second moment then its, the codes, the scale, the gradient — each padded up to a sixty-four-bit word.
+
+    address of block k = base + k * stride
+
+The whole state is **887,472 bytes, 867 kB**, which does not fit: a hundred and forty block RAMs hold six hundred and
+thirty kilobytes and the forward datapath spends thirty-one of them already. DDR, as ADR-041 said, and now with a shape.
+
+**The number that changes the schedule.** One record is 32 words to read and 32 to write; at sixty-four bits a beat that
+is **64 clocks of memory against 63 clocks of arithmetic**. A walk that fetches on demand is correct and half speed. The
+prefetch depth is not a margin, it is the schedule: record `n+k` in flight while block `n` computes, block `n`'s write
+overlapping block `n+1`'s read.
+
+A fixed stride and not a packed run: the address of block `k` becomes a multiply, a prefetch becomes a fixed offset, and a
+misaligned record is visible as a wrong address instead of as a silently shifted tensor. Packing would save a few hundred
+padding bytes a tensor and cost the property that the host can compute any address it wants from the stride alone.
