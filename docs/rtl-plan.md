@@ -7451,3 +7451,40 @@ owner is one index. The occupancy is a number, not four flags that can disagree 
 | **157** | `base + wcnt * stride` walked addresses 0, 32, 64 inside **one** record; every word was a real tensor word from the wrong place, so nothing was unknown and nothing matched | **a stride separates records; a word count separates words.** Two counters that look alike get different names |
 | **158** | three versions of a two-slot store built from `cur` plus per-slot flags, each failing in a different way | **a two-slot store is a FIFO**: write index, read index, occupancy. If the state needs an expression to work out who owns a slot, the state is wrong, not the expression |
 | **159** | a bench that reported only "the record is wrong", thirty-two times, with no address | **a testbench for a transport prints the transport** — address issued, word answered, position stored. A bench that reports only a verdict is a guess, in the same way a comment that is not a measurement is a guess |
+
+## 5.118 `opt_engine`: THE DDR RECORD, IN AND OUT OF THE OPTIMIZER, 2026-12-08
+
+`PASS: opt_engine 24 rows through the DDR layout, 1804 checks, 0 failures`, in the gate, **65 benches**.
+
+ADR-049 put the state in memory as a record per block; `optim_loop` wants sixteen values on sixteen wires. This is the
+join. Every field starts on a **word boundary** and is padded to whole words, and inside a field the elements are
+**contiguous**: element i of `mm` occupies bits `[i*MW, i*MW+MW)` from the field's first bit. A forty-bit element does not
+align to a sixty-four-bit word and does not have to — the record is a bit vector that happens to move a word at a time.
+
+The step and the error leave on their own ports: the record carries `wc` and `ws`, which are the store, and a step is a
+means, not a state.
+
+### Fault 160, and why the first bench could not find it
+
+The bench read the fixture's third field — the gradient's **real exponent** `eg` — and fed it to `optim_loop` as `pg`.
+The loop computes `eg = pg - 68` itself, because `OFFSET` is a format field (§5.103). Feeding `eg` in subtracted the
+offset twice.
+
+**Rows nought to seven are all zeros.** Their momentum, their second moment and their gradient are zero, so every answer
+is zero and any exponent at all gives the right answer. The error could only appear at row eight, the first row with data,
+and the first version of this bench printed only failures — so it said "row eight answers with row seven's numbers",
+which is a **false diagnosis**: row seven's numbers were zeros, and row eight's inputs were correct.
+
+The rule is the one from §5.115, and this shows why it earns its place twice: **a bench that reports only a verdict does
+not just hide the address, it can invent a cause.** Printing the input, the answer and Python's answer made the fault one
+line to find.
+
+### Fault 161: a narrow field is compared with a mask, not a cast
+
+`longint'(rec_o[OFF_ME +: EW])` **zero-extends** an eleven-bit slice, so `-22` reads as `2026` and never equals the `-22`
+in the file. The record holds bit patterns; the mask says which bits the field owns:
+
+    (longint'(rec_o[OFF_ME +: EW]) & 64'h7ff) !== (longint'(meo) & 64'h7ff)
+
+This is fault 138's family one more time: a cast is a width and drops the sign, and a comparison across a width boundary
+is where a sign gets lost silently.
