@@ -22,6 +22,10 @@ Status on 2026-12-08, hardware build 97.
 | **The same, with each image in its own store region** | **0.115 s, 87,311 images per second, the same 120,000 exact logits** |
 | The cost of one layer, measured at twenty shapes | **160 of 160 images exact, every shape exact to the clock**: one clock per block pair, one per output group, six per layer |
 | The same ten thousand, before batching work | 52.2 s |
+| **One training step's optimizer, all six tensors, bit exact** | **3,449 records, 110,436 checks, 442,168 clocks = 4.6 ms at 96 MHz** |
+| **The same at batch 16, 32, 64 and 128** | **4.61 ms every time; 27,636 clocks an image at 16, 3,454 at 128** |
+| **A whole three-layer training step, reduction to new weights** | **3,440 weight records, 206,420 checks, 674,540 clocks = 7.0 ms at 96 MHz** |
+| **A gradient tensor out of the reduction, 64 by 64** | **8,195 checks, 1,024 element sets, 8,192 feeds** |
 
 The engine spends **881 clocks on one image**, 8.81 microseconds. That alone is 113,507 images per second, so the arithmetic
 is 76 percent of the run, the idle clocks of the walks are 23 percent, and the processor is 1 percent.
@@ -30,7 +34,9 @@ is 76 percent of the run, the idle clocks of the walks are 23 percent, and the p
 |-|-|
 | WNS at 100 MHz | +0.808 ns |
 | LUT, flip-flop, block RAM, DSP | 10,357, 10,278, 31, **0** |
-| Gate | 29 benches, 1,395,255 checks, 0 failures. One bench, `tb_board_path`, reproduces the board's idle split to the clock |
+| Gate | 70 benches, 0 failures, every failure line starting `FAIL` and every pass line starting ` PASS` |
+| Training datapath, proven end to end | the reduction, the gradient record, Adam, the point step, the store projection and the injection, for all three weight tensors, against `train_step` |
+| Not yet sequenced | `dA`, `db` and the tiling of `dZ` between the GEMMs; `docs/train_seq_plan.md` states the order, the counts and the bench |
 
 ## The words
 
@@ -53,7 +59,7 @@ is 76 percent of the run, the idle clocks of the walks are 23 percent, and the p
 | Step | Goal |
 |-|-|
 | speed ladder, 6 steps | the same model from 63,694 to about 540,000 images per second on this chip: one transfer for the set, no fill clock, images interleaved across layers, two and four rows, 125 MHz |
-| training in the fabric (P3, P4) | loss, backward GEMMs and the optimizer, one block at a time, before any new architecture |
+| training in the fabric (P3, P4) | loss and the backward GEMMs are gated block by block and the optimizer runs end to end. The sequencer that joins them is the last step, and `docs/train_seq_plan.md` is its specification |
 | inference blocks | convolution, recurrent cells and attention on the same lane array, each with its own backward pass |
 
 The clock stays at 100 MHz. `docs/vision.md` holds the full target and the end condition of each phase.
