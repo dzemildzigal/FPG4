@@ -143,17 +143,21 @@ module dgemm
             rn_q     <= '0;
             for (int l = 0; l < LANES; l++) acc_h[l] <= '0;
         end else begin
-            case (st)
-                S_IDLE: if (start) begin
-                    nm_q <= n_m;
-                    nn_q <= n_n;
-                    nb_q <= 16'(n_b);
-                    pe_q <= p_exp;
-                    m_q  <= '0;
-                    n_q  <= '0;
-                    b_q  <= '0;
-                    st   <= (n_m == 0 || n_n == 0 || n_b == 0) ? S_DONE : S_CLR;
-                end
+            // A NEW RUN IS TAKEN FROM `done` AS WELL AS FROM IDLE. A block that only listens while idle runs one tensor
+            // and then holds its done level for ever while the caller waits for `busy` to rise: the caller sees a hang
+            // and there is no error to see. Fault 168 in `grad_rec`, the same omission here, found by the bench that
+            // runs three layers through it.
+            if (start && (st == S_IDLE || st == S_DONE)) begin
+                nm_q <= n_m;
+                nn_q <= n_n;
+                nb_q <= 16'(n_b);
+                pe_q <= p_exp;
+                m_q  <= '0;
+                n_q  <= '0;
+                b_q  <= '0;
+                st   <= (n_m == 0 || n_n == 0 || n_b == 0) ? S_DONE : S_CLR;
+            end else case (st)
+                S_IDLE: st <= S_IDLE;
                 S_CLR: begin
                     // ONE CLOCK OF CLEAR, then the address of the first block, then the block. The lane clears its
                     // accumulator on `clr` and takes a block two clocks later.

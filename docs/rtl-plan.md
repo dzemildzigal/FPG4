@@ -7727,3 +7727,46 @@ than to reason about.
 | **one layer's step is Python's, start to finish** | **`step_layer`, 15,366 checks** |
 | a whole three-layer step | **missing**: two more layers' walk fixtures |
 | `dA`, `dZ`, `db` sequenced | **missing**: gated block by block |
+
+## 5.125 A WHOLE THREE-LAYER TRAINING STEP, 2026-12-08
+
+`PASS: step_full three layers, 3440 weight records, 206420 checks, 0 failures`, 70 benches.
+
+For each layer: the reduction over eight blocks of sixteen, the gradient into the record, Adam and the point step and the
+store and the injection, and the memory afterwards is Python's weight tensor after `train_step`.
+
+| Layer | Shape | Reduction | Writer | Optimizer | Records |
+| :--- | :--- | ---: | ---: | ---: | ---: |
+| 0 | 784 x 64, point 34 | 213,248 | 14 | 401,494 | 3,136 |
+| 1 | 64 x 64, point 45 | 17,408 | 14 | 32,854 | 256 |
+| 2 | 64 x 12, point 47 | 3,264 | 14 | 6,230 | 48 |
+| **the step** | | **233,920** | **42** | **440,578** | **3,440** |
+
+**674,540 clocks = 7.0 ms at 96 MHz** for the weight half of a training step, of which the optimizer is 65 %.
+
+### Two faults, both of them the same shape
+
+| # | Fault | Rule |
+| :--- | :--- | :--- |
+| **175** | `dgemm` took `start` only in `S_IDLE`, so a second run was ignored while `done` stayed high; the caller waited for `busy` to rise and hung with no error | **fault 168 in a second block.** Every block that runs more than once is asked the question: *can it be started from done?* Two blocks out of two failed it |
+| **176** | the fixture wrote the operand and the answer at the tile's **padded** width (16) while the header promised the tensor's width (12), so a reader that trusts the header drifted four values a row. Layer 0 and layer 1 were exact; layer 2, the only padded one, was wrong from its second element | **a file states one width and holds one width.** Padding belongs to the tile and to the reader that pads, not to the fixture |
+| **177** | the final check compared 3,440 records against 3,136 because I had written layer 0's count as the step's | a total is a sum with its terms named |
+
+**176 is the one to keep.** The drift is invisible in every layer whose width happens to equal the padded width, so a
+fixture that pads will pass two of three layers and fail the third, and the third is the one whose output is ragged.
+
+### What the training datapath proves now, and what it does not
+
+| Claim | Evidence |
+| :--- | :--- |
+| the loss gradient at the last layer, softmax and cross-entropy | `softmax_row`, `softmax_tap`, `dz_colsum` gated; **not sequenced** |
+| `dW` over the whole batch, all three layers | **this bench** |
+| `dA` for the layers above the last | `dgemm`, `da_addr`, `grad_relu` gated; **not sequenced** |
+| `db`, the bias gradient | `dz_colsum` gated; **not sequenced** |
+| the weight optimizer, all six tensors, four batch sizes | `train_state` |
+| the bias optimizer | `train_state` |
+| a step that computes its own `dZ` from the logits | **missing** |
+
+The step above consumes the reference's `dZ`-derived gradients. A step that makes its own `dZ` from `softmax_row`'s output
+is the next block, and it is the last one between this project and a training loop that runs on the board without a
+fixture for the gradient.
