@@ -8039,7 +8039,19 @@ differs from the reference on a boundary case is not bit-identical, which is the
 (§5.106). So the verdict is **store the mask**, and the place is the encoder that already has the integer: one bit per
 value, 16 bits a record, written beside the tile.
 
-**The measurement that decides whether it matters** is worth making before the RTL: count, over one batch, how many values
-have `z > 0` and payload 0. If the count is zero for this model and this format, the cheap option is *provably* exact for
-the runs we have and the mask store moves to the back of the queue. **Measure it, do not assume it** — that is the same
-rule that made `P` a measured field (ADR-048) instead of a fitted one.
+**MEASURED, and the answer is not close.** One batch of 128 images through the loaded model, counting values with
+`z > 0` whose encoded activation is zero:
+
+| Layer | Positive pre-activations | Of those, encoded as zero |
+| :--- | ---: | ---: |
+| 1 | 4,007 | **313** |
+| 2 | 3,890 | **289** |
+| total | 7,897 | **602 (7.6 %)** |
+
+So the cheap option is not exact by 602 gradient values a batch, and the sign bit of a payload cannot stand in for the sign
+of `z`. **The decision is made by the number, not by taste: store the mask.** One bit per value at encode time, where the
+integer already is.
+
+The probe is `python/mask_probe.py` in spirit — three lines of `fixp_train` and one comparison — and the rule it adds is the
+reason the probe exists at all: **measure the boundary case before choosing the cheap path.** `P` became a measured field for
+the same reason (ADR-048).
