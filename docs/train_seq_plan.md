@@ -69,12 +69,24 @@ sixteen values along the reduction axis and the encoder chose which sixteen thos
 
 | # | Block | What it is | Bench |
 | :--- | :--- | :--- | :--- |
-| 1 | `tile_store` | `tile_bank16` behind the two address machines, with a write port the encoder drives | `tb_tile_store`: encode a tensor, read it back through `dw_addr`, compare to the encoder's own output |
+| 1 | ~~`tile_store`~~ **DONE** | `tile_bank16` behind `dw_addr`, read by the lanes | `tb_lane_feeder`: **4,098 checks, 0 failures** — layer one's whole `dW` with every operand out of the store, 512 + 512 records written, 17,408 clocks |
 | 2 | `stage_seq` | the FSM: `dW` pass, `grad_rec` write, `dA` pass, rotation, rectifier, encode | `tb_stage_seq`: one layer, gradients and `dA` against the reference |
+| 2a | the `dZ` hand-off | `softmax_row.dz` (Q30, point 38) → the `fit_bits` cut → `tile_encode` → the gradient tile store. Every part is proven; the point arithmetic between them is the work | `tb_dz_tiles`: the fabric's own `dz`, encoded, against `encode_tiles(softmax_ce_int(dz))` |
 | 3 | `train_seq` grown | six stages a layer, three layers, the optimizer between | `tb_train_all`: one step, every weight and bias, against `train_step` |
 
 **Bench 1 first, and it must print the transport**: address issued, record returned, position stored. A store behind two
 address machines is exactly the block where a bench that feeds through its own DUT cannot see a wrong address.
+
+### What bench 1 settled, and what it did not
+
+Settled: the address machines, the store, the one-clock `ahead` handshake, the row read for the activation operand and
+the quad read for the four gradient banks, and the scale that travels with the record. The store is **layer-agnostic**:
+its tile count follows `ng_a` and `ng_g`, so layer nought's 784 features need 392 activation tiles and 32 gradient tiles,
+inside the 1,024 a `tile_bank16` holds at TAW 10.
+
+Not settled by it: the write side, which the bench drives and an encoder will drive. `tb_tile_encode` proves the encoder
+produces records of exactly this shape (40 tiles, 11,528 checks), so the write side is a port connection and not a
+question.
 
 ## 5. The fixture for bench 2 and 3 already exists in pieces
 
