@@ -8258,3 +8258,92 @@ one cost a single run because the first one had named it.
 
 **Nothing in the backward pass is missing now.** The step sequencer that calls these in order is the last block, and every
 call it makes has a bench at the join.
+
+## 5.135 THE STEP SEQUENCER, SPECIFIED TO THE PORT, 2026-12-08
+
+The backward half is green end to end (§5.132 to §5.134) and inference is green on the board. One block is left: the state
+machine that calls them in `fixp_train.train_step`'s order. This section fixes every connection, so the last increment is a
+transcription and not a design.
+
+### The order, and the block that owns each stage
+
+| # | `train_step` does | Block | Contract |
+| :--- | :--- | :--- | :--- |
+| 1 | forward, layer by layer | `forward_seq` | `start`, `kb_count`, `n_count`, `m_count`, `ac_base`, `wc_base`, then `done`; it drives the tile memory itself |
+| 2 | softmax of the logits, `dz = p - onehot` | `softmax_tap` / `softmax_row` | `start` with `shift`, `frac`, `target`, `batch_shift`; `v_data[LANES]` per beat; it hands `dz[N]` in Q30 |
+| 3 | tile `dz`, tile the activation, tile the weight copy, reduce twice | `stage_seq` | `p_a…p_g_da`, `n_img`, `n_feat`, `n_cls`, `nb_a`, `ng_a`, `ng_w`, `base_a/z/w`; three `win_req`/`win_ack` handoffs; answers on `dw_*` and `da_*` |
+| 4 | rotate and rectify into the next layer's `dz` | `dz_chain` | `start`, `nb_img`, `ngrp`, `base_a`, `ng_a`; reads the answer window, writes rectified rows to `out_*` |
+| 5 | write the gradient into the record | `grad_rec` | `start`, `base`, `stride`, `nrec`, `goff`, `vld`, `lane_g[4][48]` |
+| 6 | advance the weights | `opt_seq` | `start`, `nrec`, `base`, `stride`, `P`, `pg`, `ct`, `at_in` |
+
+Stages 3 and 4 alternate per layer, from the last layer to the first; stage 5 sits inside stage 3's `dw_*` stream; stage 6 runs
+once per tensor after both gradients exist.
+
+### The data flow, in the order it must be built
+
+```
+  bench or forward_seq                      the tile store (tile_bank16)
+        |                                        ^         |
+        +--- grad_window write --+               |         |
+                                 |               |         |
+   grad_window ---- col read ----+--> tile_encode (stage_seq) -+
+        ^                                                    |
+        |                                                    v
+   dz_chain out_*  (rectified rows of the NEXT layer's dz)  lane_feeder / da_feeder
+        ^                                                    |
+        |                                                    v
+        +---------------------------- ans window <---- dgemm takes (answer window)
+```
+
+Three memories, and each has one owner:
+
+| Memory | Written by | Read by |
+| :--- | :--- | :--- |
+| `grad_window` (the operand window) | the bench, `forward_seq`'s activations, then `dz_chain`'s rows | `tile_encode`'s window port |
+| the tile store | `tile_encode` | `lane_feeder`, `da_feeder`, the mask port, `opt_seq` |
+| the answer window | the reduction's takes | `dz_chain` |
+
+**The handoff from stage 4 to stage 3 is the same window**, which is why the chain costs no copy: `dz_chain`'s `out_*` is
+already in the shape `grad_window`'s write port takes — `wr_blk = out_img[7:4]`, `wr_img = out_img[3:0]`,
+`wr_pos = out_f0 + f`, `wr_val = out_v[f]`, sixteen writes per row.
+
+### The descriptor a step carries
+
+| Field | Where it comes from |
+| :--- | :--- |
+| `P` per layer, and the softmax `shift` | the host, once per epoch (ADR-048) |
+| `p_a` per layer | `decode_point(asc)` — the forward pass's own scale, which is a published rule |
+| `p_z` = `OFFSET - 30` = 38 | fixed by the softmax's Q30 |
+| `p_w` per layer | `decode_point(ws)` |
+| `p_g_dw`, `p_g_da` per layer | `gemm_point` of the two encoded operands — a host field, not a computed one |
+| `base_a`, `base_z`, `base_w`, `base_ans`, `base_rec` | the memory map |
+
+### The bench, and what it can prove without the board
+
+`tb_train_step` runs **layers 2 and 1** of one step and checks five things, each against a fixture that already exists:
+
+| Check | Fixture |
+| :--- | :--- |
+| layer 2's `dW` 64 by 12 | `vec_encode_dw.txt` |
+| layer 2's `dA` 128 by 64 | `vec_encode_da.txt` |
+| the `dz` handed to layer 1 | `vec_encode_da.txt`'s rectified section |
+| layer 1's `dW` 64 by 64 | `vec_gw1_128.txt` |
+| the weights after the optimizer | `vec_ts_128.txt` |
+
+**The forward pass is not in this bench.** It is green on its own (`tb_fwd_engine`, `tb_forward_seq`, and 96.73 % on the
+board), and its contract with `stage_seq` is a tile store and a window, both of which this bench fills the same way. A bench
+that also ran the forward pass would be testing the forward pass again, at three times the clocks and twice the fixtures.
+
+### The cost, from the measured blocks
+
+| Stage | Clock budget, batch 128, three layers |
+| :--- | ---: |
+| the forward pass | 112,768 (measured on the board) |
+| the activation gradient and the handoff, per layer | 20,480 + 11,936 |
+| the weight gradient, per layer | 4,352 + 256 records of writer |
+| the encodes, per layer | 8,383 + 2,095 + 1,047 |
+| the optimizer, six tensors | 442,168 (measured) |
+| **one step** | **≈ 720,000 clocks ≈ 7.5 ms at 96 MHz** |
+
+That is **58 µs per image** for a step that trains, against 11.5 µs for inference alone. The difference is the backward
+pass's two extra GEMMs and the optimizer, and it is the number a training throughput claim has to quote.
