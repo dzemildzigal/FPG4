@@ -7307,3 +7307,35 @@ overlapping block `n+1`'s read.
 A fixed stride and not a packed run: the address of block `k` becomes a multiply, a prefetch becomes a fixed offset, and a
 misaligned record is visible as a wrong address instead of as a silently shifted tensor. Packing would save a few hundred
 padding bytes a tensor and cost the property that the host can compute any address it wants from the stride alone.
+
+## 5.114 THE RECORD BUFFER: REVERTED, WITH WHAT IT TAUGHT, 2026-12-08
+
+`rec_buf` was to be the two-buffer prefetch ADR-049's schedule needs: one record on the walk's ports while the next fills
+from memory. It failed four runs and I took it out of the tree rather than leave a red file in a green gate. **62 benches
+pass. The block is not in the build.** What follows is what it cost and what it proved, because a block removed with no
+record gets written again the same way.
+
+### What was genuinely wrong in the design
+
+1. **The fetch gated on `!filling`.** `filling` means "a record is half filled" and stays high for the whole record, so
+   the fetch stopped after its **first word** and the block waited for a record it had stopped fetching. A free-buffer
+   test has to be per buffer (`~full[k] && !(filling && fill_idx == k)`), not a single flag.
+2. **The buffer was chosen at every word.** The buffer being filled is not free, so the choice fell on the other one and
+   the fill **hopped buffers**: each buffer ended up holding every other word of the record — the even words matched and
+   the odd ones were unknown, which is exactly what the bench printed. A fill in progress keeps its buffer; the choice
+   belongs to the record's first word.
+
+### What is still unexplained, and is the reason it is out
+
+With both fixed, all thirty-two words were present and **none of them was a word the memory holds**. The addresses the
+block issued were in the right range, so either the write position and the read position use different bit conventions,
+or the data latched is not the data for the address issued. Two experiments (one on the design, one on the memory model)
+returned the same numbers to the bit, which is fault 134's signature and means at least one of them never ran.
+
+### The faults it added
+
+| # | Fault | Rule |
+| :--- | :--- | :--- |
+| **154** | I pushed with **twelve lint errors on screen** (`buf` read as a gate primitive) and gated anyway. **Third time for this rule**, twice in one week | a lint error is a stop. Not a note, not a thing to fix after the run |
+| **155** | `buf` is a **gate primitive**. The parser refused the declaration and I had already met this word — fault 135's neighbour was the same word, written down two sections earlier | a reserved word bites twice. Grep the new identifier against the language's primitives before the first run |
+| **156** | `fill_idx` was assigned in both an `always_comb` and an `always_ff`: `xsim` refused the elaboration with "invalid combination of procedural drivers". The fix is two names — the computed one and the latched one | a value that is computed and remembered is two signals |
