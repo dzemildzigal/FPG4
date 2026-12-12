@@ -8458,3 +8458,30 @@ above the last`. A phase that is entered still starts its block — so `S_STAGE_
 
 `tb_train_step` fills the store with values that are right for a handshake and meaningless as numbers, and says so at the top
 of the file. It is a sequencer bench; the arithmetic has sixteen other benches.
+
+## 5.138 THE SWITCH: WHAT IT NEEDS, AND WHY IT IS NOT IN YET, 2026-12-08
+
+A training-pipeline top was drafted, and **deleted rather than committed**. It exposed two interface gaps that no amount of
+bench work would have caught, because the draft was written from the port lists and the gaps are *between* them:
+
+| Gap | The fact | What it needs |
+| :--- | :--- | :--- |
+| **the store has one row port** | the encoder reads a tile through `row_*` while the sequencer is in its stage, and `dz_chain` reads the rectifier's mask through the same `row_*` while the sequencer is in its rotation. Both are correct; both cannot own one port | **a mux on `row_*`, selected by phase**: `rb_*` during the stage, `mk_tile`/`mk_bank` during the rotation. One bit, and the phases are already exclusive because the rotation is a dependency of the stage, not a parallel branch |
+| **`stage_seq` exposes no window read path** | it takes `wn_wr_*` and raises `win_req`, so a parent can fill a window; the encoder inside reads the window through a port the sequencer never exposes | `stage_seq` gains the window's read interface, or owns its window. The first is one port; the second means the block owns a 40 kB memory, which the timing budget can carry but the fault ledger says to price first |
+
+Neither is hard. Both are the kind of thing that a top written from port lists **always** misses, which is why the draft was
+thrown away instead of grown.
+
+### The switch itself, when those two are closed
+
+| Piece | Where |
+| :--- | :--- |
+| a mode bit from `axil_regs` | already has a spare register field |
+| `run_sel` selects `fwd_engine` or the training chain | `run_sel` already muxes the inference path |
+| the store's ports mux by mode | one bit on each of `wr_*`, `row_*`, `col_*`, `quad_*` |
+| the DDR port is shared | the records and the logit stream never run in the same step, so a mux on `dwr_*` is enough |
+| the other side stays idle | both tops take `start` from the same register, gated by `mode` |
+
+**The structural claim that matters**: the two pipelines do not share a datapath, and they should not. `fwd_top` is a
+streaming engine with no state; the training pipeline is a store, three memories and a sequencer. What they share is the tile
+**format**, the **encoders**, and the **DDR bridge**. A switch that tried to share more would be a second copy of both.
