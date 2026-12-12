@@ -33,7 +33,7 @@ module opt_engine
     parameter bit          BIAS  = 1'b0,
     // the record's word count, computed in the PORT LIST because a port needs it
     parameter int unsigned NWORDS = ((N*MW + 63)/64) + 1 + ((N*VW + 63)/64) + ((N*EW + 63)/64) + 1 + 1 + ((N*GW + 63)/64)
-  ) (
+  )(
     input  logic                 clk,
     input  logic                 clr,
     input  logic                 start,

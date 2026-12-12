@@ -7919,3 +7919,27 @@ The next three things to read, in this order:
 | # | Fault | Rule |
 | :--- | :--- | :--- |
 | **183** | the fixture header described `W` untransposed (64 by 16) while the file held the transposed view (16 by 64), so the bench drove 4 blocks by 1 group instead of 1 by 4 and eleven of twelve tiles were written at the wrong address | **a header describes the file, not the tensor it was derived from.** When a generator emits a transposed view, every count in the header moves with it |
+
+### Fault 184, and a correction I owe the record
+
+`board/check_instances.py` reported one finding for as long as it had been rerun, and I had been reporting `INSTANCES
+PASS` from an older run. Worse than the tool defect is the reporting: **a parity check I do not rerun is a claim, not a
+check.**
+
+The cause is one character of whitespace. `module_ports` splits a module's header at the **last `)(`** to find the port
+list. `opt_engine` wrote its header as
+
+```
+  ) (
+    input  logic ...
+```
+
+with a space, so `)(` was absent, the split fell back to the whole header, and the port-name pattern
+`identifier (followed by a comma or the closing parenthesis)` picked up the parameter defaults `1'b0`, `1'b1`, `1'b0` as
+three ports named `b0`, `b1`, `b0`. Closing the two brackets against each other fixed it: `INSTANCES PASS: 81 instances,
+every port named, 80 modules`.
+
+| # | Fault | Rule |
+| :--- | :--- | :--- |
+| **184** | `opt_engine`'s header wrote `) (` where every other module writes `)(`, and the parity check has no commas to spare | **a checker's spelling is part of the source contract.** When a tool's rule is a literal, the code obeys the literal, because the alternative is a check that reports faults that are not there |
+| **185** | the report of `INSTANCES PASS` was three commits stale | **rerun the parity checks in the same breath as the claim.** A check whose last run is not in this session's log is not evidence |

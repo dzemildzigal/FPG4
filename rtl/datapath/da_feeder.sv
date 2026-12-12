@@ -70,7 +70,7 @@ module da_feeder
     output logic [15:0]              dbg_zt,
     output logic [3:0]               dbg_zp,
     output logic [15:0]              dbg_wt,
-    output logic [3:0]               dbg_wb0,
+    output logic [3:0]               dbg_wbank,
     output logic                     dbg_issued
 );
 
@@ -95,7 +95,7 @@ module da_feeder
     assign dbg_zt     = z_tile;
     assign dbg_zp     = z_pos;
     assign dbg_wt     = w_tile;
-    assign dbg_wb0    = w_bank[0];
+    assign dbg_wbank    = w_bank[0];
     assign dbg_issued = ahead;
 
     // The activation record is the same for all four lanes: every lane contributes the same image to its own product and

@@ -124,7 +124,7 @@ module tb_encode_da
     logic signed [47:0] acc[LANES];
     logic        dbg_iss;
     logic [15:0] dbg_zt, dbg_wt;
-    logic [3:0]  dbg_zp, dbg_wb0;
+    logic [3:0]  dbg_zp, dbg_wbank;
 
     da_feeder #(.BLOCK(BLOCK), .LANES(LANES)) u_feed (
         .clk(clk), .clr(clr), .start(dg_start),
@@ -135,7 +135,7 @@ module tb_encode_da
         .quad_en(quad_en), .quad_tile(quad_tile), .quad_bank(quad_bank),
         .quad_vec(quad_vec), .quad_scale(quad_scale), .quad_valid(quad_valid),
         .ia(ia), .iw(iw), .sc_a(sc_a), .sc_w(sc_w),
-        .dbg_zt(dbg_zt), .dbg_zp(dbg_zp), .dbg_wt(dbg_wt), .dbg_wb0(dbg_wb0), .dbg_issued(dbg_iss));
+        .dbg_zt(dbg_zt), .dbg_zp(dbg_zp), .dbg_wt(dbg_wt), .dbg_wbank(dbg_wbank), .dbg_issued(dbg_iss));
 
     dgemm #(.LANES(LANES)) u_dg (
         .clk(clk), .clr(clr), .start(dg_start), .n_m(n_m), .n_n(n_n), .n_b(n_b), .p_exp(dg_p),
@@ -298,7 +298,7 @@ module tb_encode_da
                 if (ntake < 4 || ntake == 127 || ntake == 128 || ntake == 511)
                     $display("NOTE take %0d: r_m %0d r_n0 %0d acc0 %0d issued %b zt %0d zp %0d wt %0d wb0 %0d",
                              ntake, int'(r_m), int'(r_n0), longint'($signed(acc[0])),
-                             dbg_iss, int'(dbg_zt), int'(dbg_zp), int'(dbg_wt), int'(dbg_wb0));
+                             dbg_iss, int'(dbg_zt), int'(dbg_zp), int'(dbg_wt), int'(dbg_wbank));
                 ntake++;
             end
             if (take === 1'b1)
