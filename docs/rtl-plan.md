@@ -7215,3 +7215,27 @@ as in `BIAS`. Weight latency is **61 clocks a block**, bias **19**, both measure
 
 The pass order matters twice and both are in the reference: `adam_delta` reads the **new** v, and `inject` reads the
 **new** scale code from `store_project`.
+
+## 5.110 `step_walk`: A WHOLE TENSOR, IN ADDRESS ORDER, ONCE EACH, 2026-12-08
+
+`PASS: step_walk 256 weight blocks and 4 bias blocks, 25486 checks, 0 failures`, in the gate, **61 benches**.
+
+`optim_loop` answers one block. A tensor is `blocks x columns` of those, and layer nought's weight alone is three
+thousand one hundred and thirty-six. `step_walk` is the walk: one block address on the memory, the record held while
+the loop works, the four moved records written back at the same address.
+
+**It measures the memory, not the arithmetic.** The bench asks whether every block is visited once at its own address,
+and whether the state memory afterwards equals the tensor `train_step` produced. A walk that skipped a block, wrote one
+twice, or wrote the right record to the wrong address passes every per-block check and fails here.
+
+**The memory is behavioural and answers one clock late**, like a block RAM, so the walk holds no combinational path from
+a memory output. A weight block costs **66 clocks**: 61 of arithmetic and five of walk. A bias block costs **24**.
+
+### Faults
+
+| # | Fault | Rule |
+| :--- | :--- | :--- |
+| **149** | the walk fired the loop in the state where the record register was **written**, so the loop read the **previous block**. Every second moment came back unknown, because the register that held block nought had never been written when block nought's loop started | a register written on this edge is readable on the **next** edge; a handshake that reads it needs one state in between |
+| **150** | `wr_mm[i] <= l_mm_o[i]` — `wr_mm` is a **packed record**, so the index selects **one bit** and truncates sixteen bits into it. Element nought got a zero, every later element stayed unknown, and the whole tensor failed | **a packed record takes an element slice `[i*W +: W]`, never an index.** Grep `\[\w+\] <=` on any packed array |
+| **151** | the bench's `same()` used `==`, so an unknown comparison read as **false** and `!same(...)` read as **false** too — every unknown element silently **passed** | a comparison in a bench uses `===`. `==` on an unknown answers unknown, and `if (unknown)` takes the else branch: the check disappears |
+| **152** | the bench read the fixture in **file order** and stored it in **record order**, so the gradient went into the store-code slot and the codes into the gradient's. The loop ran on a gradient of zeros and ones for half the tensor | a fixture with two orderings gets one written down at both ends. The bench now names the slot for each file field |
