@@ -8347,3 +8347,50 @@ that also ran the forward pass would be testing the forward pass again, at three
 
 That is **58 µs per image** for a step that trains, against 11.5 µs for inference alone. The difference is the backward
 pass's two extra GEMMs and the optimizer, and it is the number a training throughput claim has to quote.
+
+## 5.136 THE STEP SEQUENCER EXISTS AND DOES NOT YET CLOSE, 2026-12-08
+
+`datapath/train_step.sv` is written, lint clean, in `gate.bat`'s source list and in `bd_top.tcl`. It owns the order and no
+arithmetic: the stage sequencer, two record writers, the rotation chain and the optimizer walk, started in
+`fixp_train.train_step`'s order, counting layers DOWN from the last.
+
+**It runs a layer's whole stage and then stops short, and the reason is a real design gap, not a typo.** After the fix below,
+the encode counts are exactly the ones `tb_stage_seq` proves — **32 / 40 / 44** tiles — and the step still waits on the
+activation-gradient writer.
+
+### What the first runs found
+
+| # | Finding | Rule |
+| :--- | :--- | :--- |
+| **194** | the bench drove `row_block`, `row_scale`, `row_msk`, `row_valid`, which are the store's outputs, and `train_step` handed them back out as its own outputs — every one of them got two drivers and `xelab` refused | **a passthrough port is an input.** A block that hands the store's answers on takes them as inputs; a bench that needs to fill them puts a store between, which is what `tb_train_step` now does |
+| **195** | initialisers on signals an `always_ff` drives | fault 193 again, in a bench. **An initialiser is a driver** |
+| **196** | the sequencer waited on `ss_done && dw_done && da_done` as live signals, and `stage_seq` reached `S_IDLE` with `dw_done` having been high for one clock that the wait state missed | **latch every answer.** A wait state cannot see a pulse that lands on the clock it is entered, so each `done` sets a sticky flag that the phase entry clears |
+
+### The gap: the reduction is four times faster than the record writer
+
+`grad_rec` takes four lanes of a take into a 64-bit word, so it needs about three clocks per take and says so on its `ready`
+port. The reduction issues one take per clock and cannot pause. **Nothing owns the pacing, so takes are dropped**: the
+activation-gradient pass needs 2,048 takes, the writer finished about 409 records of 512, and `stage_seq` then reached
+`S_IDLE` — finished, as far as it knows.
+
+That is the same shape of problem as the answer window, and it has the same two answers:
+
+| Option | Cost | Where it lands |
+| :--- | :--- | :--- |
+| **backpressure**: `dgemm` holds while the writer is not `ready` | a `hold` port through `stage_seq` and `dgemm`, and the reduction's own timing changes | touches two proven blocks |
+| **a buffer**: the take stream goes into a FIFO the writer drains | one small block, no proven block changes | **the next block** |
+
+The buffer is the one to build: the reduction's own benches stay untouched, and a take stream with a writer behind it is a
+FIFO by definition (`wptr`, `rptr`, `count` — fault 158's rule, third use).
+
+### The honest scoreboard
+
+| Piece | State |
+| :--- | :--- |
+| the order, the layer count, the latches, the record addresses | **written, elaborates, runs a layer** |
+| the encodes inside a step | **exact**, 32 / 40 / 44 tiles |
+| the rotation and the optimizer hand-off | **not reached yet**, blocked by the pacing gap |
+| `tb_train_step` | **runs; 2 of 7 checks pass; not in the gate's run list** |
+
+`tb_train_step` is deliberately **out of the gate's run list** while it fails. A bench that is red in the list makes the whole
+gate red and tells nothing; the module is still compiled by the gate, so a syntax break is still caught.

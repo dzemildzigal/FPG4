@@ -1,0 +1,306 @@
+`timescale 1ns/1ps
+
+// train_step: one training step's order, over the blocks that are already proven.
+//
+// WHAT A STEP IS, in `fixp_train.train_step`'s own order: for each layer, from the last to the first, reduce the weight
+// gradient and the activation gradient from the tile store, write both into the layer's state record, and rotate the
+// activation gradient into the previous layer's `dz`. Then walk every tensor's record through the optimizer, once.
+//
+// THIS FILE OWNS THE ORDER AND NOTHING ELSE. It instantiates the stage sequencer, two record writers, the rotation chain and
+// the optimizer walk, and it starts them in the order the reference starts them. Every arithmetic block inside is the one
+// with its own bench; this file has no arithmetic of its own.
+//
+// WHY TWO RECORD WRITERS. The weight gradient and the activation gradient come out of the same reduction pass, in that
+// order, one take each clock. A single writer cannot serve them: it would need its `start` between the two, and the two
+// streams are not separated by a gap it can see. Two writers, each started before the pass begins and each waiting for its
+// own stream, keep both handshakes real.
+//
+// WHY THE ROTATION IS AFTER THE WRITER. `dz_chain` reads the answer window, which the activation-gradient reduction fills,
+// so the rotation for layer L cannot start until layer L's reduction is finished. The order is a dependency, not a choice.
+
+module train_step
+  import fpg4_pkg::*;
+  #(
+    parameter int unsigned NLAYER = 2,
+    parameter int unsigned BLOCK  = 16,
+    parameter int unsigned LANES  = 4,
+    parameter int unsigned DW     = 40,
+    parameter int unsigned AW     = 6,
+    parameter int unsigned BAW    = 3,
+    parameter int unsigned GAW    = 2,
+    parameter int unsigned TAW    = 10,
+    parameter int unsigned NT     = 1024,
+    parameter int unsigned GW     = 48,
+    parameter int unsigned PW     = 7,
+    parameter int unsigned RAW    = 32
+)(
+    input  logic                     clk,
+    input  logic                     clr,
+    input  logic                     start,
+
+    // ---- the layer descriptors, one entry per layer
+    input  logic signed [8:0]        p_a[NLAYER], p_z[NLAYER], p_w[NLAYER], p_g_dw[NLAYER], p_g_da[NLAYER],
+    input  logic [15:0]              n_img[NLAYER], n_feat[NLAYER], n_cls[NLAYER],
+    input  logic [15:0]              nb_a[NLAYER], ng_a[NLAYER], ng_w[NLAYER],
+    input  logic [15:0]              base_a[NLAYER], base_z[NLAYER], base_w[NLAYER],
+    input  logic [RAW-1:0]           rec_base[NLAYER], rec_stride[NLAYER],
+    input  logic [15:0]              nrec_w[NLAYER], nrec_a[NLAYER],
+    input  logic [15:0]              goff_w,          // the gradient's first word: 20 weight, 26 bias
+    input  logic [15:0]              goff_a,
+
+    // ---- the optimizer's per-layer descriptor: the point, the gradient's point, the constants
+    input  logic [31:0]              opt_nblk_w[NLAYER], opt_nblk_b[NLAYER],
+    input  logic [PW-1:0]            opt_P_w[NLAYER], opt_P_b[NLAYER],
+    input  logic [PW-1:0]            opt_pg_w[NLAYER], opt_pg_b[NLAYER],
+    input  logic signed [47:0]       opt_ct_w[NLAYER], opt_ct_b[NLAYER],
+    input  logic signed [47:0]       opt_at_w[NLAYER], opt_at_b[NLAYER],
+    output logic                     opt_w_start,
+    output logic                     opt_b_start,
+
+    // ---- the operand window, handed up to whoever fills it
+    output logic                     win_req,
+    output logic [1:0]               win_sel,
+    input  logic                     win_ack,
+    input  logic                     wn_wr_en,
+    input  logic [BAW-1:0]           wn_wr_blk,
+    input  logic [3:0]               wn_wr_img,
+    input  logic [AW-1:0]            wn_wr_pos,
+    input  logic signed [DW-1:0]     wn_wr_val,
+
+    // ---- the tile store's readback
+    input  logic [TAW-1:0]           rb_tile,
+    input  logic [3:0]               rb_bank,
+    input  logic                     rb_en,
+    // THE STORE ANSWERS, so these are inputs. A block that hands the store's answers back out as its own outputs shares
+    // every one of them with the store, and two module outputs on one net is a design that will not elaborate (fault 194).
+    input  payload_t                 row_block[BLOCK],
+    input  scale_t                   row_scale,
+    input  logic [BLOCK-1:0]         row_msk,
+    input  logic                     row_valid,
+
+    // ---- the answer window: the reduction's activation-gradient takes go out, the rotation's reads come in
+    output logic                     an_wr_en,
+    output logic [3:0]               an_wr_img,
+    output logic [3:0]               an_wr_f0,
+    output logic signed [GW-1:0]     an_wr_v[LANES],
+    output logic                     an_col_en,
+    output logic [BAW-1:0]           an_col_blk,
+    output logic [AW-1:0]            an_col_pos,
+    input  logic signed [GW-1:0]     an_col_vec[BLOCK],
+    input  logic                     an_col_valid,
+
+    // ---- the stored rectifier mask
+    output logic                     mk_en,
+    output logic [15:0]              mk_tile,
+    output logic [3:0]               mk_bank,
+    input  logic [BLOCK-1:0]         mk_bits,
+    input  logic                     mk_valid,
+
+    // ---- the next layer's dz, straight from the chain
+    output logic                     dz_en,
+    output logic [15:0]              dz_img,
+    output logic [15:0]              dz_f0,
+    output logic signed [GW+3:0]     dz_v[BLOCK],
+
+    // ---- the records, on their way to DDR
+    output logic                     dwr_en,
+    output logic [RAW-1:0]           dwr_addr,
+    output logic [63:0]              dwr_data,
+
+    // ---- the optimizer, one walk per tensor
+    output logic                     opt_start,
+    output logic [31:0]              opt_nblk,
+    output logic [PW-1:0]            opt_P,
+    output logic [PW-1:0]            opt_pg,
+    output logic signed [47:0]       opt_ct,
+    output logic signed [47:0]       opt_at,
+    output logic [1:0]               opt_layer,
+    output logic                     opt_phase,
+    input  logic                     opt_w_done,
+    input  logic                     opt_b_done,
+
+    output logic [3:0]               layer_q,
+    output logic [31:0]              clocks,
+    output logic                     busy,
+    output logic                     done
+);
+
+    // TWO BITS PER PHASE: nought idle, one the stage, two the rotation, three the optimizer.
+    typedef enum logic [3:0] {S_IDLE, S_STAGE, S_STAGE_W, S_ROT, S_ROT_W, S_NEXT, S_OPT, S_OPT_W, S_DONE} state_e;
+    state_e st = S_IDLE;
+
+    logic [3:0]  lay;              // the layer this step is on, counted DOWN from NLAYER-1
+    logic [31:0] clk_q;
+
+    // ---- the stage sequencer
+    logic        ss_busy, ss_done;
+    logic        ss_dw_take, ss_da_take;
+    logic [15:0] ss_dw_m, ss_dw_n0, ss_da_m, ss_da_n0;
+    logic signed [GW-1:0] ss_dw_acc[LANES], ss_da_acc[LANES];
+    logic [31:0] tiles_a, tiles_z, tiles_w, ss_clocks;
+
+    // ---- the two record writers
+    logic                 dw_rdy, dw_busy, dw_done, dw_wr_en;
+    logic [RAW-1:0]       dw_wr_addr;
+    logic [63:0]          dw_wr_data;
+    logic [15:0]          dw_rec;
+    logic [3:0]           dw_beat;
+    logic [LANES*GW-1:0]  dw_lane_g;
+    logic                 da_rdy, da_busy, da_done, da_wr_en;
+    logic [RAW-1:0]       da_wr_addr;
+    logic [63:0]          da_wr_data;
+    logic [15:0]          da_rec;
+    logic [3:0]           da_beat;
+    logic [LANES*GW-1:0]  da_lane_g;
+
+    // ---- the rotation
+    logic        ch_busy, ch_done;
+    logic [3:0]  ch_blk;
+
+    // ---- the optimizer
+    logic        ts_busy, ts_done;
+
+    localparam int unsigned OW = GW + 4;
+
+    // EVERY ANSWER IS LATCHED, because `done` is one clock. A wait state that reads the live signal misses an answer that
+    // lands on the clock the state is entered, and a step then waits forever on a block that has already finished
+    // (fault 175: `done` is a level, not a pulse — so a caller that cannot see the level takes the edge instead).
+    logic ss_ok, dw_ok, da_ok, ch_ok, ts_ok;
+    logic [3:0] st_q;
+
+    // The latch clears when a phase is ENTERED, so each phase starts from a clean slate and the FSM never touches these.
+    always_ff @(posedge clk) begin
+        st_q <= st;
+        if (clr || start) begin
+            ss_ok <= 1'b0; dw_ok <= 1'b0; da_ok <= 1'b0; ch_ok <= 1'b0; ts_ok <= 1'b0;
+        end else begin
+            if (st == S_STAGE && st_q != S_STAGE) begin ss_ok <= 1'b0; dw_ok <= 1'b0; da_ok <= 1'b0; end
+            if (st == S_ROT   && st_q != S_ROT)   ch_ok <= 1'b0;
+            if (st == S_OPT   && st_q != S_OPT)   ts_ok <= 1'b0;
+            if (ss_done) ss_ok <= 1'b1;
+            if (dw_done) dw_ok <= 1'b1;
+            if (da_done) da_ok <= 1'b1;
+            if (ch_done) ch_ok <= 1'b1;
+            if (ts_done) ts_ok <= 1'b1;
+        end
+    end
+
+    // The activation gradient's record area begins after the weight gradient's, because one layer's weight part is
+    // `nrec_w` records of a fixed stride. This is ADR-049's layout in words.
+    function automatic [RAW-1:0] after_w(input [RAW-1:0] s, input [15:0] n);
+        after_w = s * RAW'(n);
+    endfunction
+
+    // THE REDUCTION'S TAKES, gathered into the writer's four-lane shape.
+    always_comb begin
+        dw_lane_g = '0;
+        da_lane_g = '0;
+        for (int l = 0; l < LANES; l++) begin
+            dw_lane_g[l*GW +: GW] = ss_dw_acc[l];
+            da_lane_g[l*GW +: GW] = ss_da_acc[l];
+        end
+    end
+
+    stage_seq #(.BLOCK(BLOCK), .LANES(LANES), .DW(DW), .AW(AW), .BAW(BAW), .GAW(GAW), .TAW(TAW), .NT(NT), .GW(GW))
+    u_stage (
+        .clk(clk), .clr(clr), .start(st == S_STAGE),
+        .p_a(p_a[lay]), .p_z(p_z[lay]), .p_w(p_w[lay]), .p_g_dw(p_g_dw[lay]), .p_g_da(p_g_da[lay]),
+        .n_img(n_img[lay]), .n_feat(n_feat[lay]), .n_cls(n_cls[lay]),
+        .nb_a(nb_a[lay]), .ng_a(ng_a[lay]), .ng_w(ng_w[lay]),
+        .base_a(base_a[lay]), .base_z(base_z[lay]), .base_w(base_w[lay]),
+        .busy(ss_busy), .done(ss_done),
+        .win_req(win_req), .win_sel(win_sel), .win_ack(win_ack),
+        .wn_wr_en(wn_wr_en), .wn_wr_blk(wn_wr_blk), .wn_wr_img(wn_wr_img), .wn_wr_pos(wn_wr_pos), .wn_wr_val(wn_wr_val),
+        .dw_take(ss_dw_take), .dw_m(ss_dw_m), .dw_n0(ss_dw_n0), .dw_acc(ss_dw_acc),
+        .da_take(ss_da_take), .da_m(ss_da_m), .da_n0(ss_da_n0), .da_acc(ss_da_acc),
+        .rb_tile(rb_tile), .rb_bank(rb_bank), .rb_en(rb_en),
+        .row_block(row_block), .row_scale(row_scale), .row_msk(row_msk), .row_valid(row_valid),
+        .tiles_a(tiles_a), .tiles_z(tiles_z), .tiles_w(tiles_w), .clocks(ss_clocks));
+
+    // THE WEIGHT GRADIENT: one take is four values of one record, and the record is sixteen rows of one column.
+    grad_rec #(.N(16), .GW(GW), .AW(RAW), .LANES(LANES)) u_dw (
+        .clk(clk), .clr(clr),
+        .start(st == S_STAGE),
+        .base(rec_base[lay]), .stride(rec_stride[lay]), .nrec(nrec_w[lay]), .goff(goff_w),
+        .vld(ss_dw_take), .lane_g(dw_lane_g),
+        .wr_en(dw_wr_en), .wr_addr(dw_wr_addr), .wr_data(dw_wr_data),
+        .dbg_rec(dw_rec), .dbg_beat(dw_beat), .ready(dw_rdy), .busy(dw_busy), .done(dw_done));
+
+    // THE ACTIVATION GRADIENT: the same writer, its own record layout, and the answer window takes the same values.
+    grad_rec #(.N(16), .GW(GW), .AW(RAW), .LANES(LANES)) u_da (
+        .clk(clk), .clr(clr),
+        .start(st == S_STAGE),
+        .base(rec_base[lay] + after_w(rec_stride[lay], nrec_w[lay])), .stride(rec_stride[lay]),
+        .nrec(nrec_a[lay]), .goff(goff_a),
+        .vld(ss_da_take), .lane_g(da_lane_g),
+        .wr_en(da_wr_en), .wr_addr(da_wr_addr), .wr_data(da_wr_data),
+        .dbg_rec(da_rec), .dbg_beat(da_beat), .ready(da_rdy), .busy(da_busy), .done(da_done));
+
+    // THE ANSWER WINDOW'S WRITE PORT IS THE REDUCTION'S OTHER CONSUMER: four features of one image, one take each clock.
+    assign an_wr_en  = ss_da_take;
+    assign an_wr_img = ss_da_m[3:0];
+    assign an_wr_f0  = ss_da_n0[3:0];
+    always_comb begin
+        for (int l = 0; l < LANES; l++) an_wr_v[l] = ss_da_acc[l];
+    end
+
+    dz_chain #(.BLOCK(BLOCK), .LANES(LANES), .W(GW), .OW(OW), .GW(GW), .AW(AW), .BAW(BAW)) u_chain (
+        .clk(clk), .clr(clr), .start(st == S_ROT),
+        .nb_img(nb_a[lay]), .ngrp(16'(n_feat[lay] / BLOCK)), .base_a(base_a[lay]), .ng_a(ng_a[lay]),
+        .busy(ch_busy), .done(ch_done),
+        .an_col_en(an_col_en), .an_col_blk(an_col_blk), .an_col_pos(an_col_pos),
+        .an_col_vec(an_col_vec), .an_col_valid(an_col_valid),
+        .mk_en(mk_en), .mk_tile(mk_tile), .mk_bank(mk_bank), .mk_bits(mk_bits), .mk_valid(mk_valid),
+        .out_en(dz_en), .out_img(dz_img), .out_f0(dz_f0), .out_v(dz_v),
+        .ntake_q(), .clocks());
+
+    // THE OPTIMIZER WALK, over every layer's records.
+    train_seq #(.NLAYER(NLAYER), .PW(PW), .AW(48)) u_opt (
+        .clk(clk), .clr(clr), .start(st == S_OPT),
+        .nblk_w(opt_nblk_w), .nblk_b(opt_nblk_b),
+        .P_w(opt_P_w), .pg_w(opt_pg_w), .P_b(opt_P_b), .pg_b(opt_pg_b),
+        .ct_w(opt_ct_w), .at_w(opt_at_w), .ct_b(opt_ct_b), .at_b(opt_at_b),
+        .w_start(opt_w_start), .b_start(opt_b_start),
+        .nblk_o(opt_nblk), .P_o(opt_P), .pg_o(opt_pg), .ct_o(opt_ct), .at_o(opt_at),
+        .w_done(opt_w_done), .b_done(opt_b_done),
+        .layer_o(opt_layer), .phase_o(opt_phase), .busy(ts_busy), .done(ts_done));
+
+    // THE RECORD WRITERS SHARE ONE DDR PORT. Only one of them is live at a time, because the weight stream finishes before
+    // the activation stream starts, so the mux follows the stream that is live and needs no arbitration.
+    assign dwr_en   = (st == S_STAGE || st == S_STAGE_W) ? (da_wr_en ? da_wr_en : dw_wr_en) : 1'b0;
+    assign dwr_addr = da_wr_en ? da_wr_addr : dw_wr_addr;
+    assign dwr_data = da_wr_en ? da_wr_data : dw_wr_data;
+
+    assign layer_q = lay;
+    assign busy    = (st != S_IDLE) && (st != S_DONE);
+    assign done    = (st == S_DONE);
+
+    always_ff @(posedge clk) begin
+        if (clr) clk_q <= '0;
+        else if (busy) clk_q <= clk_q + 32'd1;
+    end
+
+    always_ff @(posedge clk) begin
+        if (clr) st <= S_IDLE;
+        else
+            case (st)
+                S_IDLE:  if (start) begin lay <= 4'(NLAYER - 1); st <= S_STAGE; end
+                // THE STAGE IS DONE WHEN THE REDUCTION AND BOTH WRITERS ARE. A writer that is still flushing at take 1,024
+                // has records left, and a step that leaves them unwritten writes the next layer over the top of them.
+                S_STAGE: st <= S_STAGE_W;
+                S_STAGE_W: if (ss_ok && dw_ok && da_ok) st <= S_ROT;
+                // THE LAST LAYER HAS NO LAYER BELOW IT, so its gradient has nowhere to go.
+                S_ROT:   st <= (lay == 4'd0) ? S_NEXT : S_ROT_W;
+                S_ROT_W: if (ch_ok) st <= S_NEXT;
+                S_NEXT:  if (lay == 4'd0) st <= S_OPT;
+                         else begin lay <= lay - 4'd1; st <= S_STAGE; end
+                S_OPT:   st <= S_OPT_W;
+                S_OPT_W: if (ts_ok) st <= S_DONE;
+                S_DONE:  if (!start) st <= S_IDLE;
+                default: st <= S_IDLE;
+            endcase
+    end
+
+    assign clocks = clk_q;
+
+endmodule
