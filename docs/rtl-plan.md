@@ -7906,13 +7906,30 @@ NOTE reduction: 128 images by 64 features, one block, 20480 clocks
 eight**, and the remaining 384 records were never produced — the zero answers are unwritten array slots, not wrong
 arithmetic. `n_m` was given as 128 and `n_b` as 1.
 
-The next three things to read, in this order:
+### The three reads, done, and what they ruled out
 
-1. `dgemm`'s row loop: does it bound the row count by `n_m` or by `n_m` divided by the number of reduction blocks? With
-   `n_b = 1` the row loop may be sharing a counter with the block loop.
-2. What `r_m` means at `take`: a single row, or the first row of the record. The dW bench never showed this because there
-   `n_b = 8`.
-3. `da_addr`'s `z_tile` for `a_m` above 31: whether the image block is `a_m >> 4` or `a_b`.
+| Read | Answer | Verdict |
+| :--- | :--- | :--- |
+| `dgemm`'s row loop | `m_q` advances by one and stops at `nm_q`; the exit is `m_q + 1 >= nm_q` | the machine runs all **2,048** element sets. `take 511` was mid-run, not the end. **`dgemm` is not at fault** |
+| what `r_m` means at `take` | `r_m = rm_q` = one row, latched with `rn_q` | my gather was right; the zero answers are the machine's own zeros |
+| `da_addr`'s `z_tile` | `base_z + (a_m >> 4)*ng_z + a_b`, and `z_pos = a_m & 15` | correct for all 128 images |
+
+So the reduction is complete and correct in shape, and the operands it fed the lanes were zero. The feed monitor says exactly which
+half:
+
+```
+NOTE feed m 0 n0 0: ia 0 0 0 0 sc_a 86 | iw 14 6 2 2 sc_w 113
+```
+
+**The column read returns the right tile's scale, 86, and sixteen zero payloads.** The weight copy on the quad read is correct in
+both payload and scale, and `tb_tile_bank16` proves the column port itself with 268,843 checks over 220 tiles. So the store is
+sound and the fault is in what `da_feeder` asks the column port for under `ahead` — nibble, tile or timing.
+
+### The next step, exactly
+
+`tb_da_feeder` alone, in the `tb_lane_feeder` pattern: fill a `tile_bank16` by hand with known codes, drive `dgemm` through
+`da_feeder`, and print the transport — the tile, the nibble and the sixteen payloads the lane saw, for the first four element
+sets. That separates the feeder from the handshake in one run. `tb_encode_da` then reuses whatever it finds.
 
 ### Fault
 

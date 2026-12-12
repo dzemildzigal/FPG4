@@ -148,7 +148,15 @@ module tb_encode_da
     logic [47:0] got[IMAX][FMAX];
 
     // THE TRANSPORT, PRINTED (fault 159)
-    int wr_seen = 0, sc_seen = 0;
+    int wr_seen = 0, sc_seen = 0, fd_seen = 0;
+    always @(posedge clk) begin
+        if (feed === 1'b1 && (int'(a_m) < 8 || (int'(a_m) >= 32 && int'(a_m) < 40)) && fd_seen < 8) begin
+            fd_seen <= fd_seen + 1;
+            $display("NOTE feed m %0d n0 %0d: ia %0d %0d %0d %0d sc_a %0d | iw %0d %0d %0d %0d sc_w %0d",
+                     int'(a_m), int'(a_n0), int'(ia[0][0]), int'(ia[0][1]), int'(ia[0][2]), int'(ia[0][3]),
+                     int'(sc_a[0]), int'(iw[0][0]), int'(iw[0][1]), int'(iw[0][2]), int'(iw[0][3]), int'(sc_w[0]));
+        end
+    end
     always @(posedge clk) begin
         if (tw_en === 1'b1 && wr_seen < 4) begin
             wr_seen <= wr_seen + 1;
@@ -309,7 +317,13 @@ module tb_encode_da
         end
         checks += 2;
         if (dg_done !== 1'b1) begin fails++; $display("FAIL: the reduction never finished"); end
-        $display("NOTE reduction: %0d images by %0d features, one block, %0d clocks", cRows, cCols, waited);
+        $display("NOTE reduction: %0d images by %0d features, one block, %0d clocks, %0d takes, expected %0d",
+                 cRows, cCols, waited, ntake, cRows * (cCols / LANES));
+        if (ntake !== cRows * (cCols / LANES)) begin
+            fails++;
+            $display("FAIL: the reduction took %0d element sets and its own shape needs %0d",
+                     ntake, cRows * (cCols / LANES));
+        end
 
         // ---- 4. the answer
         for (int i = 0; i < cRows; i++) begin
