@@ -7239,3 +7239,24 @@ a memory output. A weight block costs **66 clocks**: 61 of arithmetic and five o
 | **150** | `wr_mm[i] <= l_mm_o[i]` — `wr_mm` is a **packed record**, so the index selects **one bit** and truncates sixteen bits into it. Element nought got a zero, every later element stayed unknown, and the whole tensor failed | **a packed record takes an element slice `[i*W +: W]`, never an index.** Grep `\[\w+\] <=` on any packed array |
 | **151** | the bench's `same()` used `==`, so an unknown comparison read as **false** and `!same(...)` read as **false** too — every unknown element silently **passed** | a comparison in a bench uses `===`. `==` on an unknown answers unknown, and `if (unknown)` takes the else branch: the check disappears |
 | **152** | the bench read the fixture in **file order** and stored it in **record order**, so the gradient went into the store-code slot and the codes into the gradient's. The loop ran on a gradient of zeros and ones for half the tensor | a fixture with two orderings gets one written down at both ends. The bench now names the slot for each file field |
+
+## 5.111 THE WALK'S TWO SPARE CLOCKS, AND ONE CANDIDATE WITHDRAWN, 2026-12-08
+
+### Withdrawn before it was written
+
+I proposed skipping a block whose `dw` is nought. **It is not bit-exact.** A skipped block would skip the store's
+re-encode, the error, and the injection, and all three are only provably unchanged if `encode(decode(codes))` returns
+the same codes and the error is nought — which nobody has shown, and which the encoder's scale search does not promise.
+`train_step` does that work on every block. The saving is real and the rule forbids it. **Withdrawn.**
+
+### Taken: the record arrives while the loop runs
+
+`step_walk` cost 66 clocks a weight block: 61 of arithmetic and five of walk. The memory has sixty-one clocks to answer a
+record that is not needed until those sixty-one clocks have passed, so the address goes out **during** the previous
+block's loop.
+
+`66 -> 63` clocks a weight block, `24 -> 22` a bias block. A whole step: **228,312 -> 217,926 clocks, 2.27 ms at 96 MHz.**
+
+| # | Fault | Rule |
+| :--- | :--- | :--- |
+| **153** | the address advanced in the **same** clock the loop latched, so the loop read the **next** block's record. Block nought passed and every block after it was wrong by one — the first block is always right when a pointer is one ahead | a pointer that feeds a latch moves **after** the latch, never with it. If the first element passes and the rest are shifted, suspect the pointer, not the arithmetic |

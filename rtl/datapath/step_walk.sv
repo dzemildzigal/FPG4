@@ -71,12 +71,12 @@ module step_walk
     output logic                 done
   );
 
-    typedef enum logic [2:0] {S_IDLE, S_RD, S_LOAD, S_WAIT, S_WR, S_LAST} state_t;
+    typedef enum logic [2:0] {S_IDLE, S_RD, S_LOAD, S_FIRE, S_PF, S_WAIT, S_LAST} state_t;
     state_t st;
 
     logic [PW-1:0]        P_q, pg_q;
     logic signed [AW-1:0] ct_q, at_q;
-    logic [31:0]          addr_q, last_q, walked_q;
+    logic [31:0]          addr_q, last_q, walked_q, pf_q;
     logic                 took;
 
     // unpacked forms of the incoming record
@@ -127,6 +127,7 @@ module step_walk
             rd_addr  <= '0;
             wr_addr  <= '0;
             addr_q   <= '0;
+            pf_q     <= '0;
             last_q   <= '0;
             walked_q <= '0;
             l_start  <= 1'b0;
@@ -155,38 +156,43 @@ module step_walk
             case (st)
                 S_IDLE: begin
                     if (start) begin
-                        P_q     <= P;
-                        pg_q    <= pg;
-                        ct_q    <= ct;
-                        at_q    <= at_in;
-                        last_q  <= nblk;
-                        addr_q  <= '0;
+                        P_q      <= P;
+                        pg_q     <= pg;
+                        ct_q     <= ct;
+                        at_q     <= at_in;
+                        last_q   <= nblk;
+                        addr_q   <= '0;
+                        pf_q     <= 32'd1;
                         walked_q <= '0;
-                        st      <= S_RD;
+                        took     <= 1'b0;
+                        st       <= S_RD;
                     end
                 end
-                // one address out; the record comes back on the next clock
                 S_RD: begin
-                    rd_addr <= addr_q;
+                    rd_addr <= '0;
                     rd_en   <= 1'b1;
                     st      <= S_LOAD;
                 end
-                // THE RECORD LANDS HERE. The memory answered during `S_RD`, and the register that holds it is
-                // written at the end of this clock, so firing the loop in this state would feed it the PREVIOUS
-                // block - which is exactly what the first run of this bench saw: every second moment unknown,
-                // because the register that held block nought was never written.
                 S_LOAD: begin
+                    st <= S_FIRE;
+                end
+                // FIRE AND PREFETCH ARE TWO STATES, AND THAT IS THE WHOLE POINT. Both in one clock advances the
+                // address on the same edge the loop latches, so the loop reads the NEXT block's record: block nought
+                // passed and every block after it was wrong by one.
+                S_FIRE: begin
+                    l_start <= 1'b1;
+                    took    <= 1'b1;
+                    st      <= S_PF;
+                end
+                S_PF: begin
+                    if (pf_q < last_q) begin
+                        rd_addr <= pf_q;
+                        rd_en   <= 1'b1;
+                        pf_q    <= pf_q + 32'd1;
+                    end
                     st <= S_WAIT;
                 end
-                // THE RECORD LANDS HERE. The memory answered during `S_RD` and the register that holds it is written
-                // at the end of this clock, so firing the loop in `S_LOAD` would feed it the PREVIOUS block. The first
-                // run of this bench did exactly that: every second moment came back unknown, because the register
-                // that held block nought had never been written when block nought's loop started.
                 S_WAIT: begin
-                    if (!took) begin
-                        l_start <= 1'b1;
-                        took    <= 1'b1;
-                    end
                     if (l_done) begin
                         wr_addr <= addr_q;
                         for (int i = 0; i < N; i++) begin
@@ -207,15 +213,13 @@ module step_walk
                         inj_o    <= inj_o + 16'(l_inj);
                         walked_q <= walked_q + 32'd1;
                         took     <= 1'b0;
-                        st       <= S_WR;
-                    end
-                end
-                S_WR: begin
-                    wr_en <= 1'b1;
-                    if (addr_q + 32'd1 >= last_q) st <= S_LAST;
-                    else begin
-                        addr_q <= addr_q + 32'd1;
-                        st     <= S_RD;
+                        wr_en    <= 1'b1;
+                        if (addr_q + 32'd1 >= last_q) begin
+                            st <= S_LAST;
+                        end else begin
+                            addr_q <= addr_q + 32'd1;
+                            st     <= S_FIRE;
+                        end
                     end
                 end
                 S_LAST: begin
