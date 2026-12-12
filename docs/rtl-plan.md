@@ -8534,3 +8534,35 @@ the block being changed.
 | **`train_top`** | **training, in the gate, 89,842 clocks for two layers** |
 | the switch | `mode`: `start & mode` gates the sequencer, one bit, no state shared |
 | the bitstream | **not rebuilt**: `train_top` is in `bd_top.tcl`, so the next build carries both |
+
+## 5.140 SYNTHESIS OF THE WHOLE TREE, AND THE ONE THING BETWEEN `train_top` AND THE BOARD, 2026-12-08
+
+`SYN AREA fwd_top lut 8426 ff 7097 dsp 0 bram 32` — **`SYN DONE`**, with all 86 sources read, including `train_top`,
+`ans_store`, `train_step`, `stage_seq`, `rot_mask` and `dz_chain`. **0 DSP**, which is the rule.
+
+### What that number is, and what it is not
+
+It is `fwd_top`'s area, and `fwd_top` **does not instantiate `train_top`**. The training blocks are read and elaborated as
+unused modules, so the synthesiser drops them. The area above is the inference pipeline plus the shared numbering blocks.
+
+**So the training pipeline is not in the bitstream yet, and there is a second reason it could not run if it were:**
+
+| Missing piece | Why it stops a board run |
+| :--- | :--- |
+| an instantiation in the block design | `bd_top.tcl` reads `train_top.sv` but nothing instantiates it, so no logic reaches the fabric |
+| **an AXI register map** | `train_top`'s inputs are **arrays**: `p_a[3]`, `n_img[3]`, `rec_base[3]` and nine more like them, plus `goff_*`, twelve optimizer fields per layer and the mode bit. The host has no way to write any of them, because there is no slave port |
+
+The first is one line in `fwd_top`. The second is a block: a register file with one address per layer field, the way
+`axil_regs` serves the inference pipeline, and it is the whole reason a pipeline can be green in simulation and dead on the
+board.
+
+### The order to close it
+
+1. `axil_regs` gains the training window: layer count, then `NLAYER` records of twelve fields each, then `goff_w`, `goff_a`,
+   the optimizer constants, and the mode bit
+2. `fwd_top` instantiates `train_top` beside `fwd_engine`, both gated by the mode bit, and muxes the DDR port
+3. one build, then one step on the board with the records read back over DMA (ADR-049's layout, 32 words a record)
+
+**Until step 3 prints a record the host wrote and the fabric read, every training number in this document is simulation.**
+That is not a weakness of the block benches — they are exact against `fixp_train` — but it is the truth about the board, and
+it is stated here so no later reader has to guess which claims came from hardware.
