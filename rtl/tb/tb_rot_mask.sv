@@ -120,6 +120,7 @@ module tb_rot_mask
         .clk(clk), .clr(clr), .start(start), .f_base(f_base), .base_a(base_a), .ng_a(ng_a), .img_base(img_base),
         .busy(busy), .done(done),
         .aw_en(aw_en), .aw_img(aw_img), .aw_f0(aw_f0), .aw_v(aw_v),
+        .aw_row_en(1'b0), .aw_row_f(4'd0), .aw_row_v('{default: '0}),
         .mk_en(mk_en), .mk_tile(mk_tile), .mk_bank(mk_bank), .mk_bits(mk_bits), .mk_valid(mk_valid),
         .out_en(out_en), .out_img(out_img), .out_f0(out_f0), .out_v(out_v),
         .groups(groups), .clocks(clocks));

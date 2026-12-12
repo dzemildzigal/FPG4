@@ -8205,3 +8205,56 @@ constant *written* with a width that cannot hold it. Both are zeros that look li
 **The training datapath is complete block by block.** What remains is not a block: it is the step sequencer that calls
 `stage_seq` three times, `rot_mask` per layer, and `opt_seq` once per tensor, and a bench that runs one whole step against
 `fixp_train.train_step`.
+
+## 5.134 THE GRADIENT BECOMES THE NEXT LAYER'S `dz`, 2026-12-08
+
+`PASS: dz_chain 128 images by 64 features from 2048 takes, the next layer's gradient operand, 8194 checks, 0 failures`, **79 benches**.
+
+`backward_fp4` carries a layer's activation gradient into the previous layer with two lines. Both are now in fabric and the
+result is compared against the reference's own `np.where(z > 0, da, 0)` for all 8,192 values.
+
+```
+da, pa2 = rot_bwd(da), pa2 - 2                  `rot_mask`, one 16 by 16 block at a time
+dz      = where(caches[i-1]["z"] > 0, da, 0)    the stored mask, applied where the butterfly lands
+```
+
+### Why the answers go through a window
+
+`dgemm` cannot pause in the middle of a run, and the rotation takes sixteen clocks per block. So the reduction's takes are
+written into an **answer window** — the same `grad_window` block the encoder reads, `DW` bits wide — during the activation
+gradient pass, and `dz_chain` reads them back afterwards. A read is sixteen **images** at one feature, which is one bank of
+`ans_block16` filled in a clock through the new **row write**: sixteen banks, sixteen entries, two write shapes, one block.
+
+| Shape | Who produces it | How the block takes it |
+| :--- | :--- | :--- |
+| four features of one image | the reduction, four lanes a clock | `wr_en` with `wr_f0` and `wr_img` |
+| sixteen images of one feature | the answer window, one read | `wr_row_en` with `wr_row_f` |
+
+The two are the same 256 values. A block that can only be filled one way cannot be filled from a window.
+
+### The faults
+
+| # | Fault | Rule |
+| :--- | :--- | :--- |
+| **193** | `aw_row_en` and `aw_row_f` were declared with initialisers **and** driven by `assign`, and `xelab` refused the design: a variable cannot be both continuously and procedurally assigned | **an initialiser is a driver.** A signal that an `assign` drives gets no initial value, and the reset branch is where its first value comes from |
+
+Fault 191 came back a second time, this time in `dz_chain`: the window is registered, so the answer arriving after a read
+belongs to the feature asked for on the **previous** clock, and filing it under the current `k_q` labelled every bank one
+feature late. The tests caught it as a permutation of features, and the fix is the one the rule already names: **latch the
+request and file the answer under the latch.** Two occurrences in one stretch is the rule working as intended — the second
+one cost a single run because the first one had named it.
+
+### The whole backward half, end to end
+
+| Step | Block | Evidence |
+| :--- | :--- | :--- |
+| tile the activation, the gradient and the weight copy | `tile_encode` | 11,528 + 11,653 + 11,461 checks |
+| reduce along the images and along the classes | `dgemm` + both feeders + `stage_seq` | 8,967 checks |
+| collect the answers transposed | `ans_block16` | 1,072 checks |
+| rotate and rectify | `rot_mask` | 24,582 checks |
+| hand the result to the next layer | **`dz_chain`** | **8,194 checks** |
+| the optimizer over the whole step | `train_state` | 441,744 checks |
+| a whole three-layer arithmetic step | `step_full` | 206,420 checks |
+
+**Nothing in the backward pass is missing now.** The step sequencer that calls these in order is the last block, and every
+call it makes has a bench at the join.

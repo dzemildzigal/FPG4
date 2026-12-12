@@ -52,6 +52,11 @@ module rot_mask
     input  logic [3:0]           aw_f0,
     input  logic signed [GW-1:0] aw_v[LANES],
 
+    // THE ROW WRITE, sixteen images of one feature, for a caller that reads its answers out of a window
+    input  logic                 aw_row_en,
+    input  logic [3:0]           aw_row_f,
+    input  logic signed [GW-1:0] aw_row_v[BLOCK],
+
     // THE MASK, READ FROM THE STORE: one feature's sixteen bits at one image block
     output logic                 mk_en,
     output logic [15:0]          mk_tile,
@@ -84,6 +89,7 @@ module rot_mask
     ans_block16 #(.BLOCK(BLOCK), .LANES(LANES), .AW(W)) u_ans (
         .clk(clk), .clr(clr),
         .wr_en(aws_en), .wr_img(aw_img), .wr_f0(aw_f0), .wr_v(aw_v),
+        .wr_row_en(aw_row_en & ~busy), .wr_row_f(aw_row_f), .wr_row_v(aw_row_v),
         .rd_en(ans_rd_en), .rd_img(ans_rd_img), .rd_vec(ans_vec), .rd_valid(ans_valid),
         .n_written());
 

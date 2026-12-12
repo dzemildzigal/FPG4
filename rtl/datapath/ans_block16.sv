@@ -38,6 +38,13 @@ module ans_block16
     input  logic [3:0]               wr_f0,           // the first feature of this write group
     input  logic signed [AW-1:0]     wr_v[LANES],
 
+    // THE ROW WRITE: sixteen images of ONE feature in a single clock. The reduction hands over four features of one image
+    // per clock and an answer window hands over sixteen images of one feature; the two are the same 256 values, so a block
+    // that can only be filled one way cannot be filled from a window.
+    input  logic                     wr_row_en,
+    input  logic [3:0]               wr_row_f,
+    input  logic signed [AW-1:0]     wr_row_v[BLOCK],
+
     input  logic                     rd_en,
     input  logic [3:0]               rd_img,
     output logic signed [AW-1:0]     rd_vec[BLOCK],
@@ -59,6 +66,9 @@ module ans_block16
         end else if (wr_en) begin
             for (int l = 0; l < LANES; l++) bank[4'(wr_f0 + 4'(l))][wr_img] <= wr_v[l];
             cnt_q <= cnt_q + 32'(LANES);
+        end else if (wr_row_en) begin
+            for (int i = 0; i < BLOCK; i++) bank[wr_row_f][i] <= wr_row_v[i];
+            cnt_q <= cnt_q + 32'(BLOCK);
         end
     end
 
