@@ -7960,3 +7960,52 @@ every port named, 80 modules`.
 | :--- | :--- | :--- |
 | **184** | `opt_engine`'s header wrote `) (` where every other module writes `)(`, and the parity check has no commas to spare | **a checker's spelling is part of the source contract.** When a tool's rule is a literal, the code obeys the literal, because the alternative is a check that reports faults that are not there |
 | **185** | the report of `INSTANCES PASS` was three commits stale | **rerun the parity checks in the same breath as the claim.** A check whose last run is not in this session's log is not evidence |
+
+## 5.129 BOTH GRADIENTS COME OUT OF THE STORE, 2026-12-08
+
+`PASS: encode_da encoded 144 stores into 12 tiles and reduced 128x64, 11461 checks, 0 failures`, **73 benches**.
+
+The activation gradient `dA = dZ W^T` now runs the whole way in fabric: `tile_encode` writes the gradient (8 tiles at
+point 38) and the weight copy **transposed** (4 tiles at point 32) into `tile_bank16`, the bench reads all twelve tiles
+back, and `da_addr` + `da_feeder` drive the store's column read and quad read into `dgemm`, which answers 128 images by
+64 features in **2,048 element sets and 20,480 clocks**.
+
+| Gradient | Path through the store | Checks |
+| :--- | :--- | :--- |
+| `dW = A^T dZ` | row read (activation) + quad read (gradient) | 11,653 |
+| `dA = dZ W^T` | **column read** (gradient) + quad read (weight, transposed) | **11,461** |
+
+The column read is the one that makes `dA` cheap: `dZ[i][sixteen classes]` is sixteen banks' nibble `i`, so the operand
+that looks like a transpose is a **different port of the same tile** (ADR-024). Nothing is copied and nothing is rotated.
+
+### THE FAULT, and the two hypotheses that were not it
+
+| # | Fault | Rule |
+| :--- | :--- | :--- |
+| **186** | the bench's answer array was declared `[128][64]` while its index is `(row/16)*cols + col`, which needs `[512][16]`. Every write past index 127 was dropped, so `dA[32..127]` compared against slots that were never written and read zero | **an array is as large as its INDEX SPACE, not as its shape.** A two-dimensional answer with a record-structured index needs `records × block`, and the two numbers must be printed by the bench before it sorts a single value |
+| **187** | two runs were spent proving the *store* broken when it was answering real zeros: image nought's `dZ` codes for classes nought to three are zero because the network predicts it correctly, and `int'()` printed the value as `0` either way | **a zero is not an unknown, and an integer cast hides the difference.** Print `%h` when the question is zero-or-X, and choose the sample rows from the reference: a row whose answer is known to be non-zero is the first row to print |
+
+The sequence of evidence, because it is the useful part:
+
+1. The reduction ran all 2,048 element sets (printed), so `dgemm` was complete — the earlier "stopped at 31 rows" reading was
+   my misread of a mid-run sample.
+2. `r_m` is one row, and `da_addr`'s `z_tile` is `base_z + (a_m>>4)*ng_z + a_b` — both correct for 128 images.
+3. The feed monitor showed `sc_a 86` (the right tile's scale) with `ia` zero, which looked like a broken column read.
+4. Raw hex showed the zero was **real**, not unknown: `col 0 0 0 0 row0 1`.
+5. The contiguous suffix of zero answers — 32 onward, exactly two blocks of sixteen times sixty-four — pointed at the
+   answer array's bound, and that was the whole fault.
+
+**A contiguous suffix of failures in a bench is a bound, not an arithmetic fault.** An arithmetic fault does not respect a
+power-of-two boundary.
+
+### What the gradient half is now
+
+| Stage | Bench | State |
+| :--- | :--- | :--- |
+| encoder → store, both operands, both orientations | `encode_dw`, `encode_da` | green |
+| store → lanes, row + quad read (`dW`) | `lane_feeder`, `encode_dw` | green |
+| store → lanes, column + quad read (`dA`) | `encode_da` | green |
+| the reduction, four lanes | `dgemm`, `grad_walk` | green |
+| the gradient into the record, the record into the optimizer | `grad_rec`, `opt_seq`, `train_state` | green |
+| the rotation `rot_bwd` and the rectifier | `hadamard16`, `relu` | arithmetic green, **sequencing open** |
+| one sequencer over the whole layer | — | **the remaining work** |

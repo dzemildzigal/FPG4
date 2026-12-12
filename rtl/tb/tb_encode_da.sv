@@ -144,19 +144,17 @@ module tb_encode_da
         .a_m(a_m), .a_n0(a_n0), .a_b(a_b), .ahead(ahead),
         .r_m(r_m), .r_n0(r_n0), .acc(acc), .take(take));
 
+    // THE ANSWER ARRAY IS AS LARGE AS THE ANSWER, AND THE ANSWER IS (ROWS/16) BY COLUMNS, NOT ROWS BY COLUMNS. A record
+    // holds sixteen images of one column, so 128 images and 64 features are 512 records of sixteen, not 128 rows.
+    // Declaring it 128 by 64 dropped every write past index 127, which is why images 32 onward compared against slots
+    // that were never written and read zero while Python said -3600 (docs/rtl-plan.md, fault 186).
+    localparam int NREC = (IMAX / BLOCK) * FMAX;
     int checks = 0, fails = 0, ntake = 0;
-    logic [47:0] got[IMAX][FMAX];
+    logic [47:0] got[NREC][BLOCK];
 
-    // THE TRANSPORT, PRINTED (fault 159)
-    int wr_seen = 0, sc_seen = 0, fd_seen = 0;
-    always @(posedge clk) begin
-        if (feed === 1'b1 && (int'(a_m) < 8 || (int'(a_m) >= 32 && int'(a_m) < 40)) && fd_seen < 8) begin
-            fd_seen <= fd_seen + 1;
-            $display("NOTE feed m %0d n0 %0d: ia %0d %0d %0d %0d sc_a %0d | iw %0d %0d %0d %0d sc_w %0d",
-                     int'(a_m), int'(a_n0), int'(ia[0][0]), int'(ia[0][1]), int'(ia[0][2]), int'(ia[0][3]),
-                     int'(sc_a[0]), int'(iw[0][0]), int'(iw[0][1]), int'(iw[0][2]), int'(iw[0][3]), int'(sc_w[0]));
-        end
-    end
+    // THE TRANSPORT, PRINTED (fault 159): the first four records the encoder wrote and the four scales that came with
+    // them. A bench that prints only the verdict costs a run per hypothesis; this pair ended the hunt for fault 186.
+    int wr_seen = 0, sc_seen = 0;
     always @(posedge clk) begin
         if (tw_en === 1'b1 && wr_seen < 4) begin
             wr_seen <= wr_seen + 1;
