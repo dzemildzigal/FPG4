@@ -7260,3 +7260,30 @@ block's loop.
 | # | Fault | Rule |
 | :--- | :--- | :--- |
 | **153** | the address advanced in the **same** clock the loop latched, so the loop read the **next** block's record. Block nought passed and every block after it was wrong by one — the first block is always right when a pointer is one ahead | a pointer that feeds a latch moves **after** the latch, never with it. If the first element passes and the rest are shifted, suspect the pointer, not the arithmetic |
+
+## 5.112 `train_seq`: THE ORDER OF THE SIX WALKS, 2026-12-08
+
+`PASS: train_seq 6 walks in order, 44 checks, 0 failures`, in the gate, **62 benches**.
+
+`train_step` finishes a layer before it starts the next one, and inside a layer it moves the **weight first and the bias
+second**:
+
+    layer 0: weight, bias    layer 1: weight, bias    layer 2: weight, bias
+
+Not all the weights and then all the biases. The two walks are two `step_walk` instances because a weight keeps its
+momentum at sixteen bits and a bias at forty; `train_seq` says which one runs and with which descriptor.
+
+**It carries nothing.** The block count, the point, the gradient point, the Adam clock and the step size are descriptor
+fields the host wrote (ADR-048). The module moves them to the walk that is running and holds the order. A sequencer that
+carried arithmetic would be a second place for a bias to hide, and the descriptor is already the contract.
+
+**The phase is latched, not combinational** (§5.77): `P_o`, `pg_o`, `ct_o`, `at_o` change only when a walk starts, so a
+running walk never sees the next one's numbers.
+
+**The bench is directed and says why**: this module has no arithmetic to compare against Python. What can be wrong is the
+order and the routing, so six descriptors carry a recognisable number each, the two walks are stubs that record what they
+were started with, and the bench compares the recorded sequence value by value. The stubs own their own `done`, so no
+bench drives a port the module drives.
+
+Forty-six clocks for three layers with stubs that answer in four and five clocks — the sequence costs nothing worth
+counting against a step's two hundred and eighteen thousand.
