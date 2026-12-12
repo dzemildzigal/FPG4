@@ -7824,3 +7824,55 @@ tile**. Nothing is copied, nothing is rotated, and the bench's addresses are the
 
 The remaining work is one sequencer (`docs/train_seq_plan.md`), and the pieces it drives now each have a bench at the
 join rather than an array standing in for a memory.
+
+## 5.127 THE ENCODER FILLS THE STORE, AND THE STORE MAKES THE GRADIENT, 2026-12-08
+
+`PASS: encode_dw encoded 128 stores into 40 tiles and reduced 64x12, 11653 checks, 0 failures`, **72 benches**.
+
+One layer's whole weight stage, in the order `fixp_train.backward_fp4` runs it: `tile_encode` takes the sixteen integers
+of a tile, chooses the scale, rounds the payloads and pushes sixteen records and one scale through its own write port into
+`tile_bank16`; the bench reads every tile back; the same `lane_feeder` and `dgemm` reduce what the encoder wrote; the
+answer is Python's gradient. `tb_lane_feeder` proved the read side with the records written by hand. This proves the write
+side, so the store's two ends are now both driven by the machine's own blocks.
+
+| Operand | Shape | Point | Tiles | Clocks |
+| :--- | :--- | :--- | :--- | :--- |
+| A | 128 images by 64 features | 42 | 32 | 8,383 |
+| dZ | 128 images by 16 classes | 38 | 8 | 2,095 |
+| dW | 64 features by 12 classes | 58 | 48 records | 4,352 |
+
+The reference's own numbers, from `python/encode_dw_vectors.py`: it calls `forward_fp4`, `softmax_ce_int`, `fit_bits`,
+`encode_tiles` and `block_gemm`, and writes what they returned. Nothing in the fixture re-derives arithmetic.
+
+### THE THREE FAULTS, and every one of them was in the bench
+
+| # | Fault | Rule |
+| :--- | :--- | :--- |
+| **180** | the readback asked for `codes[row][col]` at bank `row` and element `col`; the encoder stores **bank = column, payload = row** | **a store's bank is the tensor's column and its payload is the row.** That is not an accident of the encoder: it is the same choice the lanes need, because a lane wants one feature or class across sixteen images |
+| **181** | the bench answered `win_vec` and `win_valid` combinationally from the request, and the encoder samples them a clock later | **a port with a `valid` one clock after its request is not a combinational port.** Mirror the memory the block is proven against, not the convenient behaviour |
+| **182** | `int` held A's integers; they reach 2^37 | **a fixture is as large as its container**, and the container is chosen from the largest value in the file, not from habit. Third occurrence (faults 106, 172) |
+
+### How the three were found, in order, and what it cost
+
+The first two runs printed only wrong codes and the same wrong codes both times, because two benches were wrong at once.
+So the third run added a monitor on the write port and a print of the readback's own scale code. The two lines
+
+```
+NOTE scale 0: tile 0 code 153
+NOTE readback tile 0 bank 0: scale 153 codes 12 15 11 14
+```
+
+settled the store and the readback in one run and pointed at the container. **A bench that prints the transport and the
+verdict together ends the guessing in one run; a bench that prints only the verdict costs a run per hypothesis.**
+
+### What this closes
+
+| Stage of `docs/train_seq_plan.md` | State |
+| :--- | :--- |
+| the tile store, written by the encoder | **closed here** |
+| the tile store, read by the lanes | closed in §5.126 |
+| the reduction, four lanes, eight blocks | closed in §5.123 and here |
+| the record and the optimizer | closed in §5.118 to §5.121 |
+| a whole three-layer step | closed in §5.125 |
+| `dA = dZ W^T`, rotation, rectifier | arithmetic gated; **not sequenced** |
+| the one sequencer over all of it | **the remaining work** |
