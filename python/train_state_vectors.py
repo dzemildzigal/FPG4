@@ -17,6 +17,8 @@ import os
 import sys
 
 import numpy as np
+import block_gemm as BG
+import pathlib
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import fixp
@@ -67,6 +69,20 @@ def main():
     opt += [F.new_state(F.bias_column(lay["b"]).shape[0], 1) for lay in store]
     clock = F.AdamClock()
     rngs = {"back": np.random.default_rng([7, 1]), "store": np.random.default_rng([7, 9])}
+    # EVERY REDUCTION THE STEP MAKES, RECORDED. The gradient the optimizer reads out of a record and the gradient the
+    # reduction produces are the same numbers only if one run produced both, so this file writes both: the state, and
+    # layer one's dW in the walk's own format. Two fixtures from two draws would agree in shape and disagree in digits.
+    calls = []
+    _real_gemm = BG.block_gemm
+
+    def _rec_gemm(a_codes, sa, w_codes, sw, p_exp, fmt="UE6M2", trace=False):
+        out = _real_gemm(a_codes, sa, w_codes, sw, p_exp, fmt, trace)
+        calls.append(dict(a=np.array(a_codes), sa=np.array(sa), w=np.array(w_codes),
+                          sw=np.array(sw), p=int(p_exp), acc=np.array(out[0])))
+        return out
+
+    BG.block_gemm = _rec_gemm
+    F.block_gemm.block_gemm = _rec_gemm
     for nm in FUNCS:
         setattr(F, nm, hooks[nm])
     try:
@@ -77,6 +93,8 @@ def main():
     finally:
         for nm in FUNCS:
             setattr(F, nm, reals[nm])
+        BG.block_gemm = _real_gemm
+        F.block_gemm.block_gemm = _real_gemm
 
     lines = []
     total = 0
@@ -124,6 +142,59 @@ def main():
             total += nb * C
             print("layer %d %-6s %3d x %3d ->%5d records, P %d" % (layer, kind, R, C, nb * C, P))
     open(OUT, "w").write("\n".join(lines) + "\n")
+
+    # ---- layer one's dW, in the walk's format, from THIS run
+    g_want = np.asarray(rec["m_ema"][2][0][2], dtype=np.int64)      # layer 1 weight is index 2 (2*layer + 0)
+    Mw, Nw = g_want.shape
+    # A GROUP IS A CONTIGUOUS RUN, NOT A SHARED SHAPE. Two tensors of the same shape at the same point are two groups, and
+    # a dictionary keyed by shape merges them: 64 columns became 128 and nothing matched. The run is what the reference
+    # made, in the order it made it.
+    pick, stitched = None, None
+    for i0 in range(len(calls)):
+        acc, run = calls[i0]["acc"], [calls[i0]]
+        j = i0
+        while acc.shape[1] < Nw and j + 1 < len(calls):
+            if calls[j + 1]["acc"].shape[0] != Mw or calls[j + 1]["acc"].shape[1] != calls[i0]["acc"].shape[1]:
+                break                      # a run is one tensor's column groups and nothing else
+            j += 1
+            run.append(calls[j])
+            acc = np.concatenate([c["acc"] for c in run], axis=1)
+        if acc.shape[1] != Nw or run[0]["a"].shape[0] != Mw:
+            continue
+        if np.array_equal(acc[:, :Nw], g_want):
+            pick, stitched = run, acc
+            break
+    if pick is None:
+        found = False
+        for i0 in range(len(calls)):
+            if calls[i0]["acc"].shape == (Mw, Nw):
+                acc = calls[i0]["acc"]
+                for sh in range(0, 8):
+                    if np.array_equal(np.asarray(acc, dtype=np.int64) >> sh, g_want):
+                        print("GRAD_JOIN the record holds the reduction shifted down by %d" % sh)
+                        found = True
+                if not found:
+                    print("GRAD_JOIN mismatch: %s against %s" % (acc[0, :4].tolist(), g_want[0, :4].tolist()))
+                    found = True
+        raise SystemExit("no contiguous run of reductions reproduces the gradient the optimizer saw")
+    Kw, nbw, pw = pick[0]["a"].shape[1], pick[0]["sa"].shape[1], pick[0]["p"]
+    aw = np.concatenate([c["a"] for c in pick], axis=1)
+    saw = np.concatenate([c["sa"] for c in pick], axis=1)
+    ww, sww = pick[0]["w"], pick[0]["sw"]
+    gl = ["%d %d %d %d %d" % (Mw, Kw, Nw, nbw, pw)]
+    for m in range(Mw): gl.append(" ".join(str(int(v)) for v in aw[m]))
+    for m in range(Mw): gl.append(" ".join(str(int(v)) for v in saw[m]))
+    for k in range(Kw): gl.append(" ".join(str(int(v)) for v in ww[k]))
+    for b in range(nbw): gl.append(" ".join(str(int(v)) for v in sww[b]))
+    for m in range(Mw): gl.append(" ".join(str(int(v)) for v in stitched[m]))
+    nblkw = Mw // 16
+    rw = np.zeros((nblkw * Nw, 16), dtype=np.int64)
+    for b in range(nblkw):
+        for n in range(Nw):
+            rw[b * Nw + n] = stitched[b * 16:(b + 1) * 16, n]
+    for r in range(rw.shape[0]): gl.append(" ".join(str(int(v)) for v in rw[r]))
+    pathlib.Path(OUT.replace("vec_ts_%d.txt" % BATCH, "vec_gw1_%d.txt" % BATCH)).write_text("\n".join(gl) + "\n")
+    print('GRAD_JOIN layer one dW, %d records, equals the gradient the optimizer saw' % rw.shape[0])
     print("TRAIN_STATE_VECTORS batch %d: %d records, %d lines, wrote %s" % (BATCH, total, len(lines), OUT))
     return 0
 

@@ -7682,3 +7682,48 @@ may be negative is a bug.
 | the optimizer | proven for all six tensors at four batch sizes |
 | `dA`, `db`, the loss gradient `dZ` | proven block by block, **not sequenced into a walk** |
 | one step end to end | **not done**: the gradient half is proven for one tensor, the optimizer for all six |
+
+## 5.124 ONE LAYER'S WHOLE TRAINING STEP, 2026-12-08
+
+`PASS: step_layer reduction, record and optimizer, 256 records, 15366 checks, 0 failures`, 70 benches.
+
+The three machines run in one simulation and the memory afterwards is Python's weight tensor after `train_step`:
+
+| Stage | What runs | Measured |
+| :--- | :--- | :--- |
+| the reduction | `dgemm` over 8 batches of 16, four lanes at a time | 8,192 feeds, 1,024 element sets |
+| the record | `grad_rec`, sixteen values into twelve words at ADR-049's offset | 14 clocks |
+| the optimizer | `opt_seq`: `rec_buf`, `optim_loop`, Adam, point step, store, injection | 32,854 clocks |
+| **the step** | | **256 records, every word Python's** |
+
+### The join is verified in the generator, not assumed
+
+`train_state_vectors.py` writes both fixtures — the state of every record and layer one's dW in the walk's format — and
+**checks that the reduction's answer equals the gradient the optimizer saw before writing either**. Two fixtures from two
+draws agree in shape and disagree in every digit, and every check downstream would then measure the difference between two
+random draws. The check found two things:
+
+1. Layer one's dW is **one call** of the reference, not several column groups.
+2. A group keyed by shape **merges two tensors**: layer one's dW and another 64-column tensor share M, K, blocks and point,
+   so the group held 128 columns and nothing matched. A group is a **contiguous run** in call order.
+
+### The fault
+
+| # | Fault | Rule |
+| :--- | :--- | :--- |
+| **174** | `place(baseword, off, ...)` added a **word** index to a **bit** offset before dividing by sixty-four, so every element landed at a sixteenth of its address and the record filled with single bits | **a word index and a bit offset are different quantities.** Two counters that look alike get different names and different units — fault 157's rule, in a bench |
+
+The dump that found it printed the record word by word with both sides, and the DUT's words read `0x10`, `0x80`,
+`0002000000000000`: **a sparse word is a bit offset used as an address**, and that is now something to look for rather
+than to reason about.
+
+### What is now provable end to end, and what is not
+
+| Claim | Evidence |
+| :--- | :--- |
+| a logit is Python's, on hardware | 120,000 of 120,000, 96.73 % on the MNIST test set |
+| the optimizer is Python's, all six tensors, four batch sizes | `train_state`, 441,744 checks |
+| a gradient tensor is Python's, out of the reduction | `grad_walk`, 8,195 checks |
+| **one layer's step is Python's, start to finish** | **`step_layer`, 15,366 checks** |
+| a whole three-layer step | **missing**: two more layers' walk fixtures |
+| `dA`, `dZ`, `db` sequenced | **missing**: gated block by block |
