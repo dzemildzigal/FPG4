@@ -8055,3 +8055,56 @@ integer already is.
 The probe is `python/mask_probe.py` in spirit — three lines of `fixp_train` and one comparison — and the rule it adds is the
 reason the probe exists at all: **measure the boundary case before choosing the cheap path.** `P` became a measured field for
 the same reason (ADR-048).
+
+## 5.131 THE MASK STORE, SPECIFIED TO THE LINE, 2026-12-08
+
+§5.130 decided the rectifier's mask is stored, because 602 values a batch differ otherwise. This section says where, in the
+blocks as they stand, so the increment starts with no reading to do.
+
+### `rtl/encoder/tile_encode.sv` — six lines
+
+The encoder already runs **two passes**: `S_AMAX` scans sixteen columns to find the tile's maximum, and `S_COL` walks them
+again to encode. `S_COL` reads the window one column per two clocks (`phi` low asks, `phi` high uses the answer), so **one
+window read is exactly one record**: sixteen images at one position, which is the record's sixteen payloads. The write
+happens later, at `S_WRITE`, from `enc_p` through `tw_block` (line 163: `assign tw_en = (st == S_WRITE);`, line 172:
+`for (int i = 0; i < BLOCK; i++) tw_block[i] = enc_p[i];`).
+
+So the mask needs **one register and no buffer**:
+
+| Add | Where |
+| :--- | :--- |
+| `logic [15:0] enc_msk_q;` | beside `enc_p` |
+| `enc_msk_q[i] <= (win_vec[i] > 0);` for i in 0..15 | on the `S_COL` read, the same condition that asserts `enc_start` |
+| `output logic tw_msk_en, output logic [15:0] tw_msk;` | port list, beside `tw_sc_en` / `tw_sc_code` |
+| `assign tw_msk_en = (st == S_WRITE); assign tw_msk = enc_msk_q;` | with the other assigns |
+
+`(win_vec[i] > 0)` is the reference's condition exactly: positive **and** not zero, which a sign bit alone is not.
+
+### `rtl/memory/tile_bank16.sv` — one array and one port
+
+| Add | Where |
+| :--- | :--- |
+| `logic [15:0] msk_mem [16][NT];` | beside `bank_mem` and `tile_sc` |
+| `input logic [15:0] wr_msk;` written with `if (wr_en) msk_mem[wr_bank][wr_tile] <= wr_msk;` | the write block, line 101 |
+| `output logic [15:0] row_msk;` with `row_msk_q <= msk_mem[row_bank][row_tile];` | beside `row_q`, line 115 |
+
+The rectifier reads the **previous layer's activation tile** at bank = the feature and wants the mask of sixteen images,
+which is `row_msk` as it stands: bit `i` is image `i`. Nothing else is needed, because the gradient's records already
+carry the same sixteen images in the same order.
+
+### What the two benches must check
+
+| Bench | New check |
+| :--- | :--- |
+| `tb_tile_encode` | for every record written, `tw_msk[i]` equals `vint[...] > 0` of the integers the bench loaded — 256 bits per tile, 40 tiles |
+| `tb_tile_bank16` | `row_msk` round-trips a written mask for every bank of every tile, including all-ones, all-zeros and a single bit |
+
+**A mask is not a payload and must be checked as a mask**: all-ones and all-zeros both pass a careless bitwise test, so the
+fixture must include a record where exactly one bit is set (fault 164's rule, applied to a new field: the first record with
+data is the first test).
+
+### Then the two blocks between this and the sequencer
+
+1. the 16 by 16 answer buffer, so `hadamard16` sees sixteen **features** of one image while the records hold sixteen images
+   of one feature — a buffer with sixteen writes and sixteen column reads, no arithmetic
+2. `stage_seq`, one layer backwards, whose order is `backward_fp4`'s, extracted in §5.127
