@@ -88,6 +88,20 @@ module tb_stage_seq
 
     int checks = 0, fails = 0, ndw = 0, nda = 0, nwr = 0, nfeed = 0;
     int nacc = 0;
+    // THE EIGHT BLOCK SUMS OF ELEMENT (0,0), the number the reference's own trace prints. `S` is the raw payload dot
+    // product of one block, before any shift, so equal `S` values mean the operands are right and only the point is wrong.
+    function automatic int dec4(input logic [3:0] c);
+        return (c >= 4'd8) ? (int'(c) - 16) : int'(c);
+    endfunction
+    int nS = 0;
+    always @(posedge clk) begin
+        if (dut.fs_lane_valid && dut.mode_w === 1'b1 && nS < 8) begin
+            automatic int acc = 0;
+            for (int i = 0; i < 16; i++) acc += dec4(dut.fs_ia[0][i]) * dec4(dut.fs_iw[0][i]);
+            $display("REC S kb%0d = %0d   (sc_a %0d sc_w %0d)", nS, acc, int'(dut.fs_sca[0]), int'(dut.fs_scw[0]));
+            nS = nS + 1;
+        end
+    end
     int nfir = 0;
     logic [31:0] q_rd_a;
     always @(posedge clk) begin

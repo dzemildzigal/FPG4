@@ -9041,3 +9041,40 @@ reference dW[0][0] = 43200
 differ, the pairing is wrong and the recorder already shows how to find where.
 
 That is the whole remaining gap: eight numbers, one comparison.
+
+## 5.153 THE BENCH'S OWN PROBES WERE LYING, AND WHAT PROVES IT, 2026-12-08
+
+Three numbers, from the same fixture and the same element:
+
+| Source | value |
+| :--- | ---: |
+| hand dot product of the two records the store holds (feature 0, class 0, block 0) | **630** |
+| the reference trace's `S` for block 0 | **288** |
+| the RTL's `S`, computed in the bench from `fs_ia[0]` and `fs_iw[0]` at the fire | **6** |
+
+**All three differ, so at most one of them is the quantity any of us thinks it is.** The hand product is computed from the two
+records the store demonstrably holds, and the store's contents were verified digit for digit against `encode_tiles`. So:
+
+1. the reference trace's `S` is **not** the per-lane raw dot product of element (0,0) — its arrays are per output tile and
+   `np.asarray(...).flat[0]` does not index the element I assumed;
+2. the RTL's `S` is **not** the operands the lane actually multiplied — `fs_ia` and `fs_iw` are the memory's OUTPUT REGISTERS,
+   which advance every clock, so a `$display` fired on `fs_lane_valid` reads the block coming in, not the block being added.
+
+### The rule this adds
+
+**A bench must never sample a live datapath register to learn what a pipeline consumed.** Every probe in this investigation
+that sampled `fs_ia`, `fs_iw`, `fs_sca` or `fs_blk_w` from outside was reading a register that moves once per clock, and two of
+those readings sent me after a mirrored plane that did not exist and a nibble order that was already correct.
+
+**The correct probe captures the operands at the fire, inside the block that fires them**, where the block index and the data
+are aligned by construction: `forward_seq` holds `f_kb`, `f_n0`, `f_m` and `f_off` for exactly this reason, and it already
+travels with the answer through `addr_pipe`.
+
+### What that means for the join
+
+Everything measured structurally is right: the store's records, the scales, the address of each image block, the encoder's
+axis assignment, one code per tile reaching all sixteen banks. **The remaining question is one number — the raw dot product
+the lane sees for block 0 — and it can only be read from inside `forward_seq`.**
+
+The change is three registers: latch `ia[0]`, `iw[0]` and `f_kb` on the fire into a debug port, and the bench prints them.
+That is the next gate, and it cannot lie.
