@@ -9120,3 +9120,49 @@ can be settled from the file alone:
 Whichever quadruples reproduce 43200 **are** element (0,0), by definition, because the file's answer was computed from exactly
 them. No reference script, no bench, no clock: one arithmetic search over data the file already holds. Then the RTL is compared
 against those quadruples and the difference has nowhere to hide.
+
+## 5.155 THE FAULT IS THE GRADIENT ENCODE, AND THE ENGINE IS PROVEN, 2026-12-08
+
+### The decode, which was my error and not the hardware's
+
+The payload code is **sign magnitude with a table, not two's complement**:
+
+```python
+MAG = np.array(intmodel.MAG)          # {0, 1, 2, 3, 4, 6, 8, 12}
+mag = MAG[c & 7];  value = -mag if (c >> 3) else mag
+```
+
+So code **15 is minus twelve**, and code 14 is minus eight. Every probe in this bench read them as two's complement, so
+code 15 became minus one. **Three numbers — 630, 288 and 6 — were three different wrong decodes of the same record.** With the
+real table the RTL's block sum for element (0,0), block 0 is **288**, which is the reference's own number, digit for digit.
+
+### What is now proven end to end on the activation side
+
+| Item | RTL | reference |
+| :--- | :--- | :--- |
+| A codes, image block 0 | `-4 -12 -3 -8 -6 -2 -8 -3 -8 -12 -8 -8 -6 -8 -4 -6` | the same |
+| A codes, image block 1 | `-6 -4 -8 -3 -6 -3 -8 -4 -4 -12 -3 -4 -4 -3 -4 -2` | the same |
+| tile scales, blocks 0 to 7 | 153 154 151 154 154 153 153 152 | the same |
+| block sum S, block 0 | **288** | **288** |
+
+**Address arithmetic, store content, scales and the block product are correct on the activation side.**
+
+### What is wrong: the gradient record, from block 1 onward
+
+| | dz codes for block 1 |
+| :--- | :--- |
+| RTL reads | `0 0 15 0 12 15 0 0 0 0 0 15 0 0 15 0` |
+| reference | `0 0 0 0 0 0 0 6 7 15 0 0 15 0 0 0` |
+
+So the `dz` tiles hold the wrong records. A is right and dz is not, and both go through the same encoder with the same window,
+which leaves exactly two differences:
+
+1. **dz's `n_groups` is one** and its `n_blocks` is eight, while A's are four and eight. If the encoder's `fg_q` and `blk_q`
+   assignment depends on `n_groups`, the tile index for dz is `base + blk`, and any confusion sends the record one group away.
+2. **the dz fill order** in `fill_Z`: `wn_wr_blk = b`, `wn_wr_img = i`, `wn_wr_pos = p`, against `fill_A`'s `wn_wr_pos = p`
+   over sixty four positions.
+
+The next test is three lines: dump the window's sixteen integers for `(blk = 1, pos = 0)` and compare with the reference's
+`dZp[16..31][0]`. If they differ, the fill order is the fault. If they match, the encoder's tile index for dz is.
+
+**The engine is not the fault. The gradient going into it is.**

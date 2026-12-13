@@ -90,10 +90,33 @@ module tb_stage_seq
     int nacc = 0;
     // THE EIGHT BLOCK SUMS OF ELEMENT (0,0), the number the reference's own trace prints. `S` is the raw payload dot
     // product of one block, before any shift, so equal `S` values mean the operands are right and only the point is wrong.
+    // THE PAYLOAD CODE IS SIGN MAGNITUDE WITH A TABLE, NOT TWO'S COMPLEMENT. `block_gemm.decode` is
+    // `mag = MAG[c & 7]; return -mag if (c >> 3)`, and `intmodel.MAG` is {0,1,2,3,4,6,8,12}. Code 15 is minus twelve,
+    // not minus one. Reading it as two's complement is what made every probe in this bench disagree with the reference.
     function automatic int dec4(input logic [3:0] c);
-        return (c >= 4'd8) ? (int'(c) - 16) : int'(c);
+        automatic int mag[0:7] = '{0, 1, 2, 3, 4, 6, 8, 12};
+        int m = mag[c[2:0]];
+        return c[3] ? -m : m;
     endfunction
     int nS = 0;
+    // PER ELEMENT: how many fires, how many closing markers and how many accumulator writes. Eight fires and one write is
+    // the contract; a marker that fires more than once clears the accumulator inside the element.
+    int e_fire = 0, e_last = 0, e_we = 0, e_elems = 0;
+    always @(posedge clk) begin
+        if (!dut.clr && dut.mode_w === 1'b1) begin
+            if (dut.fs_lane_valid) e_fire = e_fire + 1;
+            if (dut.fs_lane_last)  e_last = e_last + 1;
+            if (dut.fs_acc_we) begin
+                e_we = e_we + 1;
+                if (e_elems < 4) begin
+                    $display("ELEM %0d: fires %0d markers %0d writes %0d -> addr %0d value %0d",
+                             e_elems, e_fire, e_last, e_we, int'(dut.fs_acc_addr), longint'($signed(dut.as_wdata[0])));
+                    e_elems = e_elems + 1;
+                end
+                e_fire = 0; e_last = 0;
+            end
+        end
+    end
     always @(posedge clk) begin
         if (dut.fs_lane_valid && dut.mode_w === 1'b1 && nS < 8) begin
             automatic int acc = 0;
