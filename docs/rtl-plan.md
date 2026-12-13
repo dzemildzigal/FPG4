@@ -8728,3 +8728,34 @@ So on the activation side there is nothing to swap. Only the **weight** side doe
 **The transpose is one wiring choice in the encoder (which 16 values form a record), one address split in the store, and
 two stride numbers in the walker.** No copy, no second store, no second engine. That is what was asked for, and three of
 the four pieces are already measured.
+
+## 5.145 THE STORE'S FIVE PORT WALK, AND THE 5252 CHECKS THAT HOLD IT, 2026-12-08
+
+`tile_bank16` gained the port `forward_seq` needs: **five blocks in one clock, addressed by ONE number.**
+
+| Port | Address | Reads |
+| :--- | :--- | :--- |
+| activation | `fl_addr_a = tile*16 + bank` | one block of sixteen payloads, plus the tile's scale |
+| weight `k` | `fl_addr_w[k]` | one block of sixteen payloads, plus the tile's scale |
+
+`tile = addr[TAW+3:4]`, `bank = addr[3:0]`. A caller needs no notion of tiles: it computes a flat block number the way
+`forward_seq` computes `ac_base + m*kb_count + kb`.
+
+**Five reads need five copies.** Sixteen separate bank arrays give sixteen free reads when each read names a different
+bank — that is what the row, column and quad ports exploit. Five reads that may name **any** bank need five copies, and the
+copies are what turn a megabit of flip-flops into block RAM tiles. The write port writes all five, so they cannot disagree.
+
+`tb_store5`: **5,252 checks, 0 failures** — every value of four tiles read back through port 0, through ports 1 to 4 at a
+different tile, the scale of each, and the old row port as a cross check.
+
+### Two bench timing faults, neither in the store
+
+| Symptom | Cause |
+| :--- | :--- |
+| only the LAST scale was written | stimulus driven in the same delta as a clock edge, so the enable was high for zero clocks. Drive on the **negedge** |
+| `row port did not answer` four times | `row_valid` is `row_en` delayed ONE clock, so it is high for exactly one clock. Sampling two and a half clocks later read the fall of the pulse |
+
+**Rule added: a pulse that lasts one clock must be sampled one clock after it is caused, and a bench that drives on the
+posedge cannot see the difference.**
+
+**Gate: 83 benches, 0 FAIL, `GATES DONE`.**

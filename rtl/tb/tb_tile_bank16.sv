@@ -56,7 +56,8 @@ module tb_tile_bank16
         .col_en(col_en), .col_tile(col_tile), .col_nib(col_nib),
         .quad_en(quad_en), .quad_tile(quad_tile), .quad_bank(quad_bank),
         .quad_vec(quad_vec), .quad_scale(quad_scale), .quad_valid(quad_valid),
-        .col_block(col_block), .col_scale(col_scale), .col_valid(col_valid));
+        .col_block(col_block), .col_scale(col_scale), .col_valid(col_valid),
+        .fl_en(1'b0), .fl_addr_a('0), .fl_addr_w('{default:'0}), .fl_blk_a(), .fl_sc_a(), .fl_blk_w(), .fl_sc_w());
 
     // ------------------------------------------------------------------ the vectors
     int nrec = 0;

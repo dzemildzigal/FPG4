@@ -207,7 +207,8 @@ module stage_seq
         .col_en(col_en), .col_tile(TAW'(col_tile)), .col_nib(col_nib),
         .col_block(col_block), .col_scale(col_scale), .col_valid(col_valid),
         .quad_en(quad_en), .quad_tile(TAW'(quad_tile)), .quad_bank(quad_bank),
-        .quad_vec(quad_vec), .quad_scale(quad_scale), .quad_valid(quad_valid));
+        .quad_vec(quad_vec), .quad_scale(quad_scale), .quad_valid(quad_valid),
+        .fl_en(1'b0), .fl_addr_a('0), .fl_addr_w('{default:'0}), .fl_blk_a(), .fl_sc_a(), .fl_blk_w(), .fl_sc_w());
 
     // ------------------------------------------------------------------ the two feeders
     logic lf_start, df_start;

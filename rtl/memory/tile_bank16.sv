@@ -86,7 +86,23 @@ module tile_bank16
     input  logic [3:0]              quad_bank[4],
     output payload_t                quad_vec[4][BLOCK],
     output scale_t                  quad_scale,
-    output logic                    quad_valid
+    output logic                    quad_valid,
+
+    // THE FLAT WALK PORT: FIVE BLOCKS IN ONE CLOCK, ADDRESSED BY `{tile, bank}` — AND THIS IS THE PORT THAT MAKES THE
+    // STORE A BLOCK RAM. One activation and four weights arrive in the same clock, which is what `forward_seq` reads,
+    // and the address is the flat number `tile * 16 + bank` so a caller needs no notion of tiles at all.
+    //
+    // THE READS ARE FROM FIVE SEPARATE COPIES AND THERE IS NO WAY AROUND IT. The inference store (`tile_mem_bank4`) has
+    // the same five copies for the same reason. Sixteen separate arrays give sixteen free reads when each read names a
+    // DIFFERENT bank, which is what the row and quad ports exploit; five reads that may name ANY bank need five copies,
+    // and it is the copies that turn a megabit of flip-flops into block RAM tiles.
+    input  logic                    fl_en,
+    input  logic [TAW+3:0]          fl_addr_a,
+    input  logic [TAW+3:0]          fl_addr_w[4],
+    output payload_t                fl_blk_a[BLOCK],
+    output scale_t                  fl_sc_a,
+    output payload_t                fl_blk_w[4][BLOCK],
+    output scale_t                  fl_sc_w[4]
 );
 
     localparam int unsigned PW = PAYLOAD_W;                  // 4 bits per payload code
@@ -94,6 +110,17 @@ module tile_bank16
 
     // Sixteen banks, each with its own copy of the tile list. A read of all sixteen banks costs sixteen array reads
     // in one clock, which is what separate arrays give for free and one array cannot give at all.
+    // FIVE COPIES OF THE TILE LIST, ONE PER FLAT WALK PORT. The write port writes all five, so they can never disagree.
+    localparam int unsigned NFC = 5;
+    logic [RW-1:0]      flat_mem [NFC][16][NT];
+    logic [SCALE_W-1:0] flat_sc  [NFC][NT];
+
+    // READ REGISTERS: the walk port is registered, one clock of latency, exactly as `forward_seq` assumes.
+    logic [RW-1:0]      fl_a_q;
+    logic [SCALE_W-1:0] fl_a_s_q;
+    logic [RW-1:0]      fl_w_q[4];
+    logic [SCALE_W-1:0] fl_w_s_q[4];
+
     logic [RW-1:0] bank_mem [16][NT];
     logic [BLOCK-1:0] msk_mem [16][NT];
     logic [SCALE_W-1:0] tile_sc [NT];
@@ -108,8 +135,16 @@ module tile_bank16
         if (wr_en) begin
             for (int i = 0; i < BLOCK; i++) bank_mem[wr_bank][wr_tile][i*PW +: PW] <= wr_block[i];
             msk_mem[wr_bank][wr_tile] <= wr_msk;
+            // EVERY COPY TAKES THE SAME WRITE, so five copies cannot disagree. A pack of the record once, then five
+            // assignments: `flat_pack` is combinational and the five writes are the same value.
+            for (int c = 0; c < NFC; c++) begin
+                for (int i = 0; i < BLOCK; i++) flat_mem[c][wr_bank][wr_tile][i*PW +: PW] <= wr_block[i];
+            end
         end
-        if (sc_en) tile_sc[sc_tile] <= sc_code;
+        if (sc_en) begin
+            tile_sc[sc_tile] <= sc_code;
+            for (int c = 0; c < NFC; c++) flat_sc[c][sc_tile] <= sc_code;
+        end
     end
 
     // ------------------------------------------------------------------ the row read, one bank, one record
@@ -175,5 +210,35 @@ module tile_bank16
     assign col_valid  = col_v_q;
     assign quad_scale = quad_sc_q;
     assign quad_valid = quad_v_q;
+
+    // ---- THE FLAT WALK PORT. `{tile, bank}` arrives as one number and leaves as tile = addr[TAW+3:4], bank = addr[3:0].
+    always_ff @(posedge clk) begin
+        if (clr) begin
+            fl_a_q   <= '0;
+            fl_a_s_q <= '0;
+            for (int l = 0; l < 4; l++) begin
+                fl_w_q[l]   <= '0;
+                fl_w_s_q[l] <= '0;
+            end
+        end else if (fl_en) begin
+            fl_a_q   <= flat_mem[0][fl_addr_a[3:0]][fl_addr_a[TAW+3:4]];
+            fl_a_s_q <= flat_sc [0][fl_addr_a[TAW+3:4]];
+            for (int l = 0; l < 4; l++) begin
+                fl_w_q[l]   <= flat_mem[1+l][fl_addr_w[l][3:0]][fl_addr_w[l][TAW+3:4]];
+                fl_w_s_q[l] <= flat_sc [1+l][fl_addr_w[l][TAW+3:4]];
+            end
+        end
+    end
+
+    always_comb begin
+        for (int i = 0; i < BLOCK; i++) fl_blk_a[i] = payload_t'(fl_a_q[i*PW +: PW]);
+        for (int l = 0; l < 4; l++) begin
+            for (int i = 0; i < BLOCK; i++) fl_blk_w[l][i] = payload_t'(fl_w_q[l][i*PW +: PW]);
+        end
+    end
+    assign fl_sc_a   = scale_t'(fl_a_s_q);
+    for (genvar g = 0; g < 4; g++) begin : g_fl_sc
+        assign fl_sc_w[g] = scale_t'(fl_w_s_q[g]);
+    end
 
 endmodule
