@@ -615,7 +615,8 @@ module fwd_engine
     forward_seq #(.LANES(LANES), .AW(AW)) u_seq (
         .clk(clk), .clr(clr), .start(run_start), .kb_count(r_kb), .n_count(r_n), .m_count(r_m),
         .ac_base(ac_base_eff), .wc_base(r_wc_base), .rd_en(seq_rd_en),
-        .w_swap(1'b0), .w_nst_in('0),   // the inference path walks the forward strides
+        .w_swap(1'b0), .w_nst_in('0), .st_mode(1'b0), .ac_blk_st('0), .ac_row_st('0),
+        .w_blk_st('0), .w_col_st('0), .ac_grp_st('0), .w_grp_st('0),   // the inference path walks the forward strides
         .rd_addr_a(seq_rd_addr_a), .rd_addr_w(seq_rd_addr_w),
         .rd_block_a(rd_block_a), .rd_scale_a(rd_scale_a),
         .rd_block_w(rd_block_w), .rd_scale_w(rd_scale_w),

@@ -54,6 +54,22 @@ module forward_seq
     // it was, bit for bit, which is what every existing bench and the board run depend on.
     input  logic                    w_swap,    // high: the two strides are exchanged, which is the dW walk
     input  logic [AW-1:0]           w_nst_in,  // the stride of one output column when swapped: the image block count
+    // THE TRAINING MODE'S OWN STRIDES, ONE NUMBER PER ADDRESS AXIS. A tile store holds a tile's scale ONCE for its sixteen
+    // banks, so a "block of sixteen values" in that store is one BANK of one TILE and consecutive reduction blocks are
+    // sixteen flat addresses apart, not one. Four numbers express every layout this design has:
+    //   inference store   ac_blk 1, ac_row kb_count, w_blk n_count, w_col 1
+    //   training, dW      ac_blk 16, ac_row 16*img_blocks, w_blk 16, w_col 1
+    //   training, dA      ac_blk 16, ac_row 16*class_blocks, w_blk 16, w_col 1
+    input  logic                    st_mode,   // high: the four strides below are used instead of the inference ones
+    input  logic [AW-1:0]           ac_blk_st, // how far one block along the reduction axis moves the activation address
+    input  logic [AW-1:0]           ac_row_st, // how far one input row moves the activation address
+    input  logic [AW-1:0]           w_blk_st,  // how far one block along the reduction axis moves the weight address
+    input  logic [AW-1:0]           w_col_st,
+    // THE 2-D TILE STRIDES (docs/rtl-plan.md 5.146). The training store is a grid of 16x16 tiles, one scale per tile, so
+    // an element's address is `group * grp_stride + position = addr[3:0]` and the reduction block steps by ONE TILE:
+    //   element e of a 16x16 tile  ->  tile (e >> 4) * grp_stride + (e & 15) * 16 ... see the comment at the address.
+    input  logic [AW-1:0]           ac_grp_st,  // how far one group of sixteen ROWS moves the activation address
+    input  logic [AW-1:0]           w_grp_st,
 
     // the five tile memory read ports: bank 0 is the activation, banks 1 to LANES are the weights
     output logic                    rd_en,
@@ -151,6 +167,13 @@ module forward_seq
     logic [AW-1:0]         w_nst_q;
     logic [AW-1:0]         n_off;
     logic                  w_swap_q;
+    logic                  st_mode_q;
+    logic [AW-1:0]         ac_blk_st_q;
+    logic [AW-1:0]         ac_row_st_q;
+    logic [AW-1:0]         ac_grp_st_q;
+    logic [AW-1:0]         w_grp_st_q;
+    logic [AW-1:0]         ac_base_r;
+    logic [AW-1:0]         wc_base_r;
 
     // THE ELEMENT OF THE FIRE, WHICH IS NOT THE ELEMENT OF THE READ. The read runs one clock ahead of the fire, so at the
     // boundary of two output elements the block on the wires belongs to the element that is finishing. These four
@@ -193,15 +216,28 @@ module forward_seq
     // A READ IS PRESENTED ON EVERY STEP, and the memory answers next clock. The fire at a clock therefore uses the block
     // read at the clock before, which is what `ans_v` carries.
     assign rd_en     = step;
-    assign rd_addr_a = ac_row + AW'(kb);
+    // THE INFERENCE EXPRESSION IS KEPT VERBATIM. The training form is a separate branch, so no inference run can move.
+    //
+    // THE TRAINING FORM IS A 2-D TILE WALK AND IT IS ONE LINE OF WIRING. `m` is the output element and the tile holds
+    // sixteen of them side by side, so `m >> 4` picks the GROUP of sixteen and `m & 15` picks the position inside the
+    // tile's bank field; `kb` then steps a whole tile, because one tile's scale covers one block of sixteen along the
+    // reduction axis for each of its sixteen elements.
+    wire [AW-1:0] ac_2d = ac_base_r + AW'(m >> 4) * ac_grp_st_q + AW'(m & 15) + AW'(kb) * AW'(16);
+    assign rd_addr_a = st_mode_q ? ac_2d : (ac_row + AW'(kb));
 
     // ONE OUTPUT COLUMN IS `n_off` PLUS THE LANE'S OWN OFFSET. With the forward strides that is `n0 + k`; with the
     // exchanged ones it is `(n0 + k) * img_blocks`. `k * w_nst_q` is a shift and two adds of a four-wide constant, not a
     // multiply: k is nought, one, two or three.
     always_comb begin
         for (int k = 0; k < LANES; k++) begin
-            rd_addr_w[k] = w_swap_q ? (w_row + n_off + AW'(k) * w_nst_q)
-                                    : (w_row + AW'(n0) + AW'(k));
+            if (st_mode_q) begin
+                // the same 2-D form, with the output element `n0 + k` in place of the row
+                rd_addr_w[k] = wc_base_r + AW'((n0 + 8'(k)) >> 4) * w_grp_st_q
+                             + AW'((n0 + 8'(k)) & 15) + AW'(kb) * AW'(16);
+            end else begin
+                rd_addr_w[k] = w_swap_q ? (w_row + n_off + AW'(k) * w_nst_q)
+                                        : (w_row + AW'(n0) + AW'(k));
+            end
         end
     end
 
@@ -234,6 +270,13 @@ module forward_seq
             w_kst_q   <= AW'(1);
             w_nst_q   <= AW'(1);
             w_swap_q  <= 1'b0;
+            st_mode_q <= 1'b0;
+            ac_blk_st_q <= AW'(1);
+            ac_row_st_q <= AW'(1);
+            ac_grp_st_q <= AW'(1);
+            w_grp_st_q  <= AW'(1);
+            ac_base_r   <= '0;
+            wc_base_r   <= '0;
             n_off     <= '0;
             running   <= 1'b0;
             busy      <= 1'b0;
@@ -280,6 +323,15 @@ module forward_seq
                     running   <= 1'b1;
                     busy      <= 1'b1;
                     done      <= 1'b0;
+                    // THE STRIDES AND THE MODE BELONG TO THE RUN, and they were only being copied in the reset. Every run
+                    // therefore walked with the reset values: mode nought, every stride one. `tb_tile_addr` read address
+                    // 1 where the tiled form says 16 — the forward expression, with `st_mode_q` stuck at nought.
+                    st_mode_q   <= st_mode;
+                    ac_blk_st_q <= ac_blk_st;
+                    ac_grp_st_q <= ac_grp_st;
+                    w_grp_st_q  <= w_grp_st;
+                    ac_base_r   <= ac_base;
+                    wc_base_r   <= wc_base;
                     kb        <= 8'd0;
                     n0        <= 8'd0;
                     m         <= 8'd0;
@@ -299,7 +351,10 @@ module forward_seq
                 if ((kb + 8'd1) < kb_q) begin
                     kb    <= kb + 8'd1;
                     // THE FORWARD STEP IS `n_q`, VERBATIM AS IT WAS; the swapped walk steps by one block.
-                    w_row <= w_swap_q ? (w_row + AW'(1)) : (w_row + AW'(n_q));
+                    // THE BLOCK STEP: the inference walk steps by a whole output row, the swapped walk by one, the
+                    // tile store by sixteen.
+                    w_row <= st_mode_q ? (w_row + w_kst_q)
+                           : (w_swap_q ? (w_row + AW'(1)) : (w_row + AW'(n_q)));
                 end else begin
                     kb    <= 8'd0;
                     w_row <= wc_q;
@@ -314,7 +369,7 @@ module forward_seq
                         n_off <= '0;
                         if ((m + 8'd1) < m_q) begin
                             m       <= m + 8'd1;
-                            ac_row  <= ac_row + AW'(kb_q);
+                            ac_row  <= (st_mode_q ? (ac_row + ac_row_st_q) : (ac_row + AW'(kb_q)));
                             // THE SAME CLOCK AS `m`, SO THE TWO CANNOT DRIFT. `addr_c` samples them both before this
                             // edge, so the element being written uses the row it was computed in, not the next one.
                             row_off <= row_off + 16'(n_q);

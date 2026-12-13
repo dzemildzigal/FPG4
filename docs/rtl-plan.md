@@ -8796,3 +8796,39 @@ values each.
 The measurement that decides it: in the real forward pass, do the sixteen values of one bank share the tile's scale to
 within one code step? The encoder already writes one code per tile (`sc_code`), so **yes by construction** — the answer is
 that option A is already true and the bench's fixture, not the design, is the thing that disagrees.
+
+## 5.147 TWO ADDRESS FORMS: 1-D BLOCKS FORWARD, 16x16 TILES BACKWARD, 2026-12-08
+
+The engine has one walker and two address forms, and the switch between them is one bit.
+
+### The forward pass is 1-D blocking
+
+Sixteen values along the reduction axis, at consecutive addresses, one scale per sixteen values. That is the inference
+store's own shape, and its address is `ac_base + m*kb_count + kb`.
+
+### The backward pass and the update are 16x16 tiling
+
+A tile is **16 rows by 16 columns = 256 values with ONE scale**, which is what the encoder writes and what the store holds.
+So an output element `m` lives in tile `m >> 4` at position `m & 15`, and the block along the reduction axis is a whole
+tile away:
+
+```
+ac_addr(m, kb) = ac_base + (m >> 4) * ac_grp_st + (m & 15) + kb * 16
+w_addr (n, kb) = wc_base + (n >> 4) * w_grp_st + (n & 15) + kb * 16
+```
+
+`ac_grp_st` is sixteen times the number of image blocks in a feature group; `w_grp_st` the same for the weights. The
+formula is four terms of wiring: a group index, a position inside the tile, and a tile step.
+
+### The three faults it took, all in the bench or in a latch
+
+| Symptom | Cause |
+| :--- | :--- |
+| `tb_tile_addr` read address 1 where the tiled form says 16 | the strides and the mode were copied **only in the reset**; every run walked with `st_mode = 0` and every stride one |
+| `tb_bwd_walk` read **zero** on 8,062 of 9,216 elements | its `forward_seq` never got the new ports: **unconnected is `z`, not a default** (fault 165, third time) |
+| `tb_tile_addr` never finished, 0 fires, addresses all right | the lane's answer marker was tied to zero, so `forward_seq` waited for a `done` that could not come (fault 175's shape) |
+
+**Rules added:** a run's parameters are latched **at the start**, never only at the reset; and a new port on a shared module
+means **every** instantiation is edited in the same commit, benches included.
+
+**Gate: 84 benches, 0 FAIL, `GATES DONE`** — `tile_addr` 2,560 checks, `bwd_walk` 9,216, `store5` 5,252.

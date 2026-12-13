@@ -83,7 +83,10 @@ module tb_bwd_walk;
         .clk(clk), .clr(clr | clr_seq), .start(start),
         .kb_count(kb_count), .n_count(n_count), .m_count(m_count),
         .ac_base(ac_base), .wc_base(wc_base),
-        .w_swap(w_swap), .w_nst_in(w_nst_in),
+        // THE FORWARD PASS IS 1-D BLOCKING: every stride here is the inference path's own, and `st_mode` is low. A port
+        // left unconnected is `z` and not a default (fault 165), and this bench read zeros for that reason.
+        .w_swap(w_swap), .w_nst_in(w_nst_in), .st_mode(1'b0),
+        .ac_blk_st('0), .ac_row_st('0), .w_blk_st('0), .w_col_st('0), .ac_grp_st('0), .w_grp_st('0),
         .rd_en(rd_en), .rd_addr_a(rd_addr_a), .rd_addr_w(rd_addr_w),
         .rd_block_a(rd_block_a), .rd_scale_a(rd_scale_a),
         .rd_block_w(rd_block_w), .rd_scale_w(rd_scale_w),
