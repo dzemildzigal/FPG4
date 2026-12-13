@@ -146,7 +146,7 @@ module stage_seq
     scale_t            fs_sc_w[LANES];
     logic [7:0]        fs_kb, fs_n, dg_m;
     logic signed [8:0] fs_p;
-    logic [FAW-1:0]    fs_ac_base, fs_wc_base, fs_grp_a, fs_grp_w, fs_acc_addr;
+    logic [FAW-1:0]    fs_ac_base, fs_wc_base, fs_acc_addr, fs_ka, fs_kw;
     logic              fs_acc_we, fs_acc_last, fs_lane_clr, fs_lane_valid, fs_lane_last;
     payload_t          fs_ia[LANES][BLOCK], fs_iw[LANES][BLOCK];
     scale_t            fs_sca[LANES], fs_scw[LANES];
@@ -203,13 +203,7 @@ module stage_seq
     tile_bank16 #(.NT(NT), .TAW(TAW)) u_store (
         .clk(clk), .clr(clr),
         .wr_en(tw_en), .wr_tile(tw_tile), .wr_bank(tw_bank), .wr_block(tw_block), .wr_msk(tw_msk),
-        // A AND W ARE MIRRORED, dz IS NOT. The shared operand of dW is A and of dA is W, and each must be stored with
-        // its SIXTEEN IMAGES along the record; dz is already stored that way, with sixteen classes.
-        // THE PER-LANE OPERAND IS THE ONE THAT NEEDS THE TRANSPOSE: dz for dW (its record runs along images, and dW is
-        // per class) and W for dA (its record runs along features, and dA is per feature).
-        .wr_mir_en(1'b0), .wr_mir_tile('0),
-        .sc_en(tw_sc_en), .sc_tile(tw_tile), .sc_code(tw_sc),
-        .sc_mir_en(1'b0), .sc_mir_tile('0),
+        .sc_en(tw_sc_en), .sc_tile(tw_tile), .sc_bank(4'(tw_bank)), .sc_code(tw_sc),
         .row_en(row_en), .row_tile(TAW'(row_tile)), .row_bank(row_bank),
         .row_block(row_block), .row_scale(row_scale), .row_msk(row_msk), .row_valid(row_valid),
         .col_en(col_en), .col_tile(TAW'(col_tile)), .col_nib(col_nib),
@@ -228,14 +222,19 @@ module stage_seq
             // dW[f][n] = sum over images of A[img][f] * dz[img][n]. The operand SHARED BY THE FOUR LANES is A, because
             // the four lanes differ in the CLASS and A does not depend on it; the per-lane operand is dz.
             fs_ac_base = FAW'(base_a) * FAW'(16); fs_wc_base = FAW'(base_z) * FAW'(16);
-            fs_grp_a   = FAW'(ng_a);
-            fs_grp_w   = FAW'(1);
+            // THE TILE GRID OF A IS (FEATURE GROUP) BY (IMAGE BLOCK), and the encoder numbers it image-block MINOR, so one
+            // feature group is `nb_a` tiles apart. Using the group COUNT here paired every element with the wrong record —
+            // measured, the answers were a plain subset of the reference (rtl-plan 5.149).
+            fs_ka      = FAW'(ng_a);    // A: ng_a tiles per image block
+            fs_kw      = FAW'(1);       // dz: one tile per image block, the class group is the only group
         end else begin
             fs_p = p_g_da; dg_m = 8'(n_img);  fs_n = 8'(n_feat); fs_kb = 8'd1;
             // dA[img][f] = sum over classes of dz[img][n] * W[f][n]: the shared operand is dz, the per-lane one is W.
             fs_ac_base = FAW'(base_z) * FAW'(16); fs_wc_base = FAW'(base_w) * FAW'(16);
-            fs_grp_a   = FAW'(1);
-            fs_grp_w   = FAW'(ng_w);
+            // dz is the shared operand here and its grid is (class group) by (image block), one class group, so its step
+            // is `nb_a` as well; W is one block per feature group, so it steps by one tile.
+            fs_ka      = FAW'(ng_a);    // A: ng_a tiles per image block
+            fs_kw      = FAW'(1);       // dz: one tile per image block, the class group is the only group
         end
     end
 
@@ -245,8 +244,12 @@ module stage_seq
         .kb_count(fs_kb), .n_count(fs_n), .m_count(dg_m),
         .ac_base(fs_ac_base), .wc_base(fs_wc_base),
         .w_swap(!mode_w), .w_nst_in(FAW'(nb_a)),
-        .st_mode(1'b1), .ac_blk_st(FAW'(16)), .ac_row_st('0), .w_blk_st(FAW'(16)), .w_col_st(FAW'(1)),
-        .ac_grp_st(FAW'(16) * fs_grp_a), .w_grp_st(FAW'(16) * fs_grp_w),
+        // THE STRIDES ARE THE ENCODER'S OWN NUMBERING: `tile = base + image_block * n_groups + group`, bank = position.
+        // So one step along the reduction is a whole row of tiles, `16 * n_groups` flat blocks, and one step along the
+        // output elements is ONE flat block, because the group is the minor axis.
+        .st_mode(1'b1), .ac_blk_st(FAW'(16) * fs_ka), .ac_row_st('0),
+        .w_blk_st(FAW'(16) * fs_kw), .w_col_st(FAW'(1)),
+        .ac_grp_st(FAW'(1)), .w_grp_st(FAW'(1)),
         .rd_en(fs_rd_en), .rd_addr_a(fs_rd_a), .rd_addr_w(fs_rd_w),
         .rd_block_a(fs_blk_a), .rd_scale_a(fs_sc_a),
         .rd_block_w(fs_blk_w), .rd_scale_w(fs_sc_w),

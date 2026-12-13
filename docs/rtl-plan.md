@@ -8906,3 +8906,51 @@ the two scales and the point, so a Python recomputation of element [0][0] from e
 that is wrong. That is the next gate, and it is a bench-and-Python job, not an RTL guess.
 
 **Everything else is green: 81 benches, 0 FAIL. `tb_stage_seq`, `tb_train_top`, `tb_mixed_top` stay parked.**
+
+## 5.150 WHAT PYTHON AND THE ENCODER AGREE ON, AND THE ONE NUMBER STILL WRONG, 2026-12-08
+
+### Confirmed by the reference, line by line
+
+`block_gemm(a_codes, sa, w_codes, sw, p_exp)` takes **one scale per row and block** for the first operand and **one per
+block and column** for the second. `encode_dw_vectors.py` builds them as:
+
+```python
+sa = np.repeat(np.ascontiguousarray(atc.T), F.BLOCK, axis=0)   # the TILE's code, repeated over its sixteen blocks
+sw = np.repeat(ztc, F.BLOCK, axis=1)
+pg = F.gemm_point(sa, sw)                                       # the point is DERIVED from the scales, not given
+dw, ovf, _ = BG.block_gemm(np.ascontiguousarray(acodes.T), sa, zcodes, sw, pg)
+```
+
+So:
+
+| Fact | Source |
+| :--- | :--- |
+| a block is sixteen values along the reduction axis, with one code | `block_gemm` docstring |
+| the code of a TILE covers all sixteen of its blocks | `np.repeat(atc.T, BLOCK, axis=0)` |
+| the walk's A operand is `acodes.T`, i.e. its records run along the **images** | the transpose in the call |
+| the store's bank is the **feature** and its record position is the **image** | `tile_encode` header, lines 25-27 |
+| a tile is `base + image_block * n_groups + feature_group` | `tile_encode` line 182 |
+
+**Every one of those now matches the hardware.** The walker's address is
+`base*16 + (e>>4)·1 + (e&15) + kb·16·n_groups`, which is exactly `tile = kb·ng + (e>>4)` and `bank = e&15`.
+
+### The fault this round, and it was real
+
+`tw_sc_en` fires **once per tile**, at `k_q == 0`. The store wrote that code to **one bank**, so fifteen of every sixteen
+blocks had no scale. `tb_stage_seq` read `17280` where the reference says `43200`. With the code written to all sixteen
+banks of the tile — which is what `np.repeat` says — the answer moved to `14688`, so the scale fault is fixed and **a second
+fault is behind it**.
+
+### The one number still wrong, and the exact next test
+
+```
+measured  14688  -21024   -5760  -11088
+reference 43200  -43200   49176   52992
+```
+
+`sc_a` read 154 while the reference's image block 0 holds `[153, 155, 152, 153]` — **154 is not in that row**, so at `kb = 0`
+the walk is reading a tile of a LATER image block. That is one address, one clock.
+
+The next test is deterministic and needs no guess: a bench recorder that logs, **at each fire**, the tile and bank the store
+was addressed with and the sixteen codes it returned, against a Python dump of the same records from `encode_dw_vectors`'
+own tables. The two lists name the first divergent block, and there is nothing left to infer.

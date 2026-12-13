@@ -169,6 +169,7 @@ module forward_seq
     logic                  w_swap_q;
     logic                  st_mode_q;
     logic [AW-1:0]         ac_blk_st_q;
+    logic [AW-1:0]         w_blk_st_q;
     logic [AW-1:0]         ac_row_st_q;
     logic [AW-1:0]         ac_grp_st_q;
     logic [AW-1:0]         w_grp_st_q;
@@ -222,7 +223,7 @@ module forward_seq
     // sixteen of them side by side, so `m >> 4` picks the GROUP of sixteen and `m & 15` picks the position inside the
     // tile's bank field; `kb` then steps a whole tile, because one tile's scale covers one block of sixteen along the
     // reduction axis for each of its sixteen elements.
-    wire [AW-1:0] ac_2d = ac_base_r + AW'(m >> 4) * ac_grp_st_q + AW'(m & 15) + AW'(kb) * AW'(16);
+    wire [AW-1:0] ac_2d = ac_base_r + AW'(m >> 4) * ac_grp_st_q + AW'(m & 15) + AW'(kb) * ac_blk_st_q;
     assign rd_addr_a = st_mode_q ? ac_2d : (ac_row + AW'(kb));
 
     // ONE OUTPUT COLUMN IS `n_off` PLUS THE LANE'S OWN OFFSET. With the forward strides that is `n0 + k`; with the
@@ -233,7 +234,7 @@ module forward_seq
             if (st_mode_q) begin
                 // the same 2-D form, with the output element `n0 + k` in place of the row
                 rd_addr_w[k] = wc_base_r + AW'((n0 + 8'(k)) >> 4) * w_grp_st_q
-                             + AW'((n0 + 8'(k)) & 15) + AW'(kb) * AW'(16);
+                             + AW'((n0 + 8'(k)) & 15) + AW'(kb) * w_blk_st_q;
             end else begin
                 rd_addr_w[k] = w_swap_q ? (w_row + n_off + AW'(k) * w_nst_q)
                                         : (w_row + AW'(n0) + AW'(k));
@@ -272,6 +273,7 @@ module forward_seq
             w_swap_q  <= 1'b0;
             st_mode_q <= 1'b0;
             ac_blk_st_q <= AW'(1);
+            w_blk_st_q  <= AW'(1);
             ac_row_st_q <= AW'(1);
             ac_grp_st_q <= AW'(1);
             w_grp_st_q  <= AW'(1);

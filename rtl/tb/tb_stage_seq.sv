@@ -99,9 +99,9 @@ module tb_stage_seq
             nacc = nacc + 1;
         end
         if (dut.fs_done) begin
-            $display("NOTE fs done: m %0d n %0d kb %0d p %0d ac %0d wc %0d fires %0d acc_writes %0d",
+            $display("NOTE fs done: m %0d n %0d kb %0d p %0d ac %0d wc %0d ka %0d kw %0d ng_a %0d nb_a %0d fires %0d acc_writes %0d",
                      int'(dut.dg_m), int'(dut.fs_n), int'(dut.fs_kb), int'(dut.fs_p),
-                     int'(dut.fs_ac_base), int'(dut.fs_wc_base), int'(dut.fs_fires), nacc);
+                     int'(dut.fs_ac_base), int'(dut.fs_wc_base), int'(dut.fs_ka), int'(dut.fs_kw), int'(ng_a), int'(nb_a), int'(dut.fs_fires), nacc);
             nacc = 0;
         end
     end

@@ -51,17 +51,16 @@ module tile_bank16
     // 256 values with the two axes exchanged — so the transposed tile is not a new kind of memory, it is the same tile
     // read the other way, and it can be built as it is written. Sixteen single values, one per bank, is ONE write per
     // bank: no copy engine, no extra clock, and the forward pass does not pay for a port it does not use.
-    input  logic                    wr_mir_en,
-    input  logic [TAW-1:0]          wr_mir_tile,
+
 
     // THE TILE'S SCALE, one code for all 256 values, written once per tile on its own small port
     input  logic                    sc_en,
     input  logic [TAW-1:0]          sc_tile,
+    input  logic [3:0]              sc_bank,     // WHICH BLOCK of the tile: one code per sixteen values, not per tile
     input  scale_t                  sc_code,
     // THE MIRRORED TILE'S SCALE. A tile has one code for its 256 values and its transpose has the same one, so the mirror
     // write needs the code as well as the values, on its own small port.
-    input  logic                    sc_mir_en,
-    input  logic [TAW-1:0]          sc_mir_tile,
+
 
     // ROW READ: bank `row_bank` of tile `row_tile`, all sixteen payload codes at once
     input  logic                    row_en,
@@ -124,7 +123,7 @@ module tile_bank16
     // FIVE COPIES OF THE TILE LIST, ONE PER FLAT WALK PORT. The write port writes all five, so they can never disagree.
     localparam int unsigned NFC = 5;
     logic [RW-1:0]      flat_mem [NFC][16][NT];
-    logic [SCALE_W-1:0] flat_sc  [NFC][NT];
+    logic [SCALE_W-1:0] flat_sc  [NFC][NT][16];
 
     // READ REGISTERS: the walk port is registered, one clock of latency, exactly as `forward_seq` assumes.
     logic [RW-1:0]      fl_a_q;
@@ -134,9 +133,10 @@ module tile_bank16
 
     logic [RW-1:0] bank_mem [16][NT];
     // THE MIRRORED REGION IS A SECOND COPY OF THE SAME SHAPE, written only when `wr_mir_en` is high.
-    logic [RW-1:0] mir_mem [16][NT];
     logic [BLOCK-1:0] msk_mem [16][NT];
-    logic [SCALE_W-1:0] tile_sc [NT];
+    // ONE CODE PER BLOCK: sixteen codes per tile. Sixteen kbit at 1024 tiles, and it is the difference between a block
+    // that carries its own scale and a block that borrows a tile's.
+    logic [SCALE_W-1:0] sc_mem [16][NT];
 
     logic [RW-1:0]      row_q, col_q [16], quad_q [4];
     logic [SCALE_W-1:0] row_sc_q, col_sc_q, quad_sc_q;
@@ -153,20 +153,18 @@ module tile_bank16
             for (int c = 0; c < NFC; c++) begin
                 for (int i = 0; i < BLOCK; i++) flat_mem[c][wr_bank][wr_tile][i*PW +: PW] <= wr_block[i];
             end
-            // THE TRANSPOSE, ONE VALUE PER BANK. Value `p` of bank `b` becomes value `b` of bank `p`.
-            if (wr_mir_en) begin
-                for (int p = 0; p < BLOCK; p++) begin
-                    mir_mem[p][wr_mir_tile][wr_bank*PW +: PW] <= wr_block[p];
-                    for (int c = 0; c < NFC; c++) flat_mem[c][p][wr_mir_tile][wr_bank*PW +: PW] <= wr_block[p];
-                end
-            end
         end
         if (sc_en) begin
-            tile_sc[sc_tile] <= sc_code;
-            for (int c = 0; c < NFC; c++) flat_sc[c][sc_tile] <= sc_code;
-        end
-        if (sc_mir_en) begin
-            for (int c = 0; c < NFC; c++) flat_sc[c][sc_mir_tile] <= sc_code;
+            // THE ONE CODE COVERS ALL SIXTEEN BLOCKS. `block_gemm` takes one scale per row and block, and the reference
+            // builds it as `np.repeat(atc.T, BLOCK)` — every block of a tile carries the TILE's code. The encoder writes
+            // that code ONCE per tile, at `k_q == 0`, so a store that wrote it to one bank left the other fifteen without
+            // a scale: measured, dW came back as a subset of the reference (17280 against 43200).
+            for (int b = 0; b < 16; b++) sc_mem[b][sc_tile] <= sc_code;
+            // THE FLAT COPIES ARE ADDRESSED BY BLOCK, so a copy's scale for flat address `t*16 + b` is the tile's code for
+            // bank `b`: the copy takes the write at the SAME bank its payload write will use.
+            for (int c = 0; c < NFC; c++) begin
+                for (int b = 0; b < 16; b++) flat_sc[c][sc_tile][b] <= sc_code;
+            end
         end
     end
 
@@ -181,7 +179,7 @@ module tile_bank16
             row_v_q <= row_en;
             if (row_en) begin
                 row_q    <= bank_mem[row_bank][row_tile];
-                row_sc_q <= tile_sc[row_tile];
+                row_sc_q <= sc_mem[row_bank][row_tile];
                 row_msk_q <= msk_mem[row_bank][row_tile];
             end
         end
@@ -197,7 +195,7 @@ module tile_bank16
             col_v_q <= col_en;
             if (col_en) begin
                 for (int b = 0; b < 16; b++) col_q[b] <= bank_mem[b][col_tile][col_nib*PW +: PW];
-                col_sc_q <= tile_sc[col_tile];
+                col_sc_q <= sc_mem[col_nib][col_tile];
             end
         end
     end
@@ -213,7 +211,7 @@ module tile_bank16
             quad_v_q <= quad_en;
             if (quad_en) begin
                 for (int l = 0; l < 4; l++) quad_q[l] <= bank_mem[quad_bank[l]][quad_tile];
-                quad_sc_q <= tile_sc[quad_tile];
+                quad_sc_q <= sc_mem[quad_bank[0]][quad_tile];   // the quad's four banks share the record's scale in the callers that use it
             end
         end
     end
@@ -245,10 +243,10 @@ module tile_bank16
             end
         end else if (fl_en) begin
             fl_a_q   <= flat_mem[0][fl_addr_a[3:0]][fl_addr_a[TAW+3:4]];
-            fl_a_s_q <= flat_sc [0][fl_addr_a[TAW+3:4]];
+            fl_a_s_q <= flat_sc[0][fl_addr_a[TAW+3:4]][fl_addr_a[3:0]];
             for (int l = 0; l < 4; l++) begin
                 fl_w_q[l]   <= flat_mem[1+l][fl_addr_w[l][3:0]][fl_addr_w[l][TAW+3:4]];
-                fl_w_s_q[l] <= flat_sc [1+l][fl_addr_w[l][TAW+3:4]];
+                fl_w_s_q[l] <= flat_sc [1+l][fl_addr_w[l][TAW+3:4]][fl_addr_w[l][3:0]];
             end
         end
     end
