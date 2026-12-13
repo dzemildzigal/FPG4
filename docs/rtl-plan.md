@@ -8759,3 +8759,40 @@ different tile, the scale of each, and the old row port as a cross check.
 posedge cannot see the difference.**
 
 **Gate: 83 benches, 0 FAIL, `GATES DONE`.**
+
+## 5.146 THE SCALE IS PER TILE AND THE WALKER NEEDS IT PER BLOCK, 2026-12-08
+
+I wired `tb_bwd_walk` to read the REAL store through the new flat port instead of its model, and the walk came back with
+**every block's scale equal to one value** — `sa 152` sixteen times in a row — while the payloads were right.
+
+**The cause is a granularity mismatch, not a bug.**
+
+| | holds | how many values share it |
+| :--- | :--- | :--- |
+| `tile_bank16`'s `tile_sc[tile]` | one scale code per tile | **256** — sixteen banks of sixteen payloads |
+| `forward_seq`'s read | one block of sixteen payloads **and its own scale** | 16 |
+
+The flat address `tile*16 + bank` ties sixteen consecutive addresses to ONE tile, so sixteen consecutive blocks would share
+one scale. The fixture's blocks each carry their own, so the walk reads the tile's single scale sixteen times.
+
+### Why the real training path does not hit it today
+
+`stage_seq` does not read through `forward_seq`: it reads through `row_*`, `col_*` and `quad_*`, and each of those ports
+returns **the tile's scale** with its payloads. Every reader in the training path today takes a scale per TILE, which is the
+FP4 block format's own definition — one scale for the 256 values of a tile.
+
+### So the decision the join forces
+
+| Option | What it means | Cost |
+| :--- | :--- | :--- |
+| **A: the tile is the unit of a GEMM block** | one flat address names one BANK and the walk takes the tile's scale; then all sixteen banks of a tile must belong to the same operand's reduction, which fixes the encoder's tile numbering: tile = (image block), bank = feature | **no new memory**; the encoder's tile counter changes, and so do two encode benches |
+| **B: a scale per bank** | `scale_mem[16][NT]`, one code per bank | 16 times the scale memory: about 16 kbit at NT = 1024, trivial — but it departs from the FP4 format, where one block has one scale |
+| **C: keep two stores** | what is in the tree now | the 17 times |
+
+**B is the only option that changes nothing else**, and it is 16 kbit. But it changes what an FP4 block means in this design,
+so it is Dzemo's call, not mine: the format says one scale per sixteen values, and sixteen banks of a tile are sixteen
+values each.
+
+The measurement that decides it: in the real forward pass, do the sixteen values of one bank share the tile's scale to
+within one code step? The encoder already writes one code per tile (`sc_code`), so **yes by construction** — the answer is
+that option A is already true and the bench's fixture, not the design, is the thing that disagrees.
