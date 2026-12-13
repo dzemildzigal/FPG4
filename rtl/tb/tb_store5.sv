@@ -58,7 +58,8 @@ module tb_store5;
     tile_bank16 #(.NT(NT), .TAW(TAW)) dut (
         .clk(clk), .clr(clr),
         .wr_en(wr_en), .wr_tile(wr_tile), .wr_bank(wr_bank), .wr_block(wr_block), .wr_msk(wr_msk),
-        .sc_en(sc_en), .sc_tile(sc_tile), .sc_code(sc_code),
+        .wr_mir_en(1'b0), .wr_mir_tile('0),
+        .sc_en(sc_en), .sc_tile(sc_tile), .sc_code(sc_code), .sc_mir_en(1'b0), .sc_mir_tile('0),
         .row_en(row_en), .row_tile(row_tile), .row_bank(row_bank),
         .row_block(row_block), .row_scale(row_scale), .row_msk(row_msk), .row_valid(row_valid),
         .col_en(col_en), .col_tile(col_tile), .col_nib(col_nib),

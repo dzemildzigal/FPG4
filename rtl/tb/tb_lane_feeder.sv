@@ -71,7 +71,7 @@ module tb_lane_feeder
     tile_bank16 #(.NT(NT), .TAW(TAW)) u_store (
         .clk(clk), .clr(clr),
         .wr_en(wr_en), .wr_tile(wr_tile), .wr_bank(wr_bank), .wr_block(wr_block),
-        .sc_en(sc_en), .sc_tile(sc_tile), .sc_code(sc_code),
+        .sc_en(sc_en), .sc_tile(sc_tile), .sc_code(sc_code), .sc_mir_en(1'b0), .sc_mir_tile('0),
         .row_en(row_en), .row_tile(TAW'(row_tile)), .row_bank(row_bank),
         .row_block(row_block), .row_scale(row_scale), .row_valid(row_valid),
         .col_en(1'b0), .col_tile('0), .col_nib('0), .col_block(), .col_scale(), .col_valid(),

@@ -21,7 +21,7 @@ module tb_stage_seq
 
     localparam int BLOCK = 16, LANES = 4, DW = 40, AW = 6, BAW = 3, GW = 48, TAW = 10;
     localparam int IMAX = 128, FMAX = 64, CMAX = 16, KMAX = 128, MMAX = 64;
-    localparam int BASE_A = 0, BASE_Z = 512, BASE_W = 640;
+    localparam int BASE_A = 0, BASE_Z = 64, BASE_W = 128;   // all three in the NEAR half: the mirror lives at base + NT/2
 
     logic clk = 1'b0;
     always #5 clk = ~clk;
@@ -87,14 +87,31 @@ module tb_stage_seq
     localparam int DA_RECS  = (IMAX / BLOCK) * FMAX;    // dA: eight image blocks by sixty four features
 
     int checks = 0, fails = 0, ndw = 0, nda = 0, nwr = 0, nfeed = 0;
+    int nacc = 0;
+    always @(posedge clk) begin
+        if (dut.fs_acc_we) begin
+            if (nacc < 3) $display("NOTE acc write %0d at %0d: %0d %0d %0d %0d (ia0 %0d iw0 %0d sa %0d sw %0d p %0d)",
+                                   nacc, int'(dut.fs_acc_addr),
+                                   longint'($signed(dut.as_wdata[0])), longint'($signed(dut.as_wdata[1])),
+                                   longint'($signed(dut.as_wdata[2])), longint'($signed(dut.as_wdata[3])),
+                                   int'(dut.fs_ia[0][0]), int'(dut.fs_iw[0][0]),
+                                   int'(dut.fs_sca[0]), int'(dut.fs_scw[0]), int'(dut.fs_p));
+            nacc = nacc + 1;
+        end
+        if (dut.fs_done) begin
+            $display("NOTE fs done: m %0d n %0d kb %0d p %0d ac %0d wc %0d fires %0d acc_writes %0d",
+                     int'(dut.dg_m), int'(dut.fs_n), int'(dut.fs_kb), int'(dut.fs_p),
+                     int'(dut.fs_ac_base), int'(dut.fs_wc_base), int'(dut.fs_fires), nacc);
+            nacc = 0;
+        end
+    end
     // THE OPERANDS THE LANES ACTUALLY SAW, printed while `feed` is high, with the reference's own codes beside them.
     always @(posedge clk) begin
-        if (dut.feed === 1'b1 && dut.mode_w === 1'b1 && nfeed < 4) begin
+        if (dut.fs_lane_valid === 1'b1 && dut.mode_w === 1'b1 && nfeed < 4) begin
             nfeed <= nfeed + 1;
-            $display("NOTE dw feed: m %0d n0 %0d b %0d | ia %0d %0d %0d %0d sc_a %0d | iw %0d %0d %0d %0d sc_w %0d | A[0..3][0] %0d %0d %0d %0d | dZ[0][0..3] %0d %0d %0d %0d",
-                     int'(dut.a_m), int'(dut.a_n0), int'(dut.a_b),
-                     int'(dut.ia[0][0]), int'(dut.ia[0][1]), int'(dut.ia[0][2]), int'(dut.ia[0][3]), int'(dut.sc_a[0]),
-                     int'(dut.iw[0][0]), int'(dut.iw[0][1]), int'(dut.iw[0][2]), int'(dut.iw[0][3]), int'(dut.sc_w[0]),
+            $display("NOTE dw fire: ia %0d %0d %0d %0d sc_a %0d | iw %0d %0d %0d %0d sc_w %0d | A[0..3][0] %0d %0d %0d %0d | dZ[0][0..3] %0d %0d %0d %0d",
+                     int'(dut.fs_ia[0][0]), int'(dut.fs_ia[0][1]), int'(dut.fs_ia[0][2]), int'(dut.fs_ia[0][3]), int'(dut.fs_sca[0]),
+                     int'(dut.fs_iw[0][0]), int'(dut.fs_iw[0][1]), int'(dut.fs_iw[0][2]), int'(dut.fs_iw[0][3]), int'(dut.fs_scw[0]),
                      aC[0][0], aC[1][0], aC[2][0], aC[3][0],
                      vZ[0][0], vZ[0][1], vZ[0][2], vZ[0][3]);
         end
@@ -285,8 +302,8 @@ module tb_stage_seq
                              ndw, int'(dw_m), int'(dw_n0),
                              longint'($signed(dw_acc[0])), longint'($signed(dw_acc[1])),
                              longint'($signed(dw_acc[2])), longint'($signed(dw_acc[3])),
-                             int'(dut.ia[0][0]), int'(dut.ia[0][1]), int'(dut.sc_a[0]),
-                             int'(dut.iw[0][0]), int'(dut.iw[0][1]), int'(dut.sc_w[0]));
+                             int'(dut.fs_ia[0][0]), int'(dut.fs_ia[0][1]), int'(dut.fs_sca[0]),
+                             int'(dut.fs_iw[0][0]), int'(dut.fs_iw[0][1]), int'(dut.fs_scw[0]));
                 ndw++;
                 for (int l = 0; l < LANES; l++)
                     gotW[(int'(dw_m)/BLOCK)*12 + int'(dw_n0) + l][int'(dw_m)%BLOCK] = GW'(dw_acc[l]);

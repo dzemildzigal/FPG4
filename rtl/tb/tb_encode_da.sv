@@ -110,7 +110,8 @@ module tb_encode_da
     tile_bank16 #(.NT(NT), .TAW(TAW)) u_store (
         .clk(clk), .clr(clr),
         .wr_en(tw_en), .wr_tile(tw_tile), .wr_bank(tw_bank), .wr_block(tw_block), .wr_msk(tw_msk),
-        .sc_en(tw_sc_en), .sc_tile(tw_tile), .sc_code(tw_sc_code),
+        .wr_mir_en(1'b0), .wr_mir_tile('0),
+        .sc_en(tw_sc_en), .sc_tile(tw_tile), .sc_code(tw_sc_code), .sc_mir_en(1'b0), .sc_mir_tile('0),
         .row_en(row_en), .row_tile(TAW'(row_tile)), .row_bank(row_bank),
         .row_block(row_block), .row_scale(row_scale), .row_msk(row_msk_x), .row_valid(row_valid),
         .col_en(col_en), .col_tile(TAW'(col_tile)), .col_nib(col_nib),

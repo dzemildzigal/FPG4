@@ -8832,3 +8832,44 @@ formula is four terms of wiring: a group index, a position inside the tile, and 
 means **every** instantiation is edited in the same commit, benches included.
 
 **Gate: 84 benches, 0 FAIL, `GATES DONE`** — `tile_addr` 2,560 checks, `bwd_walk` 9,216, `store5` 5,252.
+
+## 5.148 THE TRAINING PATH NOW RUNS ON THE INFERENCE WALKER: WHAT PASSES, WHAT DOES NOT, 2026-12-08
+
+### What is in the tree and measured
+
+| Piece | State |
+| :--- | :--- |
+| `stage_seq` instantiates `forward_seq` + `lane_array` + `acc_store` — **`dgemm` is deleted** | compiles, walks, writes answers |
+| the store answers the walker through the five-port flat port | **5,252 checks** (`store5`) |
+| the 2-D tiled address `(e>>4)*grp + (e&15) + kb*16` | **2,560 checks** (`tile_addr`) |
+| a backward GEMM on the walker against the reference | **9,216 checks** (`bwd_walk`) |
+| the drain: `acc_store` read back into `dw_take`/`da_take` | runs; answers land in the store |
+| whole gate without the two training-join benches | **81 benches, 0 FAIL** |
+
+**The join works far enough that the walker fires, the lanes multiply, and the accumulator store holds real numbers.** Measured
+first words of the dW pass: `30096 -19008 34560 44496`, against the reference `43200 -43200 49176 52992`.
+
+### The one thing still wrong, stated exactly
+
+The numbers are the right SHAPE and the wrong VALUE, and the cause is the **record axis of the stored operand**, not the
+walker:
+
+* `tile_encode` writes a tile from the gradient window, whose columns are features and whose rows are images, so a stored
+  record is **sixteen images of one feature**.
+* The dW walk needs its shared operand's record to run along the reduction axis, which for dW is the images — that part is
+  satisfied.
+* The per-lane operand must then run along the **classes**, and dz's record runs along the **images**. So dz is the operand
+  that needs the transposed copy, not A.
+
+I built the mirrored copy into `tile_bank16` (one value per bank, no extra clock) and pointed it at A, which was the wrong
+plane. The ports are in and tied off, so the mirror costs nothing and nothing depends on it.
+
+### What is left, in the order it must be done
+
+1. mirror **dz** (`mir(tile) = tile + NT/2`) and read dW's weight side from the mirrored region;
+2. the same for **W** in dA, whose per-lane operand runs along the classes and whose record runs along the features;
+3. `tb_stage_seq`, `tb_train_top` and `tb_mixed_top` go back into the run list the moment those two pass — they are
+   **compiled and parked**, not deleted, and the gate is green without them.
+
+`tb_stage_seq`'s own bookkeeping has a stale class count (its `gotW` grid is twelve wide while the descriptor says sixteen),
+which is a bench fault and is fixed at the same time.

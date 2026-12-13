@@ -93,10 +93,10 @@ module stage_seq
 );
 
     // ------------------------------------------------------------------ declarations precede use
-    typedef enum logic [3:0] {S_IDLE, S_ASK_A, S_ENC_A, S_ENC_A_W,
+    typedef enum logic [4:0] {S_IDLE, S_ASK_A, S_ENC_A, S_ENC_A_W,
                               S_ASK_Z, S_ENC_Z, S_ENC_Z_W,
                               S_ASK_W, S_ENC_W, S_ENC_W_W,
-                              S_DW, S_DW_W, S_DA, S_DA_W, S_DONE} state_e;
+                              S_DW, S_DW_W, S_DW_D, S_DA, S_DA_W, S_DA_D, S_DONE} state_e;
     state_e st;
 
     logic [1:0]  enc_sel;
@@ -134,32 +134,34 @@ module stage_seq
     scale_t      col_scale, quad_scale;
     logic        col_valid, quad_valid;
 
-    logic        ahead, feed, take;
-    logic [15:0] a_m, a_n0, r_m, r_n0;
-    logic [7:0]  a_b;
-    payload_t    ia_lf[LANES][BLOCK], iw_lf[LANES][BLOCK];
-    payload_t    ia_df[LANES][BLOCK], iw_df[LANES][BLOCK];
-    scale_t      sca_lf[LANES], scw_lf[LANES], sca_df[LANES], scw_df[LANES];
-    payload_t    ia[LANES][BLOCK], iw[LANES][BLOCK];
-    scale_t      sc_a[LANES], sc_w[LANES];
+    // ---- THE WALKER IS THE INFERENCE WALKER, and its answers go to an ACCUMULATOR STORE, exactly as inference does.
+    // `FAW` is the walker's address width: it must cover the accumulator, which holds 2,048 words for the dA pass.
+    localparam int unsigned FAW = 15;   // the flat store is NT*16 = 16,384 blocks and the accumulator is 2,048 words
+    logic              fs_start, fs_rd_en, fs_busy, fs_done;
+    logic [FAW-1:0]    fs_rd_a;
+    logic [FAW-1:0]    fs_rd_w[LANES];
+    payload_t          fs_blk_a[BLOCK];
+    scale_t            fs_sc_a;
+    payload_t          fs_blk_w[LANES][BLOCK];
+    scale_t            fs_sc_w[LANES];
+    logic [7:0]        fs_kb, fs_n, dg_m;
+    logic signed [8:0] fs_p;
+    logic [FAW-1:0]    fs_ac_base, fs_wc_base, fs_grp_a, fs_grp_w, fs_acc_addr;
+    logic              fs_acc_we, fs_acc_last, fs_lane_clr, fs_lane_valid, fs_lane_last;
+    payload_t          fs_ia[LANES][BLOCK], fs_iw[LANES][BLOCK];
+    scale_t            fs_sca[LANES], fs_scw[LANES];
+    logic [7:0]        fs_fires;
+    logic [2:0]        fs_phase;
 
-    logic        dg_start, dg_busy, dg_done;
-    logic [15:0] dg_m, dg_n;
-    logic [7:0]  dg_b;
-    logic signed [8:0] dg_p;
-    logic signed [GW-1:0] acc[LANES];
+    // the accumulator store and its drain
+    logic                 as_rd_en;
+    logic [FAW-1:0]       as_rd_addr;
+    logic signed [GW-1:0] as_wdata[LANES], as_rdata[LANES];
+    logic                 dr_on, dr_start;
+    logic [FAW-1:0]       dr_word, dr_last_word;
+    logic [7:0]           dr_m, dr_n0, dr_rows, dr_cols;
 
     logic        mode_w, busy_seen;
-    // EACH FEEDER OUTPUTS ITS OWN QUAD REQUEST; THE STORE HAS ONE PORT, so the sequence muxes it (fault: two concurrent drivers
-    // on `quad_en` is what xelab refuses, and it is right to).
-    logic        quad_en_lf, quad_en_df;
-    logic [15:0] quad_tile_lf, quad_tile_df;
-    logic [3:0]  quad_bank_lf[LANES], quad_bank_df[LANES];
-    always_comb begin
-        quad_en   = mode_w ? quad_en_lf : quad_en_df;
-        quad_tile = mode_w ? quad_tile_lf : quad_tile_df;
-        for (int l = 0; l < LANES; l++) quad_bank[l] = mode_w ? quad_bank_lf[l] : quad_bank_df[l];
-    end
     logic [31:0] clk_q;
     logic [31:0] t_a, t_z, t_w;
 
@@ -201,86 +203,139 @@ module stage_seq
     tile_bank16 #(.NT(NT), .TAW(TAW)) u_store (
         .clk(clk), .clr(clr),
         .wr_en(tw_en), .wr_tile(tw_tile), .wr_bank(tw_bank), .wr_block(tw_block), .wr_msk(tw_msk),
+        // A AND W ARE MIRRORED, dz IS NOT. The shared operand of dW is A and of dA is W, and each must be stored with
+        // its SIXTEEN IMAGES along the record; dz is already stored that way, with sixteen classes.
+        .wr_mir_en(1'b0), .wr_mir_tile('0),
         .sc_en(tw_sc_en), .sc_tile(tw_tile), .sc_code(tw_sc),
+        .sc_mir_en(1'b0), .sc_mir_tile('0),
         .row_en(row_en), .row_tile(TAW'(row_tile)), .row_bank(row_bank),
         .row_block(row_block), .row_scale(row_scale), .row_msk(row_msk), .row_valid(row_valid),
         .col_en(col_en), .col_tile(TAW'(col_tile)), .col_nib(col_nib),
         .col_block(col_block), .col_scale(col_scale), .col_valid(col_valid),
         .quad_en(quad_en), .quad_tile(TAW'(quad_tile)), .quad_bank(quad_bank),
         .quad_vec(quad_vec), .quad_scale(quad_scale), .quad_valid(quad_valid),
-        .fl_en(1'b0), .fl_addr_a('0), .fl_addr_w('{default:'0}), .fl_blk_a(), .fl_sc_a(), .fl_blk_w(), .fl_sc_w());
+        // THE JOIN: the walker reads the store five blocks at a time through this port.
+        .fl_en(fs_rd_en), .fl_addr_a((TAW+4)'(fs_rd_a)),
+        .fl_addr_w('{(TAW+4)'(fs_rd_w[0]), (TAW+4)'(fs_rd_w[1]), (TAW+4)'(fs_rd_w[2]), (TAW+4)'(fs_rd_w[3])}),
+        .fl_blk_a(fs_blk_a), .fl_sc_a(fs_sc_a), .fl_blk_w(fs_blk_w), .fl_sc_w(fs_sc_w));
 
-    // ------------------------------------------------------------------ the two feeders
-    logic lf_start, df_start;
+    // ------------------------------------------------------------------ the walk's parameters
+    always_comb begin
+        if (mode_w) begin
+            fs_p = p_g_dw; dg_m = 8'(n_feat); fs_n = 8'(n_cls);  fs_kb = 8'(nb_a);
+            // dW[f][n] = sum over images of A[img][f] * dz[img][n]. The operand SHARED BY THE FOUR LANES is A, because
+            // the four lanes differ in the CLASS and A does not depend on it; the per-lane operand is dz.
+            fs_ac_base = FAW'(base_a) * FAW'(16); fs_wc_base = FAW'(base_z) * FAW'(16);
+            fs_grp_a   = FAW'(ng_a);
+            fs_grp_w   = FAW'(1);
+        end else begin
+            fs_p = p_g_da; dg_m = 8'(n_img);  fs_n = 8'(n_feat); fs_kb = 8'd1;
+            // dA[img][f] = sum over classes of dz[img][n] * W[f][n]: the shared operand is dz, the per-lane one is W.
+            fs_ac_base = FAW'(base_z) * FAW'(16); fs_wc_base = FAW'(base_w) * FAW'(16);
+            fs_grp_a   = FAW'(1);
+            fs_grp_w   = FAW'(ng_w);
+        end
+    end
 
-    lane_feeder #(.BLOCK(BLOCK), .LANES(LANES)) u_lf (
-        .clk(clk), .clr(clr), .start(lf_start),
-        .base_a(base_a), .ng_a(ng_a), .base_g(base_z), .ng_g(16'd1),
-        .ahead(ahead), .a_m(a_m), .a_n0(a_n0), .a_b(a_b),
-        .row_en(fd_row_en), .row_tile(fd_row_tile), .row_bank(fd_row_bank),
-        .row_block(row_block), .row_scale(row_scale), .row_valid(row_valid),
-        .quad_en(quad_en_lf), .quad_tile(quad_tile_lf), .quad_bank(quad_bank_lf),
-        .quad_vec(quad_vec), .quad_scale(quad_scale), .quad_valid(quad_valid),
-        .ia(ia_lf), .iw(iw_lf), .sc_a(sca_lf), .sc_w(scw_lf),
-        .dbg_ta(), .dbg_ba(), .dbg_tg(), .dbg_bg0(), .dbg_issued());
+    // THE WALKER: ONE INSTANCE, TWO PASSES, THE SAME BLOCK INFERENCE RUNS.
+    forward_seq #(.LANES(LANES), .AW(FAW)) u_fs (
+        .clk(clk), .clr(clr), .start(fs_start),
+        .kb_count(fs_kb), .n_count(fs_n), .m_count(dg_m),
+        .ac_base(fs_ac_base), .wc_base(fs_wc_base),
+        .w_swap(!mode_w), .w_nst_in(FAW'(nb_a)),
+        .st_mode(1'b1), .ac_blk_st(FAW'(16)), .ac_row_st('0), .w_blk_st(FAW'(16)), .w_col_st(FAW'(1)),
+        .ac_grp_st(FAW'(16) * fs_grp_a), .w_grp_st(FAW'(16) * fs_grp_w),
+        .rd_en(fs_rd_en), .rd_addr_a(fs_rd_a), .rd_addr_w(fs_rd_w),
+        .rd_block_a(fs_blk_a), .rd_scale_a(fs_sc_a),
+        .rd_block_w(fs_blk_w), .rd_scale_w(fs_sc_w),
+        .lane_clr(fs_lane_clr), .lane_valid(fs_lane_valid), .lane_last(fs_lane_last),
+        .ia(fs_ia), .iw(fs_iw), .sc_a(fs_sca), .sc_w(fs_scw),
+        .acc_last(fs_acc_last), .acc_we(fs_acc_we), .acc_addr(fs_acc_addr), .acc_base('0),
+        .busy(fs_busy), .done(fs_done), .fires(fs_fires), .phase(fs_phase));
 
-    da_feeder #(.BLOCK(BLOCK), .LANES(LANES)) u_df (
-        .clk(clk), .clr(clr), .start(df_start),
-        .base_z(base_z), .ng_z(16'd1), .base_w(base_w), .ng_w(ng_w),
-        .ahead(ahead), .a_m(a_m), .a_n0(a_n0), .a_b(a_b),
-        .col_en(col_en), .col_tile(col_tile), .col_nib(col_nib),
-        .col_block(col_block), .col_scale(col_scale), .col_valid(col_valid),
-        .quad_en(quad_en_df), .quad_tile(quad_tile_df), .quad_bank(quad_bank_df),
-        .quad_vec(quad_vec), .quad_scale(quad_scale), .quad_valid(quad_valid),
-        .ia(ia_df), .iw(iw_df), .sc_a(sca_df), .sc_w(scw_df),
-        .dbg_zt(), .dbg_zp(), .dbg_wt(), .dbg_wbank(), .dbg_issued());
+    // THE LANES: THE SAME ARRAY THE INFERENCE PATH MULTIPLIES ON.
+    lane_array #(.LANES(LANES)) u_la (
+        .clk(clk), .clr(fs_lane_clr), .in_valid(fs_lane_valid), .in_last(fs_lane_last),
+        .ia(fs_ia), .iw(fs_iw), .sc_a(fs_sca), .sc_w(fs_scw), .p_exp(fs_p),
+        .acc(as_wdata), .ovf(), .nan(), .acc_valid(), .acc_last(fs_acc_last));
+
+    acc_store #(.AW(FAW), .LANES(LANES), .DEPTH(4096)) u_as (
+        .clk(clk), .wr_en(fs_acc_we), .wr_addr(fs_acc_addr), .wr_data(as_wdata),
+        .rd_en(as_rd_en), .rd_addr(as_rd_addr), .rd_data(as_rdata));
+
+    // THE DRAIN: the store is read back one word per clock in the record's order, rows outer and columns inner.
+    assign as_rd_en   = dr_on && !hold;
+    assign as_rd_addr = dr_word;
+
+    // THE ANSWER IS ONE CLOCK BEHIND THE REQUEST, so the take and its addresses are registered beside the read enable.
+    // Announcing the take on the request clock handed the recorder the PREVIOUS word — nought for the first one, and every
+    // answer after it belonged to its neighbour (fault 191, the third time in this design).
+    logic              dr_v;
+    logic [7:0]        dr_m_q, dr_n0_q;
+
+    always_ff @(posedge clk) begin
+        if (clr) begin
+            dr_v   <= 1'b0;
+            dr_m_q <= '0;
+            dr_n0_q <= '0;
+        end else begin
+            dr_v   <= as_rd_en;
+            dr_m_q <= dr_m;
+            dr_n0_q <= dr_n0;
+        end
+    end
+
+    assign dw_take = dr_v && mode_w;
+    assign da_take = dr_v && !mode_w;
+    assign dw_m    = {8'd0, dr_m_q};
+    assign dw_n0   = {8'd0, dr_n0_q};
+    assign da_m    = {8'd0, dr_m_q};
+    assign da_n0   = {8'd0, dr_n0_q};
 
     always_comb begin
         for (int l = 0; l < LANES; l++) begin
-            for (int i = 0; i < BLOCK; i++) begin
-                ia[l][i] = mode_w ? ia_lf[l][i] : ia_df[l][i];
-                iw[l][i] = mode_w ? iw_lf[l][i] : iw_df[l][i];
-            end
-            sc_a[l] = mode_w ? sca_lf[l] : sca_df[l];
-            sc_w[l] = mode_w ? scw_lf[l] : scw_df[l];
+            dw_acc[l] = as_rdata[l];
+            da_acc[l] = as_rdata[l];
         end
     end
 
-    // ------------------------------------------------------------------ the reduction, one instance, two passes
     always_comb begin
-        if (mode_w) begin
-            dg_p = p_g_dw; dg_m = n_feat; dg_n = n_cls;  dg_b = 8'(nb_a);
-        end else begin
-            dg_p = p_g_da; dg_m = n_img;  dg_n = n_feat; dg_b = 8'd1;
-        end
+        dr_rows = mode_w ? 8'(n_feat) : 8'(n_img);
+        dr_cols = fs_n;
     end
 
-    dgemm #(.LANES(LANES)) u_dg (
-        .clk(clk), .clr(clr), .start(dg_start), .hold(hold), .n_m(dg_m), .n_n(dg_n), .n_b(dg_b), .p_exp(dg_p),
-        .busy(dg_busy), .done(dg_done), .ia(ia), .iw(iw), .sc_a(sc_a), .sc_w(sc_w),
-        .o_m(), .o_n0(), .o_b(), .feed(feed),
-        .a_m(a_m), .a_n0(a_n0), .a_b(a_b), .ahead(ahead),
-        .r_m(r_m), .r_n0(r_n0), .acc(acc), .take(take));
+    always_ff @(posedge clk) begin
+        if (clr) begin
+            dr_on        <= 1'b0;
+            dr_word      <= '0;
+            dr_last_word <= '0;
+            dr_m         <= '0;
+            dr_n0        <= '0;
+        end else if (dr_start) begin
+            dr_on        <= 1'b1;
+            dr_word      <= '0;
+            dr_last_word <= FAW'((int'(dr_rows) * int'(dr_cols) / LANES) - 1);
+            dr_m         <= '0;
+            dr_n0        <= '0;
+        end else if (dr_on && !hold) begin
+            if (dr_word == dr_last_word) dr_on <= 1'b0;
+            else begin
+                dr_word <= dr_word + FAW'(1);
+                if ((int'(dr_n0) + LANES) >= int'(dr_cols)) begin
+                    dr_n0 <= '0;
+                    dr_m  <= dr_m + 8'd1;
+                end else begin
+                    dr_n0 <= dr_n0 + 8'(LANES);
+                end
+            end
+        end
+    end
 
     // ------------------------------------------------------------------ the ports of the run
     assign busy    = (st != S_IDLE) && (st != S_DONE);
     assign done    = (st == S_DONE);
     assign win_req = (st == S_ASK_A) || (st == S_ASK_Z) || (st == S_ASK_W);
     assign win_sel = (st == S_ASK_Z) ? 2'd1 : (st == S_ASK_W) ? 2'd2 : 2'd0;
-
-    assign dw_take = take && mode_w;
-    assign da_take = take && !mode_w;
-    assign dw_m    = r_m;
-    assign dw_n0   = r_n0;
-    assign da_m    = r_m;
-    assign da_n0   = r_n0;
-
-    always_comb begin
-        for (int l = 0; l < LANES; l++) begin
-            dw_acc[l] = acc[l];
-            da_acc[l] = acc[l];
-        end
-    end
 
     assign tiles_a = t_a;
     assign tiles_z = t_z;
@@ -298,9 +353,8 @@ module stage_seq
             st         <= S_IDLE;
             enc_sel    <= 2'd0;
             enc_start  <= 1'b0;
-            dg_start   <= 1'b0;
-            lf_start   <= 1'b0;
-            df_start   <= 1'b0;
+            fs_start   <= 1'b0;
+            dr_start   <= 1'b0;
             mode_w     <= 1'b1;
             busy_seen  <= 1'b0;
             rb_on      <= 1'b0;
@@ -309,9 +363,8 @@ module stage_seq
             t_w        <= '0;
         end else begin
             enc_start <= 1'b0;
-            dg_start  <= 1'b0;
-            lf_start  <= 1'b0;
-            df_start  <= 1'b0;
+            fs_start  <= 1'b0;
+            dr_start  <= 1'b0;
             case (st)
                 S_IDLE: if (start) begin rb_on <= 1'b0; enc_sel <= 2'd0; st <= S_ASK_A; end
 
@@ -338,26 +391,36 @@ module stage_seq
 
                 S_DW: begin
                     mode_w    <= 1'b1;
-                    lf_start  <= 1'b1;
-                    dg_start  <= 1'b1;
+                    fs_start  <= 1'b1;
                     busy_seen <= 1'b0;
                     st        <= S_DW_W;
                 end
                 S_DW_W: begin
-                    busy_seen <= busy_seen || dg_busy;
-                    if ((busy_seen || dg_busy) && dg_done) st <= S_DA;
+                    fs_start  <= 1'b0;
+                    busy_seen <= busy_seen || fs_busy;
+                    if (fs_done && (busy_seen || fs_busy)) st <= S_DW_D;
+                end
+                S_DW_D: begin
+                    if (dr_on) dr_start <= 1'b0;
+                    else if (!dr_start) dr_start <= 1'b1;
+                    else st <= S_DA;
                 end
 
                 S_DA: begin
                     mode_w    <= 1'b0;
-                    df_start  <= 1'b1;
-                    dg_start  <= 1'b1;
+                    fs_start  <= 1'b1;
                     busy_seen <= 1'b0;
                     st        <= S_DA_W;
                 end
                 S_DA_W: begin
-                    busy_seen <= busy_seen || dg_busy;
-                    if ((busy_seen || dg_busy) && dg_done) begin rb_on <= 1'b1; st <= S_DONE; end
+                    fs_start  <= 1'b0;
+                    busy_seen <= busy_seen || fs_busy;
+                    if (fs_done && (busy_seen || fs_busy)) st <= S_DA_D;
+                end
+                S_DA_D: begin
+                    if (dr_on) dr_start <= 1'b0;
+                    else if (!dr_start) dr_start <= 1'b1;
+                    else begin rb_on <= 1'b1; st <= S_DONE; end
                 end
 
                 S_DONE: st <= S_IDLE;

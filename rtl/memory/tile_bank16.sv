@@ -47,10 +47,21 @@ module tile_bank16
     // payloads because the rectifier needs `z > 0` and a payload cannot supply it.
     input  logic [BLOCK-1:0]        wr_msk,
 
+    // THE TRANSPOSED COPY, WRITTEN IN THE SAME CLOCK. A tile is 16 records of 16 values and its transpose is the SAME
+    // 256 values with the two axes exchanged — so the transposed tile is not a new kind of memory, it is the same tile
+    // read the other way, and it can be built as it is written. Sixteen single values, one per bank, is ONE write per
+    // bank: no copy engine, no extra clock, and the forward pass does not pay for a port it does not use.
+    input  logic                    wr_mir_en,
+    input  logic [TAW-1:0]          wr_mir_tile,
+
     // THE TILE'S SCALE, one code for all 256 values, written once per tile on its own small port
     input  logic                    sc_en,
     input  logic [TAW-1:0]          sc_tile,
     input  scale_t                  sc_code,
+    // THE MIRRORED TILE'S SCALE. A tile has one code for its 256 values and its transpose has the same one, so the mirror
+    // write needs the code as well as the values, on its own small port.
+    input  logic                    sc_mir_en,
+    input  logic [TAW-1:0]          sc_mir_tile,
 
     // ROW READ: bank `row_bank` of tile `row_tile`, all sixteen payload codes at once
     input  logic                    row_en,
@@ -122,6 +133,8 @@ module tile_bank16
     logic [SCALE_W-1:0] fl_w_s_q[4];
 
     logic [RW-1:0] bank_mem [16][NT];
+    // THE MIRRORED REGION IS A SECOND COPY OF THE SAME SHAPE, written only when `wr_mir_en` is high.
+    logic [RW-1:0] mir_mem [16][NT];
     logic [BLOCK-1:0] msk_mem [16][NT];
     logic [SCALE_W-1:0] tile_sc [NT];
 
@@ -140,10 +153,20 @@ module tile_bank16
             for (int c = 0; c < NFC; c++) begin
                 for (int i = 0; i < BLOCK; i++) flat_mem[c][wr_bank][wr_tile][i*PW +: PW] <= wr_block[i];
             end
+            // THE TRANSPOSE, ONE VALUE PER BANK. Value `p` of bank `b` becomes value `b` of bank `p`.
+            if (wr_mir_en) begin
+                for (int p = 0; p < BLOCK; p++) begin
+                    mir_mem[p][wr_mir_tile][wr_bank*PW +: PW] <= wr_block[p];
+                    for (int c = 0; c < NFC; c++) flat_mem[c][p][wr_mir_tile][wr_bank*PW +: PW] <= wr_block[p];
+                end
+            end
         end
         if (sc_en) begin
             tile_sc[sc_tile] <= sc_code;
             for (int c = 0; c < NFC; c++) flat_sc[c][sc_tile] <= sc_code;
+        end
+        if (sc_mir_en) begin
+            for (int c = 0; c < NFC; c++) flat_sc[c][sc_mir_tile] <= sc_code;
         end
     end
 
