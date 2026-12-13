@@ -157,7 +157,7 @@ module stage_seq
     logic                 as_rd_en;
     logic [FAW-1:0]       as_rd_addr;
     logic signed [GW-1:0] as_wdata[LANES], as_rdata[LANES];
-    logic                 dr_on, dr_start, dr_done;
+    logic                 dr_on, dr_start, dr_done, dr_arm, dr_kick;
     logic [FAW-1:0]       dr_word, dr_last_word;
     logic [7:0]           dr_m, dr_n0, dr_rows, dr_cols;
 
@@ -249,7 +249,9 @@ module stage_seq
         // output elements is ONE flat block, because the group is the minor axis.
         .st_mode(1'b1), .ac_blk_st(FAW'(16) * fs_ka), .ac_row_st('0),
         .w_blk_st(FAW'(16) * fs_kw), .w_col_st(FAW'(1)),
-        .ac_grp_st(FAW'(1)), .w_grp_st(FAW'(1)),
+        // ONE GROUP IS ONE TILE, WHICH IS SIXTEEN FLAT BLOCKS. At one, feature sixteen read bank one of the SAME tile as
+        // feature zero: rows 0 to 15 of dW passed and row 16 was wrong.
+        .ac_grp_st(FAW'(16)), .w_grp_st(FAW'(16)),
         .rd_en(fs_rd_en), .rd_addr_a(fs_rd_a), .rd_addr_w(fs_rd_w),
         .rd_block_a(fs_blk_a), .rd_scale_a(fs_sc_a),
         .rd_block_w(fs_blk_w), .rd_scale_w(fs_sc_w),
@@ -313,13 +315,20 @@ module stage_seq
         if (clr) begin
             dr_on        <= 1'b0;
             dr_done      <= 1'b0;
+            dr_arm       <= 1'b0;
+            dr_kick      <= 1'b0;
             dr_word      <= '0;
             dr_last_word <= '0;
             dr_m         <= '0;
             dr_n0        <= '0;
+        end else if (dr_arm) begin
+            // THE ARMING CLOCK: the previous pass's `done` is cleared before this pass kicks, so a level cannot be mistaken
+            // for this pass's completion.
+            dr_done <= 1'b0;
         end else if (dr_start) begin
             dr_on        <= 1'b1;
             dr_done      <= 1'b0;
+            dr_kick      <= 1'b1;
             dr_word      <= '0;
             dr_last_word <= FAW'((int'(dr_rows) * int'(dr_cols) / LANES) - 1);
             dr_m         <= '0;
@@ -404,6 +413,7 @@ module stage_seq
                 S_DW: begin
                     mode_w    <= 1'b1;
                     fs_start  <= 1'b1;
+                    dr_kick   <= 1'b0;
                     busy_seen <= 1'b0;
                     st        <= S_DW_W;
                 end
@@ -413,13 +423,18 @@ module stage_seq
                     if (fs_done && (busy_seen || fs_busy)) st <= S_DW_D;
                 end
                 S_DW_D: begin
-                    dr_start <= !dr_on && !dr_done && !dr_start;   // ONE SHOT: a second high clock restarts the drain
-                    if (dr_done) st <= S_DA;
+                    if (dr_done && !dr_on && !dr_arm) dr_arm <= 1'b1;
+                    if (dr_arm)      dr_arm <= 1'b0;
+                    if (!dr_done)    dr_start <= !dr_on && !dr_start;
+                    else             dr_start <= 1'b0;
+                    // FINISHED means the drain ran AND is idle. `dr_done` alone is a level that outlives its pass.
+                    if (dr_kick && dr_done && !dr_on) st <= S_DA;
                 end
 
                 S_DA: begin
                     mode_w    <= 1'b0;
                     fs_start  <= 1'b1;
+                    dr_kick   <= 1'b0;
                     busy_seen <= 1'b0;
                     st        <= S_DA_W;
                 end
@@ -429,8 +444,11 @@ module stage_seq
                     if (fs_done && (busy_seen || fs_busy)) st <= S_DA_D;
                 end
                 S_DA_D: begin
-                    dr_start <= !dr_on && !dr_done && !dr_start;
-                    if (dr_done) begin rb_on <= 1'b1; st <= S_DONE; end
+                    if (dr_done && !dr_on && !dr_arm) dr_arm <= 1'b1;
+                    if (dr_arm)      dr_arm <= 1'b0;
+                    if (!dr_done)    dr_start <= !dr_on && !dr_start;
+                    else             dr_start <= 1'b0;
+                    if (dr_kick && dr_done && !dr_on) begin rb_on <= 1'b1; st <= S_DONE; end
                 end
 
                 S_DONE: st <= S_IDLE;

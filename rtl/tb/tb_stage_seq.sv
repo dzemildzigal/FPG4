@@ -111,10 +111,14 @@ module tb_stage_seq
                 automatic int bv = dut.u_fs.dbg_iw[i][3] ? -b : b;
                 acc8 += av * bv;
             end
-            $display("FR kb %0d m %0d n0 %0d last %0d S %0d sca %0d scw %0d ia0 %0d iw0 %0d",
-                     int'(dut.u_fs.dbg_kb), int'(dut.u_fs.dbg_m), int'(dut.u_fs.dbg_n0), dut.u_fs.dbg_last,
-                     acc8, int'(dut.u_fs.dbg_sca), int'(dut.u_fs.dbg_scw),
-                     int'(dut.u_fs.dbg_ia[0]), int'(dut.u_fs.dbg_iw[0]));
+            $display("FR kb %0d a_addr %0d w_addr %0d S %0d iw %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d",
+                     int'(dut.u_fs.dbg_kb), int'(dut.u_fs.dbg_aa), int'(dut.u_fs.dbg_wa), acc8,
+                     int'(dut.u_fs.dbg_iw[0]),  int'(dut.u_fs.dbg_iw[1]),  int'(dut.u_fs.dbg_iw[2]),
+                     int'(dut.u_fs.dbg_iw[3]),  int'(dut.u_fs.dbg_iw[4]),  int'(dut.u_fs.dbg_iw[5]),
+                     int'(dut.u_fs.dbg_iw[6]),  int'(dut.u_fs.dbg_iw[7]),  int'(dut.u_fs.dbg_iw[8]),
+                     int'(dut.u_fs.dbg_iw[9]),  int'(dut.u_fs.dbg_iw[10]), int'(dut.u_fs.dbg_iw[11]),
+                     int'(dut.u_fs.dbg_iw[12]), int'(dut.u_fs.dbg_iw[13]), int'(dut.u_fs.dbg_iw[14]),
+                     int'(dut.u_fs.dbg_iw[15]));
             if (dut.u_fs.dbg_kb == 8'd1)
                 $display("FR iw kb1: %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d",
                          int'(dut.u_fs.dbg_iw[0]),  int'(dut.u_fs.dbg_iw[1]),  int'(dut.u_fs.dbg_iw[2]),
@@ -138,12 +142,19 @@ module tb_stage_seq
     always @(posedge clk) begin
         if (nw65 == 1 && post < 3) begin
             post <= post + 1;
-            $display("WR65 CELL AFTER  %0d: %h", post, dut.u_store.flat_mem[0][0][65]);
+            $display("WR65 CELL AFTER %0d: c0 %h c1 %h c2 %h c3 %h c4 %h", post,
+                     dut.u_store.flat_mem[0][0][65], dut.u_store.flat_mem[1][0][65],
+                     dut.u_store.flat_mem[2][0][65], dut.u_store.flat_mem[3][0][65],
+                     dut.u_store.flat_mem[4][0][65]);
         end
     end
     always @(posedge clk) begin
         if (dut.tw_en === 1'b1 && dut.tw_tile === 10'd65 && dut.tw_bank === 4'd0) begin
             nw65 <= nw65 + 1;
+            $display("WR65 COPIES: c0 %h c1 %h c2 %h c3 %h c4 %h",
+                     dut.u_store.flat_mem[0][0][65], dut.u_store.flat_mem[1][0][65],
+                     dut.u_store.flat_mem[2][0][65], dut.u_store.flat_mem[3][0][65],
+                     dut.u_store.flat_mem[4][0][65]);
             $display("WR65 AT THE STORE PORT: %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d",
                      int'(dut.u_store.wr_block[0]),  int'(dut.u_store.wr_block[1]),  int'(dut.u_store.wr_block[2]),
                      int'(dut.u_store.wr_block[3]),  int'(dut.u_store.wr_block[4]),  int'(dut.u_store.wr_block[5]),

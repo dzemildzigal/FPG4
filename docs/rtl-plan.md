@@ -9396,3 +9396,49 @@ is the fault, and it is one loop in `tile_bank16`. If they are equal, the weight
 `(TAW+4)'(fs_rd_w[l])` cast.
 
 That is the last one.
+
+## 5.162 dW IS EXACT. THE FAULT WAS A STRIDE LATCHED ONLY IN THE RESET, 2026-12-08
+
+### The fault, and it is the same one I wrote a rule about
+
+`forward_seq` latched its run parameters at the start of a run — `st_mode_q`, `ac_blk_st_q`, `ac_grp_st_q`, `ac_base_r`,
+`wc_base_r` — **but not `w_blk_st_q`**, which was set only in the reset and stayed at **one** for every run.
+
+```
+kb 0  w_addr 1024   (tile 64, bank 0)   correct
+kb 1  w_addr 1025   (tile 64, bank 1)   WRONG — the block is at 1040
+```
+
+The walk read sixteen banks of **one tile** instead of one bank of sixteen tiles, so the gradient operand was one tile's worth of
+classes, not the class's worth of images. Fault 201's rule — *a run's parameters are latched at the start, never only at the
+reset* — written two hours earlier, in the same file.
+
+### After the fix, measured
+
+```
+FR kb 0  a_addr 0   w_addr 1024  S 288   iw 0 0 0 15 0 0 0 0 0 0 15 0 0 15 0 0
+FR kb 1  a_addr 64  w_addr 1040  S 112   iw 0 0 0 0 0 0 0 6 7 15 0 0 15 0 0 0
+```
+
+Both block sums are the reference's own, and **every element of `dW` — 64 by 12 — now matches Python**. The second stride fault was
+the group step: one group is one tile, so it is **sixteen** flat blocks and not one; at one, rows 0 to 15 passed and row 16 failed.
+
+### dA is the last pass, and it is off by exactly four
+
+```
+dA [0][0]  measured -720   reference -2880
+dA [0][1]  measured -360   reference -3240
+```
+
+**Every element is a quarter of the reference**, which is a two-bit point difference and not an operand difference: an identical
+stride fault would drop whole blocks and the ratio would not be a clean power of two. The dA walk's point arrives as `fs_p = p_g_da`,
+so the next check is that field against the gradient fixture's own `daP` (49).
+
+### The rules this stretch added, in full
+
+| Rule | Fault |
+| :--- | --- |
+| a run's parameters are latched at the start, never only at the reset | 201, broken again here |
+| a bench must never sample a live datapath register to learn what a pipeline consumed | five false leads |
+| one group is one tile, which is sixteen flat blocks | this section |
+| a scale belongs to a block, and a tile's code covers all sixteen of its blocks | 5.150 |

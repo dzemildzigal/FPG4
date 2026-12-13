@@ -179,6 +179,8 @@ module forward_seq
     scale_t                dbg_scw;
     logic                  dbg_valid;
     logic                  dbg_last;
+    logic [AW-1:0]         dbg_wa;
+    logic [AW-1:0]         dbg_aa;
     logic                  w_swap_q;
     logic                  st_mode_q;
     logic [AW-1:0]         ac_blk_st_q;
@@ -188,6 +190,15 @@ module forward_seq
     logic [AW-1:0]         w_grp_st_q;
     logic [AW-1:0]         ac_base_r;
     logic [AW-1:0]         wc_base_r;
+
+    // THE ADDRESS THE READ PRESENTED, HELD ONE CLOCK SO A FIRE CAN NAME ITS OWN BLOCK.
+    logic [AW-1:0] wa_hold, aa_hold;
+    always_ff @(posedge clk) begin
+        if (rd_en) begin
+            wa_hold <= rd_addr_w[0];
+            aa_hold <= rd_addr_a;
+        end
+    end
 
     // THE ELEMENT OF THE FIRE, WHICH IS NOT THE ELEMENT OF THE READ. The read runs one clock ahead of the fire, so at the
     // boundary of two output elements the block on the wires belongs to the element that is finishing. These four
@@ -329,6 +340,8 @@ module forward_seq
             dbg_valid <= fire;
             if (fire) begin
                 dbg_kb  <= f_kb;
+                dbg_wa  <= wa_hold;
+                dbg_aa  <= aa_hold;
                 dbg_n0  <= f_n0;
                 dbg_m   <= f_m;
                 dbg_sca <= rd_scale_a;
@@ -364,6 +377,11 @@ module forward_seq
                     // 1 where the tiled form says 16 — the forward expression, with `st_mode_q` stuck at nought.
                     st_mode_q   <= st_mode;
                     ac_blk_st_q <= ac_blk_st;
+                    // THE WEIGHT BLOCK STEP WAS LATCHED ONLY IN THE RESET. It stayed at one for every run, so the walk
+                    // read bank after bank of ONE tile instead of a block of sixteen addresses per reduction step: kb 1
+                    // came back as address 1025 where the store holds that block at 1040. Fault 201's rule, broken again
+                    // in the same file it was written for.
+                    w_blk_st_q  <= w_blk_st;
                     ac_grp_st_q <= ac_grp_st;
                     w_grp_st_q  <= w_grp_st;
                     ac_base_r   <= ac_base;
