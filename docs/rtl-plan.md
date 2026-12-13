@@ -9004,3 +9004,40 @@ out at the tail.** That is a fill-order question for the gradient window, not a 
 
 The next test is the window: write 16 known values at one position, read the encoder's `win_vec`, and check the order. That
 is a 20-line bench and it closes the last difference between the fabric and the reference.
+
+## 5.152 THE JOIN IS CORRECT IN EVERY PIECE AND THE POINT IS STILL OPEN, 2026-12-08
+
+### What is now proven, piece by piece
+
+| Piece | Evidence |
+| :--- | :--- |
+| the store's A record | `12 15 11 14 13 10 14 11 14 15 14 14 13 14 12 13` at scale 153 — **the reference's own record, digit for digit** |
+| the store's dz record | the word `00f00f000000f000` holds `0 0 0 15 0 0 0 0 0 0 15 0 0 15 0 0` **bottom nibble first** — the reference's record |
+| the walk's address for image block 1 | 64 flat blocks = `16 * n_groups`, the encoder's own numbering |
+| the scale | one code per tile, written to **all sixteen** of its banks, which is `np.repeat(atc.T, BLOCK)` |
+| the encoder's axis assignment | bank = feature, position = image — `tile_encode` lines 25 to 27, and it is what dW needs |
+
+**So the engine is right. The pieces are right. The difference is the SHIFT.**
+
+### The reference's own per-block pipeline, for element (0,0)
+
+```
+kb 0: S   288  T  8640  Y 59  E 1
+kb 1: S   112  T  4032  Y 59  E 1
+kb 2: S  -144  T -6048  Y 58  E 0
+kb 3: S    12  T   432  Y 59  E 1
+kb 4: S   144  T  5184  Y 59  E 1
+kb 5: S     0  T     0  Y 59  E 1
+kb 6: S    96  T  2880  Y 59  E 1
+kb 7: S   144  T  3456  Y 59  E 1
+reference dW[0][0] = 43200
+```
+
+`S` is the raw payload dot product of one block, `E` is that block's own shift, `T` is `S` brought to the common exponent and
+`Y` is `T` rounded. The reference's answer is built from the `T` column at the layer's point.
+
+**The next test is one line of bench: print the RTL's `S` for these eight blocks.** If they are `288, 112, -144, 12, 144, 0,
+96, 144`, the operands are right and only the shift is wrong, which is a `p_exp` question and lives in one register. If they
+differ, the pairing is wrong and the recorder already shows how to find where.
+
+That is the whole remaining gap: eight numbers, one comparison.
