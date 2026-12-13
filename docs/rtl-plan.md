@@ -8697,3 +8697,34 @@ become address decoders, or they go. The unit that must change is the store's po
 
 **That is one block (`tile_bank16` into a five-port store shaped like `tile_mem_bank4`) and one rewire of `stage_seq`.** The
 bench that proves it already exists: `tb_stage_seq` (8,967 checks) and `tb_bwd_walk` (9,216).
+
+## 5.144 THE ACTIVATION SIDE NEEDS NO SWAP AT ALL, 2026-12-08
+
+§5.143 said the join would need a five-port store shaped like `tile_mem_bank4` and an address-format change. Working the two
+layouts through the walker's own formulas shows the second half of that is **not needed**.
+
+| store | one row `m`, block `kb` | row stride | block stride |
+| :--- | :--- | ---: | ---: |
+| forward pass, A | `m * kb_count + kb` | `kb_count` | 1 |
+| `dW`, A read transposed | `f * img_blocks + img_b` | `img_blocks` | 1 |
+| `dA`, dz read plain | `m * class_blocks + kb` | `class_blocks` | 1 |
+
+**In all three, the row stride is the block count along the reduction axis and the block stride is one.** The reduction
+axis changes name — features, images, classes — and the arithmetic does not change, because "a row of the store is one
+output, its blocks run along the reduction" is the SAME sentence in every case.
+
+So on the activation side there is nothing to swap. Only the **weight** side does, and that is implemented and measured
+(`w_swap`, 9,216 checks).
+
+### What that leaves
+
+| Item | Size |
+| :--- | :--- |
+| `tile_bank16` gains a flat read port `(addr)` into `(tile, bank)` = `(addr >> 4, addr & 15)` | **wiring**: the encoder already names a tile and a bank |
+| the five simultaneous reads need five copies of the payload array | the same structure `tile_mem_bank4` already uses |
+| `stage_seq`'s `dgemm` is replaced by `forward_seq`, and `hold` goes | one instance and one port list |
+| `lane_feeder` / `da_feeder` become the store's address inputs | they already compute exactly these addresses (`dw_addr`, `da_addr`) |
+
+**The transpose is one wiring choice in the encoder (which 16 values form a record), one address split in the store, and
+two stride numbers in the walker.** No copy, no second store, no second engine. That is what was asked for, and three of
+the four pieces are already measured.
