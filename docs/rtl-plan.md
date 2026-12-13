@@ -8873,3 +8873,36 @@ plane. The ports are in and tied off, so the mirror costs nothing and nothing de
 
 `tb_stage_seq`'s own bookkeeping has a stale class count (its `gotW` grid is twelve wide while the descriptor says sixteen),
 which is a bench fault and is fixed at the same time.
+
+## 5.149 THE JOIN FINALLY DRAINS, AND THE NUMBER IS STILL WRONG, 2026-12-08
+
+### What now works, measured
+
+| Step | Evidence |
+| :--- | :--- |
+| the walker fires and the lanes multiply | `NOTE dw take 0: m 0 n0 0 acc 30096 -19008 34560 44496` |
+| the drain emits, one take per word, no repeats | take 0 at (0,0), take 1 at (0,4) — the row-and-column order the record wants |
+| the bench records the takes | it now reports a value instead of zero |
+| the operands reach the lanes from the **store's flat port** | `ia 12 9 sc_a 153 | iw 0 0 sc_w 86` — A and dz, their own codes and scales |
+
+### The faults this round, all mine
+
+| Symptom | Cause |
+| :--- | :--- |
+| no take ever left the block | the drain's state machine could not tell "not started" from "finished" and restarted the drain every clock. A **level** `dr_done` fixes it |
+| the same word taken twice | `dr_start` stayed high because `dr_on` had not risen in the same clock; it is now **one shot** |
+| a mirrored plane that was never needed | in the plain layout the class is the BANK and the image block is the TILE, so `kb*16 + (n0+k)` already names sixteen images of one class. The mirror hardware stays, tied off, and nothing uses it |
+
+### The one open number
+
+```
+measured  30096  -19008   34560   44496
+reference 43200  -43200   49176   52992
+```
+
+Same sign pattern, ratio about 0.70, and 0.70 is not a shift — a shift would be a power of two. So a **subset of the reduction
+is missing or doubled**, and the next step is one element worked by hand: the bench already prints, per fire, the two codes,
+the two scales and the point, so a Python recomputation of element [0][0] from exactly those printed operands names the block
+that is wrong. That is the next gate, and it is a bench-and-Python job, not an RTL guess.
+
+**Everything else is green: 81 benches, 0 FAIL. `tb_stage_seq`, `tb_train_top`, `tb_mixed_top` stay parked.**

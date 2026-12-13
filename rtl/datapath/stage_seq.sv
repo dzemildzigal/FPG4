@@ -157,7 +157,7 @@ module stage_seq
     logic                 as_rd_en;
     logic [FAW-1:0]       as_rd_addr;
     logic signed [GW-1:0] as_wdata[LANES], as_rdata[LANES];
-    logic                 dr_on, dr_start;
+    logic                 dr_on, dr_start, dr_done;
     logic [FAW-1:0]       dr_word, dr_last_word;
     logic [7:0]           dr_m, dr_n0, dr_rows, dr_cols;
 
@@ -205,6 +205,8 @@ module stage_seq
         .wr_en(tw_en), .wr_tile(tw_tile), .wr_bank(tw_bank), .wr_block(tw_block), .wr_msk(tw_msk),
         // A AND W ARE MIRRORED, dz IS NOT. The shared operand of dW is A and of dA is W, and each must be stored with
         // its SIXTEEN IMAGES along the record; dz is already stored that way, with sixteen classes.
+        // THE PER-LANE OPERAND IS THE ONE THAT NEEDS THE TRANSPOSE: dz for dW (its record runs along images, and dW is
+        // per class) and W for dA (its record runs along features, and dA is per feature).
         .wr_mir_en(1'b0), .wr_mir_tile('0),
         .sc_en(tw_sc_en), .sc_tile(tw_tile), .sc_code(tw_sc),
         .sc_mir_en(1'b0), .sc_mir_tile('0),
@@ -307,18 +309,25 @@ module stage_seq
     always_ff @(posedge clk) begin
         if (clr) begin
             dr_on        <= 1'b0;
+            dr_done      <= 1'b0;
             dr_word      <= '0;
             dr_last_word <= '0;
             dr_m         <= '0;
             dr_n0        <= '0;
         end else if (dr_start) begin
             dr_on        <= 1'b1;
+            dr_done      <= 1'b0;
             dr_word      <= '0;
             dr_last_word <= FAW'((int'(dr_rows) * int'(dr_cols) / LANES) - 1);
             dr_m         <= '0;
             dr_n0        <= '0;
         end else if (dr_on && !hold) begin
-            if (dr_word == dr_last_word) dr_on <= 1'b0;
+            if (dr_word == dr_last_word) begin
+                dr_on   <= 1'b0;
+                // THE DRAIN SAYS WHEN IT IS FINISHED. Without a level the state machine that waits for it could not tell "not
+                // started" from "finished" and restarted the drain every clock: measured, no take ever left the block.
+                dr_done <= 1'b1;
+            end
             else begin
                 dr_word <= dr_word + FAW'(1);
                 if ((int'(dr_n0) + LANES) >= int'(dr_cols)) begin
@@ -401,9 +410,8 @@ module stage_seq
                     if (fs_done && (busy_seen || fs_busy)) st <= S_DW_D;
                 end
                 S_DW_D: begin
-                    if (dr_on) dr_start <= 1'b0;
-                    else if (!dr_start) dr_start <= 1'b1;
-                    else st <= S_DA;
+                    dr_start <= !dr_on && !dr_done && !dr_start;   // ONE SHOT: a second high clock restarts the drain
+                    if (dr_done) st <= S_DA;
                 end
 
                 S_DA: begin
@@ -418,9 +426,8 @@ module stage_seq
                     if (fs_done && (busy_seen || fs_busy)) st <= S_DA_D;
                 end
                 S_DA_D: begin
-                    if (dr_on) dr_start <= 1'b0;
-                    else if (!dr_start) dr_start <= 1'b1;
-                    else begin rb_on <= 1'b1; st <= S_DONE; end
+                    dr_start <= !dr_on && !dr_done && !dr_start;
+                    if (dr_done) begin rb_on <= 1'b1; st <= S_DONE; end
                 end
 
                 S_DONE: st <= S_IDLE;

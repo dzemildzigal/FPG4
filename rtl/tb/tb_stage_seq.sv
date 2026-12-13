@@ -21,7 +21,7 @@ module tb_stage_seq
 
     localparam int BLOCK = 16, LANES = 4, DW = 40, AW = 6, BAW = 3, GW = 48, TAW = 10;
     localparam int IMAX = 128, FMAX = 64, CMAX = 16, KMAX = 128, MMAX = 64;
-    localparam int BASE_A = 0, BASE_Z = 64, BASE_W = 128;   // all three in the NEAR half: the mirror lives at base + NT/2
+    localparam int BASE_A = 0, BASE_Z = 64, BASE_W = 128;   // near half; the mirror of dz and W lives at base + NT/2
 
     logic clk = 1'b0;
     always #5 clk = ~clk;
@@ -41,7 +41,7 @@ module tb_stage_seq
 
     // ---- the run's descriptor
     logic signed [8:0]  p_a = 9'd42, p_z = 9'd38, p_w = 9'd32, p_g_dw = 9'd58, p_g_da = 9'd49;
-    logic [15:0] n_img = 16'd128, n_feat = 16'd64, n_cls = 16'd16;
+    logic [15:0] n_img = 16'd128, n_feat = 16'd64, n_cls = 16'd12;
     logic [15:0] nb_a = 16'd8, ng_a = 16'd4, ng_w = 16'd4;
     logic [15:0] base_a = 16'(BASE_A), base_z = 16'(BASE_Z), base_w = 16'(BASE_W);
     logic start = 1'b0, busy, done;
