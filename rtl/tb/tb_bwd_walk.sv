@@ -118,6 +118,21 @@ module tb_bwd_walk;
         end
     end
 
+    // ---- THE TRACE: the address and the two scales of each fire, one clock behind the read, exactly as the memory is.
+    logic [AW-1:0] qa, qw;
+    int            tn = 0;
+    always_ff @(posedge clk) begin
+        if (rd_en) begin
+            qa <= rd_addr_a;
+            qw <= rd_addr_w[0];
+        end
+        if (lane_valid && tn < 10) begin
+            tn <= tn + 1;
+            $display("NOTE fire %0d: a_addr %0d w_addr %0d sa %0d sw %0d a0 %0d w0 %0d",
+                     tn, qa, qw, rd_scale_a, rd_scale_w[0], rd_block_a[0], rd_block_w[0][0]);
+        end
+    end
+
     // ---- the run
     integer nfail = 0, ncheck = 0, clocks = 0;
     int     wbase;

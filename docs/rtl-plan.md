@@ -8659,8 +8659,41 @@ That is bit-exact for every inference run by construction, and `tb_fwd_engine` a
 `dgemm` instantiates `lane_array` — the same heart as inference — so **the reduction was never duplicated**. What was
 duplicated is `tile_bank16`, `ans_store` and `stage_seq`'s three encodes, and that duplication is the 17 times of §5.141.
 
-`tb_bwd_walk` is written and **compiled but not run**: it drives `forward_seq` + `lane_array` + `acc_store` from
-`tb_dgemm`'s own fixture and compares against the reference accumulator. It walks the right number of clocks and reads the
-right addresses; its values disagree, and the disagreement is in the bench's own feed, because the same fixture passes
-through `dgemm` with the same data. It stays out of the run list until that is settled — **a red bench in the run list is a
-lie with a timestamp**.
+`tb_bwd_walk` **passes**: it drives `forward_seq` + `lane_array` + `acc_store` from `tb_dgemm`'s own fixture, and both of
+the reference's GEMMs come back element for element — **9,216 checks, 0 failures**, in the run list, in the gate.
+
+**The red run was the mux fault, not the bench.** The first build applied the swapped address expression to every walk, and
+`n_off` did not wrap with `n0`, so the forward path was corrupted in the bench and in `tb_fwd_engine` at the same time. With
+the forward expression kept verbatim behind the switch, both benches pass.
+
+### What this establishes, and what it does not
+
+| Claim | State |
+| :--- | :--- |
+| a backward GEMM runs on the inference walker | **measured**: two GEMM families, 9,216 elements |
+| the transpose is an address order | **measured**: the same fixture, no copy, no second store |
+| `dgemm` is a second copy of `forward_seq` | **true in arithmetic**, not yet true in the tree: `stage_seq` still instantiates `dgemm` |
+| the 17 times is gone | **no**. `tile_bank16` and `ans_store` still exist |
+
+## 5.143 THE JOIN THAT REMOVES `dgemm`, AND WHY IT IS A JOIN AND NOT AN EDIT, 2026-12-08
+
+`dgemm` and `forward_seq` differ in ONE thing: **who owns the address.**
+
+| | `dgemm` | `forward_seq` |
+| :--- | :--- | :--- |
+| the address | **requested** on `a_m/a_n0/a_b` with an `ahead` handshake, answered by a feeder on `feed` | **generated** on `rd_addr_a` and `rd_addr_w[k]`, answered by a memory one clock later |
+| the block source | `lane_feeder` / `da_feeder`, which read the store themselves | the store's own registered output |
+| backpressure | `hold` | none: the walk never waits |
+
+So replacing `dgemm` with `forward_seq` inside `stage_seq` means **the store feeds the walk directly** and the two feeders
+become address decoders, or they go. The unit that must change is the store's port set, not the walker:
+
+1. `tile_bank16`'s read ports must answer **five addresses per clock** (one activation, four weights) with one clock of
+   latency — which is what `tile_mem_bank4` already is, and what `forward_seq` already expects.
+2. `lane_feeder` and `da_feeder` then hold no state and carry no handshake: their address arithmetic (`dw_addr`, `da_addr`)
+   becomes the store's address input.
+3. `stage_seq`'s `hold` disappears with `dgemm`, and the answer path is `acc_we`/`acc_addr` into `acc_store`, exactly as
+   inference does it.
+
+**That is one block (`tile_bank16` into a five-port store shaped like `tile_mem_bank4`) and one rewire of `stage_seq`.** The
+bench that proves it already exists: `tb_stage_seq` (8,967 checks) and `tb_bwd_walk` (9,216).
