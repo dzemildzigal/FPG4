@@ -42,6 +42,18 @@ module forward_seq
     input  logic [7:0]              m_count,   // input rows of the layer, one output row per m
     input  logic [AW-1:0]           ac_base,   // first address of the activation area
     input  logic [AW-1:0]           wc_base,   // first address of the weight area
+    // THE TWO STRIDES OF THE WEIGHT WALK, AND THEY ARE THE WHOLE DIFFERENCE BETWEEN THE FORWARD PASS AND A BACKWARD ONE.
+    //
+    // THE FORWARD PASS addresses its weights `wc_base + kb * n_count + n`: the block index along the reduction axis steps
+    // by a whole output row, and the output column steps by one. `dW = A' dz` needs the SAME memory read with those two
+    // strides EXCHANGED — `a_base + kb + n * img_blocks` — because there A is the operand whose 16 values lie along the
+    // images, which is the reduction axis of that GEMM. `dA = dz W'` needs the forward formula unchanged, because W is
+    // already stored with the classes along the reduction axis.
+    //
+    // SO THE TRANSPOSE IS TWO NUMBERS, NOT A COPY AND NOT A SECOND ENGINE. `w_swap` low keeps the forward pass exactly as
+    // it was, bit for bit, which is what every existing bench and the board run depend on.
+    input  logic                    w_swap,    // high: the two strides are exchanged, which is the dW walk
+    input  logic [AW-1:0]           w_nst_in,  // the stride of one output column when swapped: the image block count
 
     // the five tile memory read ports: bank 0 is the activation, banks 1 to LANES are the weights
     output logic                    rd_en,
@@ -131,6 +143,15 @@ module forward_seq
     // the old width was not a live fault. Sixteen bits remove the trap for free and cost nothing measurable.
     logic [15:0]           row_off;
 
+    // THE WEIGHT WALK'S TWO STEPS, LATCHED WITH THE RUN. `w_kst` is how far one block along the reduction axis moves the
+    // weight address: a whole output row in the forward walk, `n_count`, and ONE when the strides are exchanged.
+    // weight address, `w_nst` is how far one output column moves it, and `n_off` holds `n0 * w_nst` so that the column
+    // multiply never sits in the path to the memory's address port.
+    logic [AW-1:0]         w_kst_q;
+    logic [AW-1:0]         w_nst_q;
+    logic [AW-1:0]         n_off;
+    logic                  w_swap_q;
+
     // THE ELEMENT OF THE FIRE, WHICH IS NOT THE ELEMENT OF THE READ. The read runs one clock ahead of the fire, so at the
     // boundary of two output elements the block on the wires belongs to the element that is finishing. These four
     // registers travel with the block: its index along the reduction axis, the two counters of its element, and the word
@@ -174,9 +195,13 @@ module forward_seq
     assign rd_en     = step;
     assign rd_addr_a = ac_row + AW'(kb);
 
+    // ONE OUTPUT COLUMN IS `n_off` PLUS THE LANE'S OWN OFFSET. With the forward strides that is `n0 + k`; with the
+    // exchanged ones it is `(n0 + k) * img_blocks`. `k * w_nst_q` is a shift and two adds of a four-wide constant, not a
+    // multiply: k is nought, one, two or three.
     always_comb begin
         for (int k = 0; k < LANES; k++) begin
-            rd_addr_w[k] = w_row + AW'(n0) + AW'(k);
+            rd_addr_w[k] = w_swap_q ? (w_row + n_off + AW'(k) * w_nst_q)
+                                    : (w_row + AW'(n0) + AW'(k));
         end
     end
 
@@ -206,6 +231,10 @@ module forward_seq
             ac_row    <= '0;
             w_row     <= '0;
             row_off   <= '0;
+            w_kst_q   <= AW'(1);
+            w_nst_q   <= AW'(1);
+            w_swap_q  <= 1'b0;
+            n_off     <= '0;
             running   <= 1'b0;
             busy      <= 1'b0;
             done      <= 1'b0;
@@ -269,14 +298,20 @@ module forward_seq
                 // used to wrap one index later, which is the clock this lever removes.
                 if ((kb + 8'd1) < kb_q) begin
                     kb    <= kb + 8'd1;
-                    w_row <= w_row + AW'(n_q);
+                    // THE FORWARD STEP IS `n_q`, VERBATIM AS IT WAS; the swapped walk steps by one block.
+                    w_row <= w_swap_q ? (w_row + AW'(1)) : (w_row + AW'(n_q));
                 end else begin
                     kb    <= 8'd0;
                     w_row <= wc_q;
                     if ((n0 + 8'(LANES)) < n_q) begin
-                        n0 <= n0 + 8'(LANES);
+                        n0    <= n0 + 8'(LANES);
+                        if (w_swap_q) n_off <= n_off + AW'(LANES) * w_nst_q;
                     end else begin
-                        n0 <= 8'd0;
+                        // THE COLUMN OFFSET WRAPS WITH THE COLUMN. `n_off` carries `n0 * w_nst` so the multiply stays out
+                        // of the memory's path; leaving it standing when `n0` wrapped walked the next row at the end of
+                        // the previous one, which is how `tb_fwd_engine` read 355 where the model says 39.
+                        n0    <= 8'd0;
+                        n_off <= '0;
                         if ((m + 8'd1) < m_q) begin
                             m       <= m + 8'd1;
                             ac_row  <= ac_row + AW'(kb_q);

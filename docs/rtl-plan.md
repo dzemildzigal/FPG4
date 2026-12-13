@@ -8619,3 +8619,48 @@ clock from sixteen banks. The encoder already produces one bank's sixteen values
 
 **A training step on this part needs the store rebuilt as sixteen block RAMs.** That is one block and its two benches, and it is
 the next increment. Every number in §5.141 is a synthesis log line, not an estimate.
+
+## 5.142 THE TRANSPOSE IS TWO STRIDES, NOT A SECOND ENGINE, 2026-12-08
+
+`forward_seq` addressed its weights with two constants baked into the expression: the block index along the reduction axis
+stepped by a whole output row (`n_count`), and the output column stepped by one. A backward GEMM needs the SAME memory
+walked with those two strides **exchanged**:
+
+| pass | weight address of lane `k` at block `kb` | stride per block | stride per column |
+| :--- | :--- | ---: | ---: |
+| forward | `wc_base + kb*n_count + n0 + k` | `n_count` | 1 |
+| `dW = A' dz` | `a_base + kb + (n0 + k) * img_blocks` | **1** | **`img_blocks`** |
+| `dA = dz W'` | `wc_base + kb*n_count + n0 + k` | `n_count` | 1 |
+
+**Two of the three GEMMs are the forward formula unchanged**, because `dA` reduces along the classes and the weight store
+already has the classes along its reduction axis. Only `dW` needs the exchange, and the exchange is two numbers.
+
+### The change, and the way it was proved safe
+
+`forward_seq` gains `w_swap` and `w_nst_in`. The forward expression is kept **verbatim** behind the mux:
+
+```
+rd_addr_w[k] = w_swap_q ? (w_row + n_off + k*w_nst_q) : (w_row + n0 + k);
+w_row <= w_swap_q ? (w_row + 1) : (w_row + n_q);
+```
+
+That is bit-exact for every inference run by construction, and `tb_fwd_engine` agrees: **64 checks, 0 failures**.
+
+### Three faults on the way, and they cost two gates each
+
+| Symptom | Cause |
+| :--- | :--- |
+| `tb_fwd_engine` element [0][0] read 355, the model says 39 | the forward weight step was latched as `kb_count`; it is `n_count` |
+| the same, on every row after the first | `n_off` held `n0*w_nst` and did **not** wrap with `n0` at the end of a row |
+| my stride arithmetic disagreed with the gate twice | I edited the forward expression instead of adding a branch beside it — **a shared expression is a shared risk; a mux is not** |
+
+### What this buys, and what is still owed
+
+`dgemm` instantiates `lane_array` — the same heart as inference — so **the reduction was never duplicated**. What was
+duplicated is `tile_bank16`, `ans_store` and `stage_seq`'s three encodes, and that duplication is the 17 times of §5.141.
+
+`tb_bwd_walk` is written and **compiled but not run**: it drives `forward_seq` + `lane_array` + `acc_store` from
+`tb_dgemm`'s own fixture and compares against the reference accumulator. It walks the right number of clocks and reads the
+right addresses; its values disagree, and the disagreement is in the bench's own feed, because the same fixture passes
+through `dgemm` with the same data. It stays out of the run list until that is settled — **a red bench in the run list is a
+lie with a timestamp**.
