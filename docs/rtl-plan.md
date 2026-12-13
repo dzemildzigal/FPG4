@@ -9281,3 +9281,38 @@ Everything else in the chain is now measured and correct:
 | the accumulator chain | correct |
 
 **One duplicated write is the whole remaining gap.**
+
+## 5.159 THE CODES ARE RIGHT AND THEY LAND TWO POSITIONS LATE, 2026-12-08
+
+### Measured at the same clock, the same wires
+
+```
+encoder's tw_block :  0 0 0 0 0 0 0 6 7 15 0 0 15  0 0 0
+the cell it lands in: 0 0 0 0 0 0 0 0 0  6  7 15  0 0 15 0     (0x000f00f760000000, nibble 0 first)
+```
+
+**The same codes, the same count, shifted by exactly TWO positions.** `6` should sit at position 7 and sits at 9; `15` should sit at 12
+and sits at 14. Nothing is lost and nothing is duplicated.
+
+### What that means
+
+The encoder's array and the store's packing disagree by an **index offset of two**, not by an address and not by a scale. Both sides
+use `i * PW +: PW` with `PW = PAYLOAD_W = 4`, so the offset cannot come from the width. It comes from **where the loop starts**: the
+store's write loop and the encoder's array are two different declarations of sixteen, and one of them begins two entries later.
+
+The candidates, in the order they can be checked by reading rather than simulating:
+
+1. `tile_bank16`'s write loop is `for (int i = 0; i < BLOCK; i++) ... [i*PW +: PW] <= wr_block[i]` — if `BLOCK` there is not sixteen,
+   or if `wr_block` is declared `[BLOCK]` with a different base, the loop shifts.
+2. the encoder's `enc_p` array is filled from `win_vec[i]` — a two-entry offset there would shift the codes and the print would show
+   it, so this is unlikely: the print shows the correct order.
+
+**A two position shift with the values intact is an array-bound or loop-start fault**, and it is the last difference between the fabric
+and Python. Everything before it is measured and correct:
+
+| Stage | State |
+| :--- | :--- |
+| fixture, fill, window | correct |
+| encoder's `tw_block` | **correct, printed** |
+| the store's cell | the same codes, shifted by two |
+| the walker | addresses, scales and the block product all correct |

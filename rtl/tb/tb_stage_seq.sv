@@ -105,6 +105,29 @@ module tb_stage_seq
     // No registered output is sampled here — `tw_en`, `tw_tile`, `tw_block` are the encoder's own outputs on the clock it
     // writes them, so this reading has no alignment to get wrong.
     int ntw = 0;
+    // EVERY WRITE TO (tile 65, bank 0). One write is correct; two means the gradient is encoded twice and the second wins.
+    int nw65 = 0;
+    int post = 0;
+    always @(posedge clk) begin
+        if (nw65 == 1 && post < 3) begin
+            post <= post + 1;
+            $display("WR65 CELL AFTER  %0d: %h", post, dut.u_store.flat_mem[0][0][65]);
+        end
+    end
+    always @(posedge clk) begin
+        if (dut.tw_en === 1'b1 && dut.tw_tile === 10'd65 && dut.tw_bank === 4'd0) begin
+            nw65 <= nw65 + 1;
+            $display("WR65 CELL BEFORE %h  want-first-four %0d %0d %0d %0d",
+                     dut.u_store.flat_mem[0][0][65],
+                     int'(dut.tw_block[0]), int'(dut.tw_block[1]), int'(dut.tw_block[2]), int'(dut.tw_block[3]));
+            $display("WR65 #%0d enc_sel %0d: %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d",
+                     nw65, int'(dut.enc_sel),
+                     int'(dut.tw_block[0]),  int'(dut.tw_block[1]),  int'(dut.tw_block[2]),  int'(dut.tw_block[3]),
+                     int'(dut.tw_block[4]),  int'(dut.tw_block[5]),  int'(dut.tw_block[6]),  int'(dut.tw_block[7]),
+                     int'(dut.tw_block[8]),  int'(dut.tw_block[9]),  int'(dut.tw_block[10]), int'(dut.tw_block[11]),
+                     int'(dut.tw_block[12]), int'(dut.tw_block[13]), int'(dut.tw_block[14]), int'(dut.tw_block[15]));
+        end
+    end
     always @(posedge clk) begin
         if (dut.tw_en === 1'b1 && dut.tw_tile === 10'd65 && dut.tw_bank === 4'd0 && ntw < 1) begin
             ntw <= ntw + 1;
