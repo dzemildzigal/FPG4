@@ -117,6 +117,13 @@ module tb_stage_seq
     always @(posedge clk) begin
         if (dut.tw_en === 1'b1 && dut.tw_tile === 10'd65 && dut.tw_bank === 4'd0) begin
             nw65 <= nw65 + 1;
+            $display("WR65 AT THE STORE PORT: %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d",
+                     int'(dut.u_store.wr_block[0]),  int'(dut.u_store.wr_block[1]),  int'(dut.u_store.wr_block[2]),
+                     int'(dut.u_store.wr_block[3]),  int'(dut.u_store.wr_block[4]),  int'(dut.u_store.wr_block[5]),
+                     int'(dut.u_store.wr_block[6]),  int'(dut.u_store.wr_block[7]),  int'(dut.u_store.wr_block[8]),
+                     int'(dut.u_store.wr_block[9]),  int'(dut.u_store.wr_block[10]), int'(dut.u_store.wr_block[11]),
+                     int'(dut.u_store.wr_block[12]), int'(dut.u_store.wr_block[13]), int'(dut.u_store.wr_block[14]),
+                     int'(dut.u_store.wr_block[15]));
             $display("WR65 CELL BEFORE %h  want-first-four %0d %0d %0d %0d",
                      dut.u_store.flat_mem[0][0][65],
                      int'(dut.tw_block[0]), int'(dut.tw_block[1]), int'(dut.tw_block[2]), int'(dut.tw_block[3]));

@@ -9316,3 +9316,44 @@ and Python. Everything before it is measured and correct:
 | encoder's `tw_block` | **correct, printed** |
 | the store's cell | the same codes, shifted by two |
 | the walker | addresses, scales and the block product all correct |
+
+## 5.160 CORRECTION: THE CELL IS RIGHT. I READ MY OWN HEX BACKWARDS, 2026-12-08
+
+§5.159 said the codes landed two positions late. **They do not.** The word `0x000f00f760000000`, read from the least significant
+nibble, is
+
+```
+0 0 0 0 0 0 0 6 7 15 0 0 15 0 0 0
+```
+
+which is the reference exactly: `6` at position 7, `7` at 8, `15` at 9 and `15` at 12. I transcribed the hex digits from the most
+significant end and invented a shift that was not there. **That is the fifth time in this investigation that a measurement of mine,
+not the hardware, was wrong**, and every one of them was a direction or an alignment: a nibble order, a registered output, a live
+register, a tile divided by sixteen, and now a hex string.
+
+### So the chain is now correct at every point I can measure*
+
+| Stage | Measurement |
+| :--- | :--- |
+| the fixture's integers | the reference's own |
+| the fill | correct, read from the window's memory |
+| the window | correct, and not overwritten by the next fill |
+| the encoder's `tw_block` | correct, printed at the write |
+| **the store's port at that write** | **`0 0 0 0 0 0 0 6 7 15 0 0 15 0 0 0`, correct** |
+| **the cell after the write** | **the same sixteen codes, correct** |
+| the walker's addresses | 0, 64, 128 … = `16 * n_groups`, correct |
+| the walker's scales | 153 154 151 154 154 153 153 152, the reference's own |
+| the walker's block product | S = 288, the reference's own |
+
+\* with one caveat that matters: every reading of what the **lanes** received was taken from `forward_seq`'s outputs, which are the
+memory's registered outputs, and those have moved on. Those readings, not the hardware, are what pushed the investigation from one
+false lead to the next.
+
+### What is left is ONE number and one counter
+
+The bench still reports dW[0][0] = 14688 against 43200, and its per-element counter reports **fourteen** lane-valids before the first
+accumulator write where eight is the contract. Everything else is verified.
+
+The next measurement must come from **inside** `forward_seq` at its own fire (`lane_valid`, `lane_last`, `ia`, `iw`, `sc_a`, `sc_w`
+latched in the same cycle), because that is the only place where the block index and the operands cannot drift apart. Anything read
+from outside has now been wrong five times.
