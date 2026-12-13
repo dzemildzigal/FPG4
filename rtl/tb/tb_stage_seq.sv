@@ -101,6 +101,20 @@ module tb_stage_seq
     int nS = 0;
     // THE WINDOW, AS THE ENCODER SEES IT: the sixteen integers of (blk 1, pos 0) during the dz encode.
     int nwin = 0;
+    // AT THE POINT OF PRODUCTION: the codes the ENCODER is writing, for tile 65 (the gradient's image block 1), bank 0.
+    // No registered output is sampled here — `tw_en`, `tw_tile`, `tw_block` are the encoder's own outputs on the clock it
+    // writes them, so this reading has no alignment to get wrong.
+    int ntw = 0;
+    always @(posedge clk) begin
+        if (dut.tw_en === 1'b1 && dut.tw_tile === 10'd65 && dut.tw_bank === 4'd0 && ntw < 1) begin
+            ntw <= ntw + 1;
+            $display("ENC tw tile65 bank0: %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d",
+                     int'(dut.tw_block[0]),  int'(dut.tw_block[1]),  int'(dut.tw_block[2]),  int'(dut.tw_block[3]),
+                     int'(dut.tw_block[4]),  int'(dut.tw_block[5]),  int'(dut.tw_block[6]),  int'(dut.tw_block[7]),
+                     int'(dut.tw_block[8]),  int'(dut.tw_block[9]),  int'(dut.tw_block[10]), int'(dut.tw_block[11]),
+                     int'(dut.tw_block[12]), int'(dut.tw_block[13]), int'(dut.tw_block[14]), int'(dut.tw_block[15]));
+        end
+    end
     logic q_win_en;
     logic [2:0] q_win_blk;
     logic [5:0] q_win_pos;

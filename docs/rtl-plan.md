@@ -9237,3 +9237,47 @@ the same rule as 5.153: capture at the point of production, never from outside.
 If `tw_block` holds the reference's codes, the fault is in what the store does with them (and `tb_store5` says the store is
 right, so it would be the write address). If `tw_block` already holds the wrong codes, the fault is the encoder's read of the
 window — and it is two registers, `blk_q` and `k_q`, against `row_mem[blk][img][pos]`.
+
+## 5.158 THE ENCODER PRODUCES THE REFERENCE'S CODES; THE STORE ENDS WITH OTHERS, 2026-12-08
+
+### Measured at the point of production
+
+```
+ENC tw tile65 bank0:  0 0 0 0 0 0 0 6 7 15 0 0 15 0 0 0      <- the encoder's own write
+reference:            0 0 0 0 0 0 0 6 7 15 0 0 15 0 0 0      <- exact match
+```
+
+**The encoder is correct.** It is captured on the clock it writes, from its own outputs, so there is no alignment to get wrong.
+
+### And the store holds something else
+
+```
+flat_mem[0][0][65]  after the whole pass:  0 0 0 0 15 0 0 7 6 15 0 0 0 0 0 0
+```
+
+`tb_store5` (5,252 checks) proves the store's write, the flat read and the row read agree for every bank of four tiles. So the store is
+not mis-wiring a write. **Something writes tile 65 bank 0 a second time, with different data.**
+
+The difference between the two words is not a shift: `6` and `7` are **swapped** and a `15` sits at position 4 where the reference
+has none, and the `15` at position 12 is gone. Swapped neighbours are what a second encode of the same tile produces when the
+window has moved on — which means the gradient is encoded **twice**, and the second pass wins.
+
+### The test
+
+Count the writes to `(tile 65, bank 0)` in one run and print each one's codes. Two writes with different codes is the answer, and
+then the question is only why `enc_start` rises twice for the same operand.
+
+Everything else in the chain is now measured and correct:
+
+| Stage | State |
+| :--- | :--- |
+| the fixture's numbers | correct |
+| the fill | correct, read from the window's memory |
+| the window | correct, and nothing overwrites it |
+| the encoder | **correct**, captured at the write |
+| the store | correct, 5,252 checks |
+| the walker's addresses and scales | correct |
+| the walker's block product | correct, S = 288 |
+| the accumulator chain | correct |
+
+**One duplicated write is the whole remaining gap.**
