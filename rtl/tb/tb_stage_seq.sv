@@ -88,6 +88,26 @@ module tb_stage_seq
 
     int checks = 0, fails = 0, ndw = 0, nda = 0, nwr = 0, nfeed = 0;
     int nacc = 0;
+    int nfir = 0;
+    logic [31:0] q_rd_a;
+    always @(posedge clk) begin
+        if (dut.fs_rd_en) q_rd_a <= 32'(dut.fs_rd_a);
+        if (dut.fs_lane_valid && dut.mode_w === 1'b1 && nfir < 12) begin
+            nfir <= nfir + 1;
+            $display("REC fire %0d: addr %0d codes %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d sc %0d",
+                     nfir, q_rd_a,
+                     int'(dut.fs_blk_a[0]), int'(dut.fs_blk_a[1]), int'(dut.fs_blk_a[2]), int'(dut.fs_blk_a[3]),
+                     int'(dut.fs_blk_a[4]), int'(dut.fs_blk_a[5]), int'(dut.fs_blk_a[6]), int'(dut.fs_blk_a[7]),
+                     int'(dut.fs_blk_a[8]), int'(dut.fs_blk_a[9]), int'(dut.fs_blk_a[10]), int'(dut.fs_blk_a[11]),
+                     int'(dut.fs_blk_a[12]), int'(dut.fs_blk_a[13]), int'(dut.fs_blk_a[14]), int'(dut.fs_blk_a[15]),
+                     int'(dut.fs_sc_a));
+            if (nfir < 3) for (int tt = 64; tt < 66; tt++) for (int bb = 0; bb < 2; bb++)
+                $display("REC store tile %0d bank %0d = %h", tt, bb, dut.u_store.flat_mem[0][bb][tt]);
+            $display("REC   w addr %0d codes %0d %0d %0d %0d  sc %0d  (lane0 weights)",
+                     int'(dut.fs_wc_base), int'(dut.fs_blk_w[0][0]), int'(dut.fs_blk_w[0][1]),
+                     int'(dut.fs_blk_w[0][2]), int'(dut.fs_blk_w[0][3]), int'(dut.fs_sc_w[0]));
+        end
+    end
     always @(posedge clk) begin
         if (dut.fs_acc_we) begin
             if (nacc < 3) $display("NOTE acc write %0d at %0d: %0d %0d %0d %0d (ia0 %0d iw0 %0d sa %0d sw %0d p %0d)",

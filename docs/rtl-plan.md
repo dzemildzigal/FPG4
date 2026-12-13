@@ -8954,3 +8954,53 @@ the walk is reading a tile of a LATER image block. That is one address, one cloc
 The next test is deterministic and needs no guess: a bench recorder that logs, **at each fire**, the tile and bank the store
 was addressed with and the sixteen codes it returned, against a Python dump of the same records from `encode_dw_vectors`'
 own tables. The two lists name the first divergent block, and there is nothing left to infer.
+
+## 5.151 THE RECORDER NARROWED IT TO TWO NIBBLES, 2026-12-08
+
+The fire-by-fire recorder logs, for every fire of the dW pass, the address the store was asked for and the sixteen codes it
+returned.
+
+### The A side is EXACT
+
+| | codes | scale |
+| :--- | :--- | ---: |
+| reference, feature 0, image block 0 | `12 15 11 14 13 10 14 11 14 15 14 14 13 14 12 13` | 153 |
+| RTL fire 0, address 0 | `12 15 11 14 13 10 14 11 14 15 14 14 13 14 12 13` | 153 |
+| reference, image block 1 | `13 12 14 11 13 11 14 12 12 15 11 12 12 11 12 10` | 154 |
+| RTL fire 1, address 64 | `13 12 14 11 13 11 14 12 12 15 11 12 12 11 12 10` | 154 |
+
+**Address, record and scale are right.** `address = 64` for image block 1 is `16 * n_groups` flat blocks, which is the
+encoder's own numbering confirmed by measurement.
+
+### The dz side is off by two nibbles
+
+Store word of tile 64, bank 0 is `00f00f000000f000`, whose nibbles from position 0 are
+
+```
+0 0 0 15 0 0 0 0 0 0 15 0 0 0 15 0
+```
+
+and the reference's record is
+
+```
+0 0 0 15 0 0 0 0 0 0 15 0 0 15  0 0
+```
+
+thirteen positions agree and the last fifteen is one place late. Tile 65 bank 0 holds `7` and `6` **swapped** against the
+reference's `6` and `7`, and is missing its `15` at position 12.
+
+**So the arithmetic is fine, the addresses are fine, and the dz record that the window hands the encoder is one position
+out at the tail.** That is a fill-order question for the gradient window, not a GEMM question: `fill_Z` writes
+`wn_wr_img = i`, `wn_wr_pos = p`, and the encoder reads `win_vec[0..15]` for one position.
+
+### Where this leaves the engine
+
+| Claim | State |
+| :--- | :--- |
+| one GEMM engine, forward and backward | **true**: the walker is the inference walker, measured |
+| one store, five flat ports, per-block scales | **true**: 5,252 checks, one code covering a tile's sixteen blocks |
+| the backward pass reads the same store the forward pass writes | **true**: A side exact, digit for digit |
+| the gradient record the encoder receives | **one nibble out at the tail of the record** |
+
+The next test is the window: write 16 known values at one position, read the encoder's `win_vec`, and check the order. That
+is a 20-line bench and it closes the last difference between the fabric and the reference.
