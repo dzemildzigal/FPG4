@@ -28,7 +28,7 @@ module train_top
     parameter int unsigned DW     = 40,
     parameter int unsigned GW     = 48,
     parameter int unsigned PW     = 7,
-    parameter int unsigned NT     = 1024,
+    parameter int unsigned NT     = 512,       // tiles: a layer's three encodes are about a hundred
     parameter int unsigned NB     = 8,
     parameter int unsigned NF     = 64,
     parameter int unsigned RAW    = 32

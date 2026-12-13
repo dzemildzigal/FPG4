@@ -29,7 +29,7 @@ module train_step
     parameter int unsigned BAW    = 3,
     parameter int unsigned GAW    = 2,
     parameter int unsigned TAW    = 10,
-    parameter int unsigned NT     = 1024,
+    parameter int unsigned NT     = 512,       // tiles: a layer's three encodes are about a hundred
     parameter int unsigned GW     = 48,
     parameter int unsigned PW     = 7,
     parameter int unsigned RAW    = 32
@@ -173,9 +173,15 @@ module train_step
     logic [3:0] st_q;
 
     // The latch clears when a phase is ENTERED, so each phase starts from a clean slate and the FSM never touches these.
+    logic start_q;
+
     always_ff @(posedge clk) begin
-        st_q <= st;
-        if (clr || start) begin
+        st_q    <= st;
+        start_q <= start;
+        // THE CLEAR IS ON THE START'S EDGE, NOT ITS LEVEL. A parent that holds `start` high for the whole step — which is what a
+        // host's `go` bit does — cleared every answer latch on every clock, and the step then waited for ever on three blocks
+        // that had already finished (fault 201).
+        if (clr || (start && !start_q)) begin
             ss_ok <= 1'b0; dw_ok <= 1'b0; da_ok <= 1'b0; ch_ok <= 1'b0; ts_ok <= 1'b0;
         end else begin
             if (st == S_STAGE && st_q != S_STAGE) begin ss_ok <= 1'b0; dw_ok <= 1'b0; da_ok <= 1'b0; end

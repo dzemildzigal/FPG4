@@ -8566,3 +8566,56 @@ board.
 **Until step 3 prints a record the host wrote and the fabric read, every training number in this document is simulation.**
 That is not a weakness of the block benches — they are exact against `fixp_train` — but it is the truth about the board, and
 it is stated here so no later reader has to guess which claims came from hardware.
+
+## 5.141 THE TRAINING ENGINE IS SEVENTEEN TIMES THE DEVICE, AND THE STORE IS WHY, 2026-12-08
+
+```
+SYN AREA train_top   lut 904467   ff 1336581   dsp 0   bram 3
+SYN AREA fwd_top     lut   8426   ff    7097   dsp 0   bram 32
+```
+
+The Zynq 7020 has about **53,200 LUTs** and **106,400 flip-flops**. `train_top` synthesises to **904,467 LUTs and 1,336,581
+FFs** — seventeen times the part — with **three BRAMs**. That is not a tuning problem; it is a memory that became logic.
+
+### The cause, exactly
+
+`tile_bank16` holds **sixteen banks of sixteen entries**, and every read is **sixteen values at once** (one per bank) while every
+write is **sixteen values at once** (one bank). A memory with a sixteen-wide write port and a sixteen-wide read port cannot be
+a block RAM: the inference stage builds a register for every bit. With `NT` tiles:
+
+| | entries | bits | what it became |
+| :--- | ---: | ---: | :--- |
+| payloads | 16 × NT × 16 | 7 × 16 × NT × 16 | flip-flops |
+| at NT = 512 | 131,072 | 917 kbit | **≈ 1,000,000 FFs** |
+
+`908,467` LUTs and `1,336,581` FFs is that number with its addressing.
+
+**The design is not wrong in simulation and it is not wrong in arithmetic. It is wrong in PHYSICS**: it stores a tile the way
+the FP4 format describes it — sixteen values side by side — and the fabric has no memory shaped like that with two wide ports.
+
+### What the fix is, and why it is not a parameter change
+
+A block RAM has ONE value in and ONE value out per clock. So either the write serialises or the read serialises, and the FP4
+tile wants both wide:
+
+| Option | Cost | What it breaks |
+| :--- | :--- | :--- |
+| **serialise the write** — one payload per clock, sixteen clocks per tile column | the encode takes 16× longer per tile: about 700 clocks a tile, 44 tiles a layer, so ~30,000 clocks a layer | `tile_encode`'s throughput and its bench |
+| **serialise the read** — one bank per clock, sixteen clocks per image | the reduction waits 16 clocks per operand instead of 1 | `dgemm`'s rate and its bench |
+| **sixteen separate BRAMs, one per bank**, each one value in and sixteen out | a bank is 16 entries deep: 512 tiles × 16 × 7 bits = 57 kbit a bank, 917 kbit together, **about 16 BRAMs** | nothing: a one-wide write is what the encoder can do if it writes a column at a time |
+
+**The third option is the one**, and it is a change to `tile_bank16` alone: one payload written per clock, sixteen read per
+clock from sixteen banks. The encoder already produces one bank's sixteen values per column — the payload it writes is a
+**column of one bank**, which is exactly the wide write it has today, so the write port becomes a sixteen-entry write into
+**one** bank and the address gains a tile and a bank.
+
+### Where this leaves the board run
+
+| Claim | State |
+| :--- | :--- |
+| inference on hardware | **true**: 96.73 %, 87,311 img/s, build 99, 10,417 LUT / 10,354 FF / 31 BRAM |
+| training in simulation, bit-exact | **true**: 81 benches, `train_top` 89,836 clocks through the AXI window |
+| training on hardware | **false**, and it will stay false until the store is a BRAM |
+
+**A training step on this part needs the store rebuilt as sixteen block RAMs.** That is one block and its two benches, and it is
+the next increment. Every number in §5.141 is a synthesis log line, not an estimate.
