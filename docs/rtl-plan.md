@@ -9201,3 +9201,39 @@ Read the window back **immediately after `fill_Z` returns**, before any other fi
 * still different → `fill_Z` writes the wrong cells, and the fix is in three lines of the bench.
 
 **The engine is right, the fixture is right, and the window between them is what is wrong.**
+
+## 5.157 THE WINDOW IS CORRECT; THE LAST GAP IS ENCODER TO STORE, 2026-12-08
+
+### Measured, not inferred
+
+Reading the window's own memory with the encoder idle, straight after each fill:
+
+```
+after fill 1 (the gradient)  (blk 1, pos 0):  0 0 0 0 0 0 0 6095226 8388608 -8388608 0 0 -8388608 0 0 0
+after fill 2 (the weights)   (blk 1, pos 0):  0 0 0 0 0 0 0 6095226 8388608 -8388608 0 0 -8388608 0 0 0
+```
+
+**Both exactly the reference's integers.** So:
+
+| Stage | State |
+| :--- | :--- |
+| the fixture's numbers | **right** |
+| the fill | **right** — measured through the window's own memory |
+| nothing overwrites it | **right** — the weights fill leaves it alone |
+| the window → encoder read | **not yet measured cleanly**: two probes of it disagreed with each other, both sampling a registered output from outside |
+| encoder → store | **this is where the wrong codes appear**: tile 65 bank 0 holds `0 0 0 0 15 0 0 7 6 15 …` against the reference's `0 0 0 0 0 0 0 6 7 15 0 0 15 …` |
+
+### Why every probe of that path lied
+
+`grad_window`'s read is **registered**, and `tile_encode` presents its read two clocks before it writes. A bench that watches
+`win_blk`, `win_pos` and `win_vec` from outside has to align three moving registers by hand, and I got it wrong twice. The
+window's own memory has no such problem, which is why the measurement above is trustworthy and the ones before it were not.
+
+### The next measurement, and it is inside the encoder
+
+Read `tile_encode`'s own `tw_block` and `tw_bank` at its first write of tile 65, inside the block that produces them. That is
+the same rule as 5.153: capture at the point of production, never from outside.
+
+If `tw_block` holds the reference's codes, the fault is in what the store does with them (and `tb_store5` says the store is
+right, so it would be the write address). If `tw_block` already holds the wrong codes, the fault is the encoder's read of the
+window — and it is two registers, `blk_q` and `k_q`, against `row_mem[blk][img][pos]`.

@@ -377,6 +377,18 @@ module tb_stage_seq
                 endcase
                 @(negedge clk);
                 wn_wr_en = 1'b0;
+                // READ THE WINDOW'S OWN MEMORY, which is a read and not a drive: a bench may not assign to a module's
+                // input port (xelab refuses it, and it is right to). `row_mem[blk][img][pos]` is the plain truth.
+                $display("PEEK after fill %0d, (blk 1, pos 0) = %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d",
+                         nfill,
+                         int'(dut.u_win.row_mem[1][0][0]),  int'(dut.u_win.row_mem[1][1][0]),
+                         int'(dut.u_win.row_mem[1][2][0]),  int'(dut.u_win.row_mem[1][3][0]),
+                         int'(dut.u_win.row_mem[1][4][0]),  int'(dut.u_win.row_mem[1][5][0]),
+                         int'(dut.u_win.row_mem[1][6][0]),  int'(dut.u_win.row_mem[1][7][0]),
+                         int'(dut.u_win.row_mem[1][8][0]),  int'(dut.u_win.row_mem[1][9][0]),
+                         int'(dut.u_win.row_mem[1][10][0]), int'(dut.u_win.row_mem[1][11][0]),
+                         int'(dut.u_win.row_mem[1][12][0]), int'(dut.u_win.row_mem[1][13][0]),
+                         int'(dut.u_win.row_mem[1][14][0]), int'(dut.u_win.row_mem[1][15][0]));
                 $display("NOTE window %0d filled, selector %0d", nfill, int'(win_sel));
                 win_ack = 1'b1;
                 nfill++;
