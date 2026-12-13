@@ -9166,3 +9166,38 @@ The next test is three lines: dump the window's sixteen integers for `(blk = 1, 
 `dZp[16..31][0]`. If they differ, the fill order is the fault. If they match, the encoder's tile index for dz is.
 
 **The engine is not the fault. The gradient going into it is.**
+
+## 5.156 THE FIXTURE IS RIGHT AND THE WINDOW IS NOT, 2026-12-08
+
+### The gradient fixture holds exactly what the reference multiplies
+
+```
+vec_encode_da.txt, class 0, images 16..31 :  0 0 0 0 0 0 0 6095226 8388608 -8388608 0 0 -8388608 0 0 0
+what the dW reference needs, same cells    :  0 0 0 0 0 0 0 6095226 8388608 -8388608 0 0 -8388608 0 0 0
+```
+
+**Identical.** So the bench fills the gradient window from the right numbers.
+
+### But the window hands the encoder different numbers
+
+```
+window read, (blk 1, pos 0) :  0 0 0 8388608 0 8388608 8388608 0 0 0 0 8388608 0 -8388608 0 -8388608
+the fixture's own cells     :  0 0 0 0 0 0 0 6095226 8388608 -8388608 0 0 -8388608 0 0 0
+```
+
+Not a shift, not an off-by-one — **a different set of cells**. So between `fill_Z`'s write and the encoder's read, the window holds
+something else, and there are exactly two ways that happens:
+
+1. **a later fill overwrites it.** `fill_A` writes **sixty four** positions per block and `fill_Z` writes sixteen, and both use
+   the same block index space. If any fill for the second gradient runs between `fill_Z` and the dz encode, dz is gone.
+2. **the fill's own indices are wrong** for blocks above zero.
+
+### The test that separates them, and it is one line
+
+Read the window back **immediately after `fill_Z` returns**, before any other fill, for `(blk 1, pos 0)`:
+
+* equals the fixture → a later fill overwrites it, and the fix is to fill each gradient **just before its own encode** or to
+  give each gradient its own block range;
+* still different → `fill_Z` writes the wrong cells, and the fix is in three lines of the bench.
+
+**The engine is right, the fixture is right, and the window between them is what is wrong.**

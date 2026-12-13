@@ -99,6 +99,26 @@ module tb_stage_seq
         return c[3] ? -m : m;
     endfunction
     int nS = 0;
+    // THE WINDOW, AS THE ENCODER SEES IT: the sixteen integers of (blk 1, pos 0) during the dz encode.
+    int nwin = 0;
+    logic q_win_en;
+    logic [2:0] q_win_blk;
+    logic [5:0] q_win_pos;
+    logic [1:0] q_win_sel;
+    always_ff @(posedge clk) q_win_en <= dut.win_en;
+    always @(posedge clk) begin
+        // THE WINDOW IS REGISTERED: the data belongs to the PREVIOUS clock's request, so the probe waits for `win_valid`
+        // and remembers the block and position the request named (fault 191, the fourth time in this design).
+        if (q_win_en) begin q_win_blk <= dut.win_blk; q_win_pos <= dut.win_pos; q_win_sel <= dut.enc_sel; end
+        if (dut.win_valid && q_win_sel === 2'd1 && q_win_blk === 3'd1 && q_win_pos === 6'd0 && nwin < 1) begin
+            nwin <= nwin + 1;
+            $display("WIN blk1 pos0: %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d",
+                     int'(dut.win_vec[0]),  int'(dut.win_vec[1]),  int'(dut.win_vec[2]),  int'(dut.win_vec[3]),
+                     int'(dut.win_vec[4]),  int'(dut.win_vec[5]),  int'(dut.win_vec[6]),  int'(dut.win_vec[7]),
+                     int'(dut.win_vec[8]),  int'(dut.win_vec[9]),  int'(dut.win_vec[10]), int'(dut.win_vec[11]),
+                     int'(dut.win_vec[12]), int'(dut.win_vec[13]), int'(dut.win_vec[14]), int'(dut.win_vec[15]));
+        end
+    end
     // PER ELEMENT: how many fires, how many closing markers and how many accumulator writes. Eight fires and one write is
     // the contract; a marker that fires more than once clears the accumulator inside the element.
     int e_fire = 0, e_last = 0, e_we = 0, e_elems = 0;
