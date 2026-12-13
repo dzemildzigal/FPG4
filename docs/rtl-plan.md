@@ -9078,3 +9078,45 @@ the lane sees for block 0 — and it can only be read from inside `forward_seq`.
 
 The change is three registers: latch `ia[0]`, `iw[0]` and `f_kb` on the fire into a debug port, and the bench prints them.
 That is the next gate, and it cannot lie.
+
+## 5.154 THE THREE NUMBERS, AND THE ONE TEST THAT SETTLES THEM, 2026-12-08
+
+### The reference's per-block arithmetic is now completely pinned down
+
+From `block_gemm`:
+
+```
+S = payload dot product of the block        (decoded)
+T = S * na * nw                             (the scale mantissas, 4 + (code & 3))
+Y = ea + ew                                 (the scale exponents, code >> 2)
+contribution = T >> (Y - p_exp)
+```
+
+and the trace for element (0,0), block 0 numbers `S = 288`, `T = 8640`, `Y = 59`, `E = 1`, so `contribution = 4320`, and
+eight of those is the 43200 the fixture stores. **`T = 8640 = 288 * 5 * 6`** with `na = 5` from 153 and `nw = 6` from 86, so
+the scale handling is confirmed exactly.
+
+### But three "S" values disagree, and only one can be right
+
+| Where the number comes from | S for element (0,0), block 0 |
+| :--- | ---: |
+| `A[feature 0] · dz[class 0]` from the codes `encode_tiles` produced | **630** |
+| the reference's own trace | **288** |
+| the RTL, decoding both records as four-bit two's complement | **6** |
+
+`630` and `6` are the same product with the codes read as magnitudes and as two's complement. `288` is neither, so **the two
+records I believe belong to element (0,0) are not the two the reference multiplied** — and my identification has been wrong
+somewhere in the index arithmetic all along.
+
+### The test that settles it, and it needs no reference code
+
+`tb/vec_encode_dw.txt` carries **its own** answer (`aDW`, 43200 at [0][0]) and **its own** codes and scales. So the convention
+can be settled from the file alone:
+
+1. read the codes, the scales and `aDW` from the file;
+2. for element (0,0), find the 8 `(A block, dz block, sa, sw)` quadruples that reproduce `aDW[0][0] = 43200`;
+3. print those quadruples.
+
+Whichever quadruples reproduce 43200 **are** element (0,0), by definition, because the file's answer was computed from exactly
+them. No reference script, no bench, no clock: one arithmetic search over data the file already holds. Then the RTL is compared
+against those quadruples and the difference has nowhere to hide.

@@ -98,7 +98,18 @@ module tb_stage_seq
         if (dut.fs_lane_valid && dut.mode_w === 1'b1 && nS < 8) begin
             automatic int acc = 0;
             for (int i = 0; i < 16; i++) acc += dec4(dut.fs_ia[0][i]) * dec4(dut.fs_iw[0][i]);
-            $display("REC S kb%0d = %0d   (sc_a %0d sc_w %0d)", nS, acc, int'(dut.fs_sca[0]), int'(dut.fs_scw[0]));
+            $display("REC S kb%0d = %0d | ia %s | iw %s | sc_a %0d sc_w %0d", nS, acc,
+                     $sformatf("%0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d",
+                        dec4(dut.fs_ia[0][0]), dec4(dut.fs_ia[0][1]), dec4(dut.fs_ia[0][2]), dec4(dut.fs_ia[0][3]),
+                        dec4(dut.fs_ia[0][4]), dec4(dut.fs_ia[0][5]), dec4(dut.fs_ia[0][6]), dec4(dut.fs_ia[0][7]),
+                        dec4(dut.fs_ia[0][8]), dec4(dut.fs_ia[0][9]), dec4(dut.fs_ia[0][10]), dec4(dut.fs_ia[0][11]),
+                        dec4(dut.fs_ia[0][12]), dec4(dut.fs_ia[0][13]), dec4(dut.fs_ia[0][14]), dec4(dut.fs_ia[0][15])),
+                     $sformatf("%0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d",
+                        dec4(dut.fs_iw[0][0]), dec4(dut.fs_iw[0][1]), dec4(dut.fs_iw[0][2]), dec4(dut.fs_iw[0][3]),
+                        dec4(dut.fs_iw[0][4]), dec4(dut.fs_iw[0][5]), dec4(dut.fs_iw[0][6]), dec4(dut.fs_iw[0][7]),
+                        dec4(dut.fs_iw[0][8]), dec4(dut.fs_iw[0][9]), dec4(dut.fs_iw[0][10]), dec4(dut.fs_iw[0][11]),
+                        dec4(dut.fs_iw[0][12]), dec4(dut.fs_iw[0][13]), dec4(dut.fs_iw[0][14]), dec4(dut.fs_iw[0][15])),
+                     int'(dut.fs_sca[0]), int'(dut.fs_scw[0]));
             nS = nS + 1;
         end
     end
