@@ -166,6 +166,19 @@ module forward_seq
     logic [AW-1:0]         w_kst_q;
     logic [AW-1:0]         w_nst_q;
     logic [AW-1:0]         n_off;
+
+    // THE FIRE'S OWN RECORD, LATCHED IN THE CYCLE THE LANE TAKES THE BLOCK. Everything a bench has ever read from outside this
+    // block has been the memory's output register, which moves on; these do not. They are internal on purpose: a debug port
+    // would have to be tied off in four instantiations, and an unconnected port is `z` (fault 165).
+    logic [7:0]            dbg_kb;
+    logic [7:0]            dbg_n0;
+    logic [7:0]            dbg_m;
+    payload_t              dbg_ia[BLOCK];
+    payload_t              dbg_iw[BLOCK];
+    scale_t                dbg_sca;
+    scale_t                dbg_scw;
+    logic                  dbg_valid;
+    logic                  dbg_last;
     logic                  w_swap_q;
     logic                  st_mode_q;
     logic [AW-1:0]         ac_blk_st_q;
@@ -294,6 +307,13 @@ module forward_seq
             f_n0      <= 8'd0;
             f_m       <= 8'd0;
             f_off     <= '0;
+            dbg_valid <= 1'b0;
+            dbg_last  <= 1'b0;
+            dbg_kb    <= '0;
+            dbg_n0    <= '0;
+            dbg_m     <= '0;
+            dbg_sca   <= '0;
+            dbg_scw   <= '0;
             // `acc_addr` IS NOT RESET HERE. It has its own block below, and a second reset in this block made it a
             // signal with two drivers. Simulation resolved that one way and synthesis the other: measured on silicon,
             // six accumulator writes all landed on address zero, so the store held the last tile in word zero and
@@ -305,6 +325,20 @@ module forward_seq
             // so both travel one clock behind the walk and both HOLD while the walk is stopped, which is what lets the
             // last fire happen after `running` has gone low.
             ans_v <= step;
+            // THE FIRE'S RECORD
+            dbg_valid <= fire;
+            if (fire) begin
+                dbg_kb  <= f_kb;
+                dbg_n0  <= f_n0;
+                dbg_m   <= f_m;
+                dbg_sca <= rd_scale_a;
+                dbg_scw <= rd_scale_w[0];
+                for (int i = 0; i < BLOCK; i++) begin
+                    dbg_ia[i] <= rd_block_a[i];
+                    dbg_iw[i] <= rd_block_w[0][i];
+                end
+            end
+            dbg_last <= lane_last;
             if (step) begin
                 f_kb  <= kb;
                 f_n0  <= n0;

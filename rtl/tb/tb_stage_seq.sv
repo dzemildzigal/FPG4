@@ -99,6 +99,33 @@ module tb_stage_seq
         return c[3] ? -m : m;
     endfunction
     int nS = 0;
+    int nFR = 0;
+    always @(posedge clk) begin
+        if (dut.u_fs.dbg_valid === 1'b1 && dut.mode_w === 1'b1 && nFR < 8) begin
+            automatic int acc8 = 0;
+            automatic int mag[0:7] = '{0, 1, 2, 3, 4, 6, 8, 12};
+            for (int i = 0; i < 16; i++) begin
+                automatic int a = mag[dut.u_fs.dbg_ia[i][2:0]];
+                automatic int b = mag[dut.u_fs.dbg_iw[i][2:0]];
+                automatic int av = dut.u_fs.dbg_ia[i][3] ? -a : a;
+                automatic int bv = dut.u_fs.dbg_iw[i][3] ? -b : b;
+                acc8 += av * bv;
+            end
+            $display("FR kb %0d m %0d n0 %0d last %0d S %0d sca %0d scw %0d ia0 %0d iw0 %0d",
+                     int'(dut.u_fs.dbg_kb), int'(dut.u_fs.dbg_m), int'(dut.u_fs.dbg_n0), dut.u_fs.dbg_last,
+                     acc8, int'(dut.u_fs.dbg_sca), int'(dut.u_fs.dbg_scw),
+                     int'(dut.u_fs.dbg_ia[0]), int'(dut.u_fs.dbg_iw[0]));
+            if (dut.u_fs.dbg_kb == 8'd1)
+                $display("FR iw kb1: %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d",
+                         int'(dut.u_fs.dbg_iw[0]),  int'(dut.u_fs.dbg_iw[1]),  int'(dut.u_fs.dbg_iw[2]),
+                         int'(dut.u_fs.dbg_iw[3]),  int'(dut.u_fs.dbg_iw[4]),  int'(dut.u_fs.dbg_iw[5]),
+                         int'(dut.u_fs.dbg_iw[6]),  int'(dut.u_fs.dbg_iw[7]),  int'(dut.u_fs.dbg_iw[8]),
+                         int'(dut.u_fs.dbg_iw[9]),  int'(dut.u_fs.dbg_iw[10]), int'(dut.u_fs.dbg_iw[11]),
+                         int'(dut.u_fs.dbg_iw[12]), int'(dut.u_fs.dbg_iw[13]), int'(dut.u_fs.dbg_iw[14]),
+                         int'(dut.u_fs.dbg_iw[15]));
+            nFR = nFR + 1;
+        end
+    end
     // THE WINDOW, AS THE ENCODER SEES IT: the sixteen integers of (blk 1, pos 0) during the dz encode.
     int nwin = 0;
     // AT THE POINT OF PRODUCTION: the codes the ENCODER is writing, for tile 65 (the gradient's image block 1), bank 0.

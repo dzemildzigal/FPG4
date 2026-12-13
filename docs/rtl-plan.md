@@ -9357,3 +9357,42 @@ accumulator write where eight is the contract. Everything else is verified.
 The next measurement must come from **inside** `forward_seq` at its own fire (`lane_valid`, `lane_last`, `ia`, `iw`, `sc_a`, `sc_w`
 latched in the same cycle), because that is the only place where the block index and the operands cannot drift apart. Anything read
 from outside has now been wrong five times.
+
+## 5.161 THE WALKER READS A COPY THAT NEVER GOT THE WRITE, 2026-12-08
+
+### The walker's own fire record, and it is now trustworthy
+
+`forward_seq` latches, in the cycle the lane takes the block, `f_kb`, `f_m`, `f_n0`, `lane_last`, the two scales, `ia` and `iw`.
+Nothing there is a memory output that has moved on. The record is coherent: `kb` runs 0 to 7, `n0` stays 0, `m` stays 0, and
+`last` rises **exactly** on kb 7. **The walk's order and its marker are correct.**
+
+| kb | S measured | S reference | first A code (RTL / reference) |
+| ---: | ---: | ---: | :--- |
+| 0 | **288** | **288** | 12 / 12 |
+| 1 | 60 | 112 | 13 / 13 |
+| 2 | 144 | −144 | 14 / 14 |
+
+The **activation** operand is right on every block. The **gradient** operand is right on block 0 and wrong from block 1.
+
+### And the store holds the right codes in copy 0
+
+Measured at the encoder's write: the store's port receives `0 0 0 0 0 0 0 6 7 15 0 0 15 0 0 0`, and the cell
+`flat_mem[0][0][65]` reads back exactly that. The walk at block 1 asks for flat address **1040 = tile 65, bank 0**, which is that cell
+of that copy. **What the walker receives for block 1 is not that word.**
+
+```
+store, copy 0, tile 65, bank 0 :  0 0 0 0 0 0 0 6 7 15 0 0 15  0 0 0
+the walker's weight record kb1 :  0 0 15 0 7 15 0 0 0 0 0 7   0 0 15 0
+```
+
+### So the fault is the five copies
+
+The flat port reads **five copies** of the payload array — copy 0 for the activation and copies 1 to 4 for the four weights — and the
+write port is supposed to fill all five. Copy 0 is verifiably right. The walker's weight port reads copy **1**, and what it gets is not
+what copy 0 holds.
+
+**The test is one line:** print `flat_mem[0][0][65]` through `flat_mem[4][0][65]` after the write. If they differ, the multi-copy write
+is the fault, and it is one loop in `tile_bank16`. If they are equal, the weight port's address arithmetic is, and that is the
+`(TAW+4)'(fs_rd_w[l])` cast.
+
+That is the last one.
