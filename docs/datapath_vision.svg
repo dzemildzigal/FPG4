@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1180" height="620" font-family="monospace" font-size="13">
+<rect width="1180" height="620" fill="#ffffff"/>
+<text x="20" y="28" font-size="17" font-weight="bold">FPG4 AS ENVISIONED — ONE engine, a side tap, no second store</text>
+
+<text x="20" y="66" font-weight="bold" fill="#1a5">THE HEART, used by both passes</text>
+<g stroke="#1a5" fill="#eaf8ee">
+<rect x="20"  y="78" width="150" height="50"/>
+<rect x="190" y="78" width="150" height="50"/>
+<rect x="360" y="78" width="170" height="50"/>
+<rect x="550" y="78" width="160" height="50"/>
+<rect x="730" y="78" width="150" height="50"/>
+</g>
+<g text-anchor="middle" fill="#000">
+<text x="95"  y="100">tile store</text><text x="95"  y="118">tile_mem_bank4</text>
+<text x="265" y="100">lane_array ×4</text><text x="265" y="118">term_mul ×16</text>
+<text x="445" y="100">acc_store</text><text x="445" y="118">4 lanes accumulate</text>
+<text x="630" y="100">out_path / collector</text><text x="630" y="118">+ softmax_tap</text>
+<text x="805" y="100">DMA</text><text x="805" y="118">logits or records</text>
+</g>
+<g stroke="#1a5" stroke-width="2" fill="none">
+<path d="M170 103 H188"/><path d="M340 103 H358"/><path d="M530 103 H548"/><path d="M710 103 H728"/>
+</g>
+
+<text x="20" y="172" font-weight="bold" fill="#06c">THE SIDE, new and small</text>
+<g stroke="#06c" fill="#eef6ff">
+<rect x="20"  y="184" width="210" height="60"/>
+<rect x="250" y="184" width="200" height="60"/>
+<rect x="470" y="184" width="210" height="60"/>
+<rect x="700" y="184" width="200" height="60"/>
+</g>
+<g text-anchor="middle" fill="#000">
+<text x="125" y="206">keep what the store read</text><text x="125" y="224">activations + weights</text><text x="125" y="240">no new memory</text>
+<text x="350" y="206">mask bit per value</text><text x="350" y="224">sign of the pre-activation</text><text x="350" y="240">16 bits a tile</text>
+<text x="575" y="206">rectifier derivative</text><text x="575" y="224">AND the mask</text><text x="575" y="240">one gate a value</text>
+<text x="800" y="206">dz tensor</text><text x="800" y="224">128 × classes</text><text x="800" y="240">softmax_tap already has it</text>
+</g>
+
+<text x="20" y="284" font-weight="bold">HOW A BACKWARD PASS REUSES IT</text>
+<g fill="#000">
+<text x="30" y="310">1. the forward pass leaves every tile it encoded where it is: the store already holds A, Z and W</text>
+<text x="30" y="334">2. the softmax_tap hands dz out, and dz is 128 × classes — small, one region of the SAME store</text>
+<text x="30" y="358">3. dW = Aᵀ dz walks the SAME lanes with the operands the other way round: the transpose is the address order</text>
+<text x="30" y="382">4. dA = dz Wᵀ walks the SAME lanes with W read transposed: again an address order, not a copy</text>
+<text x="30" y="406">5. acc_store accumulates both, drains into a record, and the optimizer takes it — no answer store</text>
+<text x="30" y="430">6. the rotation needs the answers ONE feature group at a time: that is acc_store's own word, read sixteen times</text>
+</g>
+
+<text x="20" y="470" font-weight="bold" fill="#b00">DELETED FROM WHAT I BUILT</text>
+<g fill="#b00">
+<text x="30" y="496">tile_bank16 — the second store, 917 kbit, the whole 17×</text>
+<text x="30" y="518">ans_store — the second accumulator path</text>
+<text x="30" y="540">stage_seq’s three encodes of A, Z and W — they were never needed twice</text>
+<text x="30" y="562">mixed_top’s mux — there is nothing to mux when there is one engine</text>
+</g>
+<text x="20" y="596" font-size="11" fill="#555">kept: lane_array, lane, term_mul, acc_store, tile_mem_bank4, softmax_tap, hadamard16, grad_rec, optim_loop, step_walk, rot_mask</text>
+</svg>

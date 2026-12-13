@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1180" height="760" font-family="monospace" font-size="13">
+<rect width="1180" height="760" fill="#ffffff"/>
+<text x="20" y="28" font-size="17" font-weight="bold">FPG4 AS BUILT — two engines behind a mux</text>
+
+<!-- inference row -->
+<text x="20" y="66" font-weight="bold" fill="#1a5">INFERENCE  fwd_top: 10,417 LUT / 10,354 FF / 31 BRAM</text>
+<g stroke="#1a5" fill="#eaf8ee">
+<rect x="20"  y="78" width="120" height="46"/><rect x="160" y="78" width="110" height="46"/>
+<rect x="290" y="78" width="150" height="46"/><rect x="460" y="78" width="150" height="46"/>
+<rect x="630" y="78" width="130" height="46"/><rect x="780" y="78" width="130" height="46"/>
+<rect x="930" y="78" width="120" height="46"/>
+</g>
+<g fill="#000" text-anchor="middle">
+<text x="80"  y="98">desc_ram</text><text x="80"  y="114">descriptors</text>
+<text x="215" y="98">run_sel</text><text x="215" y="114">run pick</text>
+<text x="365" y="98">fwd_engine</text><text x="365" y="114">layer_seq</text>
+<text x="535" y="98">lane_array ×4</text><text x="535" y="114">lane→term_mul×16</text>
+<text x="695" y="98">acc_store</text><text x="695" y="114">accumulators</text>
+<text x="845" y="98">out_stream</text><text x="845" y="114">+ gearbox</text>
+<text x="990" y="98">DMA</text><text x="990" y="114">logits</text>
+</g>
+<g stroke="#1a5" stroke-width="2" fill="none">
+<path d="M140 101 H158"/><path d="M270 101 H288"/><path d="M440 101 H458"/>
+<path d="M610 101 H628"/><path d="M760 101 H778"/><path d="M910 101 H928"/>
+</g>
+<text x="535" y="146" text-anchor="middle" fill="#1a5">tile store here: tile_mem_bank4</text>
+
+<!-- training row -->
+<text x="20" y="196" font-weight="bold" fill="#b00">TRAINING  train_top: 904,467 LUT / 1,336,581 FF / 3 BRAM  ← 17× the part</text>
+<g stroke="#b00" fill="#fdeeee">
+<rect x="20"  y="208" width="120" height="52"/><rect x="160" y="208" width="130" height="52"/>
+<rect x="310" y="208" width="150" height="52"/><rect x="480" y="208" width="140" height="52"/>
+<rect x="640" y="208" width="130" height="52"/><rect x="790" y="208" width="130" height="52"/>
+<rect x="940" y="208" width="130" height="52"/>
+</g>
+<g fill="#000" text-anchor="middle">
+<text x="80"  y="228">stage_seq</text><text x="80"  y="244">3 encodes</text>
+<text x="225" y="228">tile_bank16</text><text x="225" y="244">SEPARATE STORE</text>
+<text x="385" y="228">lane_feeder +</text><text x="385" y="244">da_feeder</text>
+<text x="550" y="228">dgemm</text><text x="550" y="244">lane_array ×4 ✓</text>
+<text x="705" y="228">ans_store</text><text x="705" y="244">answers</text>
+<text x="855" y="228">rot_mask</text><text x="855" y="244">ans_block16+had</text>
+<text x="1005" y="228">grad_rec ×2</text><text x="1005" y="244">→ records</text>
+</g>
+<g stroke="#b00" stroke-width="2" fill="none">
+<path d="M140 231 H158"/><path d="M290 231 H308"/><path d="M460 231 H478"/>
+<path d="M620 231 H638"/><path d="M770 231 H788"/><path d="M920 231 H938"/>
+</g>
+<text x="385" y="278" text-anchor="middle" fill="#b00">no acc_store — the take goes straight to a writer</text>
+
+<!-- the mux -->
+<text x="20" y="336" font-weight="bold">THE JOIN I BUILT: mixed_top</text>
+<g stroke="#333" fill="#f0f0f0">
+<rect x="20" y="350" width="200" height="46"/><rect x="250" y="350" width="150" height="46"/>
+<rect x="430" y="350" width="170" height="46"/>
+</g>
+<g fill="#000" text-anchor="middle">
+<text x="120" y="370">AXI window</text><text x="120" y="386">tr_regs / axil_regs</text>
+<text x="325" y="370">MODE BIT</text><text x="325" y="386">start &amp; mode</text>
+<text x="515" y="370">one OR the other</text><text x="515" y="386">never both</text>
+</g>
+<g stroke="#333" stroke-width="2" fill="none">
+<path d="M220 373 H248"/><path d="M400 373 H428"/>
+<path d="M430 350 V300 H365 V160"/><path d="M430 396 V440 H135 V260"/>
+</g>
+<text x="620" y="370" fill="#b00">two stores, two accumulator paths,</text>
+<text x="620" y="386" fill="#b00">one shared 4-lane array</text>
+
+<!-- what is missing -->
+<text x="20" y="470" font-weight="bold">WHAT IS MISSING FROM YOUR PICTURE</text>
+<g fill="#000">
+<text x="30"  y="496">1. the inference store (tile_mem_bank4) is not the training store (tile_bank16) — a second memory, 917 kbit of it,</text>
+<text x="42"  y="514">which is the whole 17×</text>
+<text x="30"  y="538">2. the inference accumulator (acc_store) is not the training answer path (ans_store + grad_rec) — a second accumulator</text>
+<text x="30"  y="562">3. no side tap saves the activation a layer needed for its backward pass — instead a whole operand window exists</text>
+<text x="30"  y="586">4. no sigmoid, no rectifier-derivative on the side — the mask is stored by the encoder instead</text>
+<text x="30"  y="610">5. the backward pass re-encodes A, Z and W instead of reusing the forward pass's own encoded tiles</text>
+</g>
+
+<text x="20" y="652" font-weight="bold" fill="#1a5">WHAT IS ALREADY YOURS: the 4-lane heart</text>
+<text x="30" y="676">dgemm instantiates lane_array, and lane instantiates term_mul — the SAME blocks the inference path uses.</text>
+<text x="30" y="694">The multiply-accumulate is shared. What is duplicated is everything around it.</text>
+
+<text x="20" y="728" font-size="11" fill="#555">measured: SYN AREA fwd_top lut 8426 ff 7097 dsp 0 bram 32 · SYN AREA train_top lut 904467 ff 1336581 dsp 0 bram 3 · build 99 on board</text>
+</svg>
