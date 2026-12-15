@@ -70,13 +70,14 @@ module tb_lane_feeder
     // bench that passes a BLOCK parameter to a module that has none does not elaborate.
     tile_bank16 #(.NT(NT), .TAW(TAW)) u_store (
         .clk(clk), .clr(clr),
-        .wr_en(wr_en), .wr_tile(wr_tile), .wr_bank(wr_bank), .wr_block(wr_block),
-        .sc_en(sc_en), .sc_tile(sc_tile), .sc_bank(4'(tw_bank)), .sc_code(sc_code),
+        .wr_en(wr_en), .wr_tile(wr_tile), .wr_bank(wr_bank), .wr_block(wr_block), .wr_msk(16'hffff),
+        .sc_en(sc_en), .sc_tile(sc_tile), .sc_bank(wr_bank), .sc_code(sc_code),
         .row_en(row_en), .row_tile(TAW'(row_tile)), .row_bank(row_bank),
-        .row_block(row_block), .row_scale(row_scale), .row_valid(row_valid),
+        .row_block(row_block), .row_scale(row_scale), .row_msk(), .row_valid(row_valid),
         .col_en(1'b0), .col_tile('0), .col_nib('0), .col_block(), .col_scale(), .col_valid(),
         .quad_en(quad_en), .quad_tile(TAW'(quad_tile)), .quad_bank(quad_bank),
-        .quad_vec(quad_vec), .quad_scale(quad_scale), .quad_valid(quad_valid));
+        .quad_vec(quad_vec), .quad_scale(quad_scale), .quad_valid(quad_valid),
+        .fl_en(1'b0), .fl_addr_a('0), .fl_addr_w('{default:'0}), .fl_blk_a(), .fl_sc_a(), .fl_blk_w(), .fl_sc_w());
 
     lane_feeder #(.BLOCK(BLOCK), .LANES(LANES)) u_feed (
         .clk(clk), .clr(clr), .start(start),
