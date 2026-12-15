@@ -358,7 +358,10 @@ module stage_seq
     assign busy    = (st != S_IDLE) && (st != S_DONE);
     assign done    = (st == S_DONE);
     assign win_req = (st == S_ASK_A) || (st == S_ASK_Z) || (st == S_ASK_W);
-    assign win_sel = (st == S_ASK_Z) ? 2'd1 : (st == S_ASK_W) ? 2'd2 : 2'd0;
+    // THE TRANSPOSED RE-ENCODE IS STILL THE dZ WINDOW. At `S_ENC_Z2` the selector fell to 0 — the ACTIVATION window — so
+    // the encoder read tile 0 of the wrong operand and computed its own scale from it (86 became 137).
+    assign win_sel = (st == S_ASK_Z || st == S_ENC_Z2 || st == S_ENC_Z2_W) ? 2'd1
+                   : (st == S_ASK_W) ? 2'd2 : 2'd0;
 
     assign tiles_a = t_a;
     assign tiles_z = t_z;
