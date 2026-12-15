@@ -9442,3 +9442,49 @@ so the next check is that field against the gradient fixture's own `daP` (49).
 | a bench must never sample a live datapath register to learn what a pipeline consumed | five false leads |
 | one group is one tile, which is sixteen flat blocks | this section |
 | a scale belongs to a block, and a tile's code covers all sixteen of its blocks | 5.150 |
+
+## 5.163 dA's FAULT IS THE TRANSPOSE, AND IT IS PROVEN AGAINST THE FIXTURE, 2026-12-08
+
+### The numbers
+
+At the dA fire for element (0,0): `sc_a = 86`, `sc_w = 113`, `p = 49` — **all three match the fixture**: `zSc = 86`, `wSc[0] = 113`,
+`daP = 49`. The block sum was `S = -24` where the reference needs `-96`.
+
+### The proof it is not arithmetic
+
+Read the fixture `vec_encode_da.txt` and print block 1 (rows 16..31) of the dZ matrix as codes, then search for the store's own
+word `0 0 0 0 0 0 0 6 7 15 0 0 15 0 0 0` (which the bench read from `flat_mem[0][0][65]`):
+
+```
+block1 MATCH col 0
+```
+
+**The store holds COLUMN 0 of block 1.** The walker's `ia` for block 0 is `0 0 0 15 0 0 0 0 0 0 15 0 0 15 0 0` = column 0 of block 0.
+Python's dA multiplies **rows**: the reference's row 0 of block 0 is `0 0 0 0 0 0 0 15 7 0 0 0 0 0 0 0`, where the `15` sits at
+position **7** and the `7` at **8**.
+
+### Why dW was exact and dA is not
+
+The store's record at (tile, bank) is sixteen **positions** of one bank; the bank is the class and the position is the image. That
+is a **column** of the 16×16 block.
+
+- `dW` reduces over **images**, so a column **is** the reduction vector. All 768 elements matched.
+- `dA` reduces over **classes**, so it needs a **row**: sixteen classes of one image. The store holds no such record, and the
+  walker reads one record per reduction block. **It multiplies the column instead.**
+
+### Where the fix belongs
+
+The dZ record the encoder encodes is a column today. dA needs its row. Two places can do that, and the choice is architectural:
+
+1. **the window's fill for `win_sel = dZ`** — present the block transposed so the encoder's record is a row. `tile_encode`'s
+   sweep does not change; the sixteen values it takes per record do.
+2. **a re-encode after the rotation** — which is what the full pipeline does anyway: the `dW` answers pass through `rot_mask`
+   (which already works one 16×16 block at a time) and come back as a new record. That pass is where the orientation flips.
+
+**And the ×4 was a red herring**: `-24 / -96 = 1/4` on this one element because the wrong column happens to sum to a quarter of the
+right row. **Nothing was ever wrong with the point, the scales or the multiply.**
+
+### The rule
+
+**A store holds one orientation. A reduction along the other axis needs a record in that other orientation, and that is the
+encoder's job, not the walker's.** A walker that reads a column for a row reduction is a wrong answer with the right arithmetic.

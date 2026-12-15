@@ -100,6 +100,27 @@ module tb_stage_seq
     endfunction
     int nS = 0;
     int nFR = 0;
+    int nFA = 0;
+    always @(posedge clk) begin
+        if (dut.u_fs.dbg_valid === 1'b1 && dut.mode_w === 1'b0 && nFA < 4) begin
+            automatic int acc8 = 0;
+            automatic int mag[0:7] = '{0, 1, 2, 3, 4, 6, 8, 12};
+            for (int i = 0; i < 16; i++) begin
+                automatic int a = mag[dut.u_fs.dbg_ia[i][2:0]];
+                automatic int b = mag[dut.u_fs.dbg_iw[i][2:0]];
+                automatic int av = dut.u_fs.dbg_ia[i][3] ? -a : a;
+                automatic int bv = dut.u_fs.dbg_iw[i][3] ? -b : b;
+                acc8 += av * bv;
+            end
+            $display("FA kb %0d aa %0d wa %0d S %0d sca %0d scw %0d fixture zSc %0d wSc0 %0d wSc16 %0d vDA00 %0d ia %0d %0d %0d %0d iw %0d %0d %0d %0d",
+                     int'(dut.u_fs.dbg_kb), int'(dut.u_fs.dbg_aa), int'(dut.u_fs.dbg_wa), acc8,
+                     int'(dut.u_fs.dbg_sca), int'(dut.u_fs.dbg_scw),
+                     vZSc[0], vWSc[0], vWSc[1], vDA[0][0],
+                     int'(dut.u_fs.dbg_ia[0]), int'(dut.u_fs.dbg_ia[1]), int'(dut.u_fs.dbg_ia[2]), int'(dut.u_fs.dbg_ia[3]),
+                     int'(dut.u_fs.dbg_iw[0]), int'(dut.u_fs.dbg_iw[1]), int'(dut.u_fs.dbg_iw[2]), int'(dut.u_fs.dbg_iw[3]));
+            nFA = nFA + 1;
+        end
+    end
     always @(posedge clk) begin
         if (dut.u_fs.dbg_valid === 1'b1 && dut.mode_w === 1'b1 && nFR < 8) begin
             automatic int acc8 = 0;
