@@ -50,7 +50,7 @@ module tb_tile_bank16
     tile_bank16 #(.NT(NT), .TAW(TAW)) dut (
         .clk(clk), .clr(clr),
         .wr_en(wr_en), .wr_tile(wr_tile), .wr_bank(wr_bank), .wr_block(wr_block), .wr_msk(msk_bus),
-        .sc_en(sc_en), .sc_tile(sc_tile), .sc_bank(4'(tw_bank)), .sc_code(sc_code),
+        .sc_en(sc_en), .sc_tile(sc_tile), .sc_bank(wr_bank), .sc_code(sc_code),
         .row_en(row_en), .row_tile(row_tile), .row_bank(row_bank),
         .row_block(row_block), .row_scale(row_scale), .row_msk(row_msk), .row_valid(row_valid),
         .col_en(col_en), .col_tile(col_tile), .col_nib(col_nib),
