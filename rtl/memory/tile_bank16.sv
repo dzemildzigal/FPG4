@@ -133,11 +133,11 @@ module tile_bank16
     logic [RW-1:0]      fm2 [0:NA-1];
     logic [RW-1:0]      fm3 [0:NA-1];
     logic [RW-1:0]      fm4 [0:NA-1];
-    logic [SCALE_W-1:0] fs0 [0:NA-1];
-    logic [SCALE_W-1:0] fs1 [0:NA-1];
-    logic [SCALE_W-1:0] fs2 [0:NA-1];
-    logic [SCALE_W-1:0] fs3 [0:NA-1];
-    logic [SCALE_W-1:0] fs4 [0:NA-1];
+    logic [SCALE_W-1:0] fs0 [0:NT-1];
+    logic [SCALE_W-1:0] fs1 [0:NT-1];
+    logic [SCALE_W-1:0] fs2 [0:NT-1];
+    logic [SCALE_W-1:0] fs3 [0:NT-1];
+    logic [SCALE_W-1:0] fs4 [0:NT-1];
     logic [RW-1:0]      flat_pack;
     always_comb for (int i = 0; i < BLOCK; i++) flat_pack[i*PW +: PW] = wr_block[i];
 
@@ -152,9 +152,10 @@ module tile_bank16
     logic [BLOCK-1:0] msk_mem [0:NA-1];
     // ONE CODE PER BLOCK: sixteen codes per tile. Sixteen kbit at 1024 tiles, and it is the difference between a block
     // that carries its own scale and a block that borrows a tile's.
-    logic [SCALE_W-1:0] sc_mem [0:NA-1];
+    logic [SCALE_W-1:0] sc_mem [0:NT-1];   // ONE CODE PER TILE: it covers all sixteen blocks
 
     logic [RW-1:0]      row_q, col_q [16], quad_q [4];
+    logic [3:0]         col_nib_q;
     logic [SCALE_W-1:0] row_sc_q, col_sc_q, quad_sc_q;
     logic [BLOCK-1:0]   row_msk_q;
     logic               row_v_q, col_v_q, quad_v_q;
@@ -162,7 +163,8 @@ module tile_bank16
     // ------------------------------------------------------------------ the write port
     always_ff @(posedge clk) begin
         if (wr_en) begin
-            for (int i = 0; i < BLOCK; i++) bank_mem[int'(wr_tile)*16 + int'(wr_bank)][i*PW +: PW] <= wr_block[i];
+            // ONE WORD, ONE WRITE. Sixteen part-select writes to one address is sixteen write ports to a block RAM.
+            bank_mem[int'(wr_tile)*16 + int'(wr_bank)] <= flat_pack;
             msk_mem[int'(wr_tile)*16 + int'(wr_bank)] <= wr_msk;
             // EVERY COPY TAKES THE SAME WRITE, so five copies cannot disagree. A pack of the record once, then five
             // assignments: `flat_pack` is combinational and the five writes are the same value.
@@ -177,16 +179,14 @@ module tile_bank16
             // builds it as `np.repeat(atc.T, BLOCK)` — every block of a tile carries the TILE's code. The encoder writes
             // that code ONCE per tile, at `k_q == 0`, so a store that wrote it to one bank left the other fifteen without
             // a scale: measured, dW came back as a subset of the reference (17280 against 43200).
-            for (int b = 0; b < 16; b++) sc_mem[int'(sc_tile)*16 + b] <= sc_code;
+            sc_mem[int'(sc_tile)] <= sc_code;
             // THE FLAT COPIES ARE ADDRESSED BY BLOCK, so a copy's scale for flat address `t*16 + b` is the tile's code for
             // bank `b`: the copy takes the write at the SAME bank its payload write will use.
-            for (int b = 0; b < 16; b++) begin
-                fs0[int'(sc_tile)*16 + b] <= sc_code;
-                fs1[int'(sc_tile)*16 + b] <= sc_code;
-                fs2[int'(sc_tile)*16 + b] <= sc_code;
-                fs3[int'(sc_tile)*16 + b] <= sc_code;
-                fs4[int'(sc_tile)*16 + b] <= sc_code;
-            end
+            fs0[int'(sc_tile)] <= sc_code;
+            fs1[int'(sc_tile)] <= sc_code;
+            fs2[int'(sc_tile)] <= sc_code;
+            fs3[int'(sc_tile)] <= sc_code;
+            fs4[int'(sc_tile)] <= sc_code;
         end
     end
 
@@ -201,7 +201,7 @@ module tile_bank16
             row_v_q <= row_en;
             if (row_en) begin
                 row_q    <= bank_mem[int'(row_tile)*16 + int'(row_bank)];
-                row_sc_q <= sc_mem[int'(row_tile)*16 + int'(row_bank)];
+                row_sc_q <= sc_mem[int'(row_tile)];
                 row_msk_q <= msk_mem[int'(row_tile)*16 + int'(row_bank)];
             end
         end
@@ -212,12 +212,15 @@ module tile_bank16
         if (clr) begin
             col_v_q  <= 1'b0;
             col_sc_q <= '0;
+            col_nib_q <= '0;
             for (int b = 0; b < 16; b++) col_q[b] <= '0;
         end else begin
             col_v_q <= col_en;
             if (col_en) begin
-                for (int b = 0; b < 16; b++) col_q[b] <= bank_mem[int'(col_tile)*16 + b][col_nib*PW +: PW];
-                col_sc_q <= sc_mem[int'(col_tile)*16 + int'(col_nib)];
+                // THE WHOLE RECORD IS READ, and the nibble comes from the nibble that came WITH the request.
+                for (int b = 0; b < 16; b++) col_q[b] <= bank_mem[int'(col_tile)*16 + int'(b)];
+                col_sc_q  <= sc_mem[int'(col_tile)];
+                col_nib_q <= col_nib;
             end
         end
     end
@@ -233,7 +236,7 @@ module tile_bank16
             quad_v_q <= quad_en;
             if (quad_en) begin
                 for (int l = 0; l < 4; l++) quad_q[l] <= bank_mem[int'(quad_tile)*16 + int'(quad_bank[l])];
-                quad_sc_q <= sc_mem[int'(quad_tile)*16 + int'(quad_bank[0])];   // the quad's four banks share the record's scale in the callers that use it
+                quad_sc_q <= sc_mem[int'(quad_tile)];   // the quad's four banks share the record's scale in the callers that use it
             end
         end
     end
@@ -241,7 +244,7 @@ module tile_bank16
     // ------------------------------------------------------------------ unpack the records onto the ports
     always_comb begin
         for (int i = 0; i < BLOCK; i++) row_block[i] = row_q[i*PW +: PW];
-        for (int i = 0; i < BLOCK; i++) col_block[i] = col_q[i][PW-1:0];
+        for (int i = 0; i < BLOCK; i++) col_block[i] = col_q[i][int'(col_nib_q)*PW +: PW];
         for (int l = 0; l < 4; l++)
             for (int i = 0; i < BLOCK; i++) quad_vec[l][i] = quad_q[l][i*PW +: PW];
     end
@@ -265,15 +268,15 @@ module tile_bank16
             end
         end else if (fl_en) begin
             fl_a_q   <= fm0[fl_addr_a[TAW+3:0]];
-            fl_a_s_q <= fs0[fl_addr_a[TAW+3:0]];
+            fl_a_s_q <= fs0[fl_addr_a[TAW+3:4]];
             fl_w_q[0] <= fm1[fl_addr_w[0][TAW+3:0]];
             fl_w_q[1] <= fm2[fl_addr_w[1][TAW+3:0]];
             fl_w_q[2] <= fm3[fl_addr_w[2][TAW+3:0]];
             fl_w_q[3] <= fm4[fl_addr_w[3][TAW+3:0]];
-            fl_w_s_q[0] <= fs1[fl_addr_w[0][TAW+3:0]];
-            fl_w_s_q[1] <= fs2[fl_addr_w[1][TAW+3:0]];
-            fl_w_s_q[2] <= fs3[fl_addr_w[2][TAW+3:0]];
-            fl_w_s_q[3] <= fs4[fl_addr_w[3][TAW+3:0]];
+            fl_w_s_q[0] <= fs1[fl_addr_w[0][TAW+3:4]];
+            fl_w_s_q[1] <= fs2[fl_addr_w[1][TAW+3:4]];
+            fl_w_s_q[2] <= fs3[fl_addr_w[2][TAW+3:4]];
+            fl_w_s_q[3] <= fs4[fl_addr_w[3][TAW+3:4]];
         end
     end
 
