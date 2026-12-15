@@ -122,7 +122,7 @@ module stage_seq
     // A NET THAT IS CONNECTED BY NAME BUT NOT DECLARED IS AN IMPLICIT ONE BIT WIRE, and it reaches the store as `z`
     // rather than as a bank number. `row_bank` did exactly that and the store answered X for every read while its memory
     // held the right words (docs/rtl-plan.md, fault 188).
-    logic        tr_q, row_en, rb_on;
+    logic        tr_q, z2_q, row_en, rb_on;
     logic [15:0] row_tile;
     logic [3:0]  row_bank;
     logic [15:0] fd_row_tile;
@@ -315,6 +315,7 @@ module stage_seq
     always_ff @(posedge clk) begin
         if (clr) begin
             tr_q         <= 1'b0;
+            z2_q         <= 1'b0;
             dr_on        <= 1'b0;
             dr_done      <= 1'b0;
             dr_arm       <= 1'b0;
@@ -401,11 +402,13 @@ module stage_seq
                     if ((busy_seen || enc_busy) && enc_done) begin t_a <= enc_tiles; st <= S_ASK_Z; end
                 end
 
-                S_ASK_Z:   if (win_ack) st <= S_ENC_Z;
+                // ONE WINDOW, ONE OPERAND AT A TIME. The W fill overwrote dZ, so the transposed re-encode was reading W.
+                // Asking for the window again is how the caller hands dZ back (win_req with win_sel = dZ).
+                S_ASK_Z:   if (win_ack) st <= z2_q ? S_ENC_Z2 : S_ENC_Z;
                 S_ENC_Z:   begin enc_sel <= 2'd1; enc_start <= 1'b1; busy_seen <= 1'b0; st <= S_ENC_Z_W; end
                 S_ENC_Z_W: begin
                     busy_seen <= busy_seen || enc_busy;
-                    if ((busy_seen || enc_busy) && enc_done) begin t_z <= enc_tiles; st <= S_ASK_W; end
+                    if ((busy_seen || enc_busy) && enc_done) begin t_z <= enc_tiles; z2_q <= 1'b1; st <= S_ASK_W; end
                 end
 
                 S_ASK_W:   if (win_ack) st <= S_ENC_W;
@@ -433,7 +436,7 @@ module stage_seq
                     if (!dr_done)    dr_start <= !dr_on && !dr_start;
                     else             dr_start <= 1'b0;
                     // FINISHED means the drain ran AND is idle. `dr_done` alone is a level that outlives its pass.
-                    if (dr_kick && dr_done && !dr_on) st <= S_ENC_Z2;
+                    if (dr_kick && dr_done && !dr_on) st <= S_ASK_Z;
                 end
 
                 S_ENC_Z2: begin

@@ -481,11 +481,13 @@ module tb_stage_seq
             // before the caller wrote anything.
             if (win_req === 1'b1 && win_ack === 1'b0) begin
                 checks++;
-                if (int'(win_sel) !== nfill) begin
+                // FILL WHAT THE DUT ASKS FOR, not what the ask's ordinal says: the transposed re-encode asks for the dZ
+                // window a second time, and filling by ordinal handed it W.
+                if (int'(win_sel) !== ((nfill == 3) ? 1 : nfill)) begin
                     fails++;
                     $display("FAIL: window ask %0d has selector %0d", nfill, int'(win_sel));
                 end
-                case (nfill)
+                case (int'(win_sel))
                     0: fill_A();
                     1: fill_Z();
                     default: fill_W();
