@@ -9520,3 +9520,31 @@ encoder's `k` is not the image inside the block).
 
 Print `win_vec[0..15]` during `S_ENC_Z2` at tile 64, `k = 0`: it must be the reference's row 0. If it is, the encoder's tile and
 bank mapping is what moved; if it is not, `win_pos` and `col_pos` are not the same number.
+
+## 5.165 THE LAYER IS EXACT: dW AND dA BOTH, 2026-12-08
+
+`PASS: stage_seq one layer's gradient from the store, dW 64x12 and dA 128x64, 8968 checks, 0 failures`
+
+### What the transposed re-encode needed
+
+Two things, both about **which sixteen values the encoder is handed**:
+
+1. **the window refilled with dZ before it.** The window is one memory. `S_ASK_Z` filled it with dZ, `S_ASK_W` filled it
+   with W, and the transposed re-encode then read W. The sequence now asks for dZ again (`S_ASK_Z` with `z2_q` set) before
+   `S_ENC_Z2`. **One window, one operand at a time.**
+2. **the caller fills what the selector asks for, not what the ask's ordinal says.** The bench filled by ask index, so the
+   fourth ask — selector dZ again — got W a second time.
+
+### The rules this adds
+
+| Rule | Evidence |
+| :--- | :--- |
+| a re-encode reads a window that another operand has overwritten unless the sequence asks for it again | `Z2 blk 0`, values from W |
+| a window protocol fills by **selector**, not by ask ordinal | bench `window ask 3 has selector 1` |
+| `window ask` count is part of the contract: dZ is asked for **twice** per layer | this section |
+
+### And the gate
+
+81 benches pass, `GATES DONE`. The three join benches are back in `gate.bat`'s default list. `train_top` passes
+(7 checks). `mixed_top` **fails**: *the step never finished: step 2 layer 1 tiles 32/40/44 stage 0 ss_ok 1 dw_ok 0 da_ok 0*
+— layer 1's stage never leaves IDLE. That is the next fault, and it is in the top, not in the stage.
