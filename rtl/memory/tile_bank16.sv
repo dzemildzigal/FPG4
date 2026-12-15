@@ -124,16 +124,20 @@ module tile_bank16
     // FIVE SEPARATE VARIABLES, NOT ONE ARRAY OF FIVE. Synthesis refuses a single variable over 1,000,000 bits
     // ([Synth 8-4556]): five copies of 16 x NT x 64 bits is 2.6 Mbit in one variable at NT = 512. Five arrays of
     // 16 x 512 x 64 = 524,288 bits each are under the limit and are still five block RAM banks.
-    logic [RW-1:0]      fm0 [16][NT];
-    logic [RW-1:0]      fm1 [16][NT];
-    logic [RW-1:0]      fm2 [16][NT];
-    logic [RW-1:0]      fm3 [16][NT];
-    logic [RW-1:0]      fm4 [16][NT];
-    logic [SCALE_W-1:0] fs0 [NT][16];
-    logic [SCALE_W-1:0] fs1 [NT][16];
-    logic [SCALE_W-1:0] fs2 [NT][16];
-    logic [SCALE_W-1:0] fs3 [NT][16];
-    logic [SCALE_W-1:0] fs4 [NT][16];
+    // ONE ADDRESS PER BLOCK, {tile, bank} = tile*16 + bank. A two-digit array indexed from two different words made
+    // Vivado hold the memory as registers ([Synth 8-11357]: 65536 registers for sc_mem and each fs copy) and then die;
+    // a one-dimensional array with a single write address and a single read address is the shape a block RAM has.
+    localparam int unsigned NA = 16 * NT;
+    logic [RW-1:0]      fm0 [0:NA-1];
+    logic [RW-1:0]      fm1 [0:NA-1];
+    logic [RW-1:0]      fm2 [0:NA-1];
+    logic [RW-1:0]      fm3 [0:NA-1];
+    logic [RW-1:0]      fm4 [0:NA-1];
+    logic [SCALE_W-1:0] fs0 [0:NA-1];
+    logic [SCALE_W-1:0] fs1 [0:NA-1];
+    logic [SCALE_W-1:0] fs2 [0:NA-1];
+    logic [SCALE_W-1:0] fs3 [0:NA-1];
+    logic [SCALE_W-1:0] fs4 [0:NA-1];
     logic [RW-1:0]      flat_pack;
     always_comb for (int i = 0; i < BLOCK; i++) flat_pack[i*PW +: PW] = wr_block[i];
 
@@ -143,12 +147,12 @@ module tile_bank16
     logic [RW-1:0]      fl_w_q[4];
     logic [SCALE_W-1:0] fl_w_s_q[4];
 
-    logic [RW-1:0] bank_mem [16][NT];
+    logic [RW-1:0] bank_mem [0:NA-1];
     // THE MIRRORED REGION IS A SECOND COPY OF THE SAME SHAPE, written only when `wr_mir_en` is high.
-    logic [BLOCK-1:0] msk_mem [16][NT];
+    logic [BLOCK-1:0] msk_mem [0:NA-1];
     // ONE CODE PER BLOCK: sixteen codes per tile. Sixteen kbit at 1024 tiles, and it is the difference between a block
     // that carries its own scale and a block that borrows a tile's.
-    logic [SCALE_W-1:0] sc_mem [16][NT];
+    logic [SCALE_W-1:0] sc_mem [0:NA-1];
 
     logic [RW-1:0]      row_q, col_q [16], quad_q [4];
     logic [SCALE_W-1:0] row_sc_q, col_sc_q, quad_sc_q;
@@ -158,30 +162,30 @@ module tile_bank16
     // ------------------------------------------------------------------ the write port
     always_ff @(posedge clk) begin
         if (wr_en) begin
-            for (int i = 0; i < BLOCK; i++) bank_mem[wr_bank][wr_tile][i*PW +: PW] <= wr_block[i];
-            msk_mem[wr_bank][wr_tile] <= wr_msk;
+            for (int i = 0; i < BLOCK; i++) bank_mem[int'(wr_tile)*16 + int'(wr_bank)][i*PW +: PW] <= wr_block[i];
+            msk_mem[int'(wr_tile)*16 + int'(wr_bank)] <= wr_msk;
             // EVERY COPY TAKES THE SAME WRITE, so five copies cannot disagree. A pack of the record once, then five
             // assignments: `flat_pack` is combinational and the five writes are the same value.
-            fm0[wr_bank][wr_tile] <= flat_pack;
-            fm1[wr_bank][wr_tile] <= flat_pack;
-            fm2[wr_bank][wr_tile] <= flat_pack;
-            fm3[wr_bank][wr_tile] <= flat_pack;
-            fm4[wr_bank][wr_tile] <= flat_pack;
+            fm0[int'(wr_tile)*16 + int'(wr_bank)] <= flat_pack;
+            fm1[int'(wr_tile)*16 + int'(wr_bank)] <= flat_pack;
+            fm2[int'(wr_tile)*16 + int'(wr_bank)] <= flat_pack;
+            fm3[int'(wr_tile)*16 + int'(wr_bank)] <= flat_pack;
+            fm4[int'(wr_tile)*16 + int'(wr_bank)] <= flat_pack;
         end
         if (sc_en) begin
             // THE ONE CODE COVERS ALL SIXTEEN BLOCKS. `block_gemm` takes one scale per row and block, and the reference
             // builds it as `np.repeat(atc.T, BLOCK)` — every block of a tile carries the TILE's code. The encoder writes
             // that code ONCE per tile, at `k_q == 0`, so a store that wrote it to one bank left the other fifteen without
             // a scale: measured, dW came back as a subset of the reference (17280 against 43200).
-            for (int b = 0; b < 16; b++) sc_mem[b][sc_tile] <= sc_code;
+            for (int b = 0; b < 16; b++) sc_mem[int'(sc_tile)*16 + b] <= sc_code;
             // THE FLAT COPIES ARE ADDRESSED BY BLOCK, so a copy's scale for flat address `t*16 + b` is the tile's code for
             // bank `b`: the copy takes the write at the SAME bank its payload write will use.
             for (int b = 0; b < 16; b++) begin
-                fs0[sc_tile][b] <= sc_code;
-                fs1[sc_tile][b] <= sc_code;
-                fs2[sc_tile][b] <= sc_code;
-                fs3[sc_tile][b] <= sc_code;
-                fs4[sc_tile][b] <= sc_code;
+                fs0[int'(sc_tile)*16 + b] <= sc_code;
+                fs1[int'(sc_tile)*16 + b] <= sc_code;
+                fs2[int'(sc_tile)*16 + b] <= sc_code;
+                fs3[int'(sc_tile)*16 + b] <= sc_code;
+                fs4[int'(sc_tile)*16 + b] <= sc_code;
             end
         end
     end
@@ -196,9 +200,9 @@ module tile_bank16
         end else begin
             row_v_q <= row_en;
             if (row_en) begin
-                row_q    <= bank_mem[row_bank][row_tile];
-                row_sc_q <= sc_mem[row_bank][row_tile];
-                row_msk_q <= msk_mem[row_bank][row_tile];
+                row_q    <= bank_mem[int'(row_tile)*16 + int'(row_bank)];
+                row_sc_q <= sc_mem[int'(row_tile)*16 + int'(row_bank)];
+                row_msk_q <= msk_mem[int'(row_tile)*16 + int'(row_bank)];
             end
         end
     end
@@ -212,8 +216,8 @@ module tile_bank16
         end else begin
             col_v_q <= col_en;
             if (col_en) begin
-                for (int b = 0; b < 16; b++) col_q[b] <= bank_mem[b][col_tile][col_nib*PW +: PW];
-                col_sc_q <= sc_mem[col_nib][col_tile];
+                for (int b = 0; b < 16; b++) col_q[b] <= bank_mem[int'(col_tile)*16 + b][col_nib*PW +: PW];
+                col_sc_q <= sc_mem[int'(col_tile)*16 + int'(col_nib)];
             end
         end
     end
@@ -228,8 +232,8 @@ module tile_bank16
         end else begin
             quad_v_q <= quad_en;
             if (quad_en) begin
-                for (int l = 0; l < 4; l++) quad_q[l] <= bank_mem[quad_bank[l]][quad_tile];
-                quad_sc_q <= sc_mem[quad_bank[0]][quad_tile];   // the quad's four banks share the record's scale in the callers that use it
+                for (int l = 0; l < 4; l++) quad_q[l] <= bank_mem[int'(quad_tile)*16 + int'(quad_bank[l])];
+                quad_sc_q <= sc_mem[int'(quad_tile)*16 + int'(quad_bank[0])];   // the quad's four banks share the record's scale in the callers that use it
             end
         end
     end
@@ -260,16 +264,16 @@ module tile_bank16
                 fl_w_s_q[l] <= '0;
             end
         end else if (fl_en) begin
-            fl_a_q   <= fm0[fl_addr_a[3:0]][fl_addr_a[TAW+3:4]];
-            fl_a_s_q <= fs0[fl_addr_a[TAW+3:4]][fl_addr_a[3:0]];
-            fl_w_q[0] <= fm1[fl_addr_w[0][3:0]][fl_addr_w[0][TAW+3:4]];
-            fl_w_q[1] <= fm2[fl_addr_w[1][3:0]][fl_addr_w[1][TAW+3:4]];
-            fl_w_q[2] <= fm3[fl_addr_w[2][3:0]][fl_addr_w[2][TAW+3:4]];
-            fl_w_q[3] <= fm4[fl_addr_w[3][3:0]][fl_addr_w[3][TAW+3:4]];
-            fl_w_s_q[0] <= fs1[fl_addr_w[0][TAW+3:4]][fl_addr_w[0][3:0]];
-            fl_w_s_q[1] <= fs2[fl_addr_w[1][TAW+3:4]][fl_addr_w[1][3:0]];
-            fl_w_s_q[2] <= fs3[fl_addr_w[2][TAW+3:4]][fl_addr_w[2][3:0]];
-            fl_w_s_q[3] <= fs4[fl_addr_w[3][TAW+3:4]][fl_addr_w[3][3:0]];
+            fl_a_q   <= fm0[fl_addr_a[TAW+3:0]];
+            fl_a_s_q <= fs0[fl_addr_a[TAW+3:0]];
+            fl_w_q[0] <= fm1[fl_addr_w[0][TAW+3:0]];
+            fl_w_q[1] <= fm2[fl_addr_w[1][TAW+3:0]];
+            fl_w_q[2] <= fm3[fl_addr_w[2][TAW+3:0]];
+            fl_w_q[3] <= fm4[fl_addr_w[3][TAW+3:0]];
+            fl_w_s_q[0] <= fs1[fl_addr_w[0][TAW+3:0]];
+            fl_w_s_q[1] <= fs2[fl_addr_w[1][TAW+3:0]];
+            fl_w_s_q[2] <= fs3[fl_addr_w[2][TAW+3:0]];
+            fl_w_s_q[3] <= fs4[fl_addr_w[3][TAW+3:0]];
         end
     end
 
