@@ -63,7 +63,7 @@ module tb_grad_window
     grad_window #(.N(NB), .DW(DW), .AW(4), .NB(1), .BAW(1)) dut_b (
         .clk(clk), .clr(clr),
         .wr_en(wr_en_b), .wr_blk(wr_blk_b), .wr_img(wr_img_b), .wr_pos(wr_pos_b), .wr_val(wr_val_b),
-        .col_en(col_en_b), .col_blk(col_blk_b), .col_pos(col_pos_b), .col_vec(col_vec_b), .col_valid(col_valid_b));
+        .col_en(col_en_b), .col_blk(col_blk_b), .col_pos(col_pos_b), .tr_en(1'b0), .col_vec(col_vec_b), .col_valid(col_valid_b));
 
     int checks = 0, fails = 0, clocks = 0;
 
