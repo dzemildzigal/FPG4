@@ -147,14 +147,35 @@ module tile_bank16
     logic [RW-1:0]      fl_w_q[4];
     logic [SCALE_W-1:0] fl_w_s_q[4];
 
-    logic [RW-1:0] bank_mem [0:NA-1];
+    // SIXTEEN BANK ARRAYS, EACH ITS OWN VARIABLE WITH ONE WRITE ADDRESS AND ONE READ ADDRESS. One flat array read by
+    // sixteen banks at once (col), four banks (quad) and one bank (row) is four read ports and cannot be a block RAM;
+    // Vivado dissolved it into 524,288 bits and failed ([Synth 8-3391]). Only one of the three reads is ever enabled at
+    // a time, so they share one read address and one register stage.
+    logic [RW-1:0] bk0  [0:NT-1];
+    logic [RW-1:0] bk1  [0:NT-1];
+    logic [RW-1:0] bk2  [0:NT-1];
+    logic [RW-1:0] bk3  [0:NT-1];
+    logic [RW-1:0] bk4  [0:NT-1];
+    logic [RW-1:0] bk5  [0:NT-1];
+    logic [RW-1:0] bk6  [0:NT-1];
+    logic [RW-1:0] bk7  [0:NT-1];
+    logic [RW-1:0] bk8  [0:NT-1];
+    logic [RW-1:0] bk9  [0:NT-1];
+    logic [RW-1:0] bk10 [0:NT-1];
+    logic [RW-1:0] bk11 [0:NT-1];
+    logic [RW-1:0] bk12 [0:NT-1];
+    logic [RW-1:0] bk13 [0:NT-1];
+    logic [RW-1:0] bk14 [0:NT-1];
+    logic [RW-1:0] bk15 [0:NT-1];
+    logic [RW-1:0] bk_q [16];
+    logic [TAW-1:0] bk_raddr;
+    logic [3:0]  row_bank_q, quad_bank_q[4];
     // THE MIRRORED REGION IS A SECOND COPY OF THE SAME SHAPE, written only when `wr_mir_en` is high.
     logic [BLOCK-1:0] msk_mem [0:NA-1];
     // ONE CODE PER BLOCK: sixteen codes per tile. Sixteen kbit at 1024 tiles, and it is the difference between a block
     // that carries its own scale and a block that borrows a tile's.
     logic [SCALE_W-1:0] sc_mem [0:NT-1];   // ONE CODE PER TILE: it covers all sixteen blocks
 
-    logic [RW-1:0]      row_q, col_q [16], quad_q [4];
     logic [3:0]         col_nib_q;
     logic [SCALE_W-1:0] row_sc_q, col_sc_q, quad_sc_q;
     logic [BLOCK-1:0]   row_msk_q;
@@ -163,8 +184,25 @@ module tile_bank16
     // ------------------------------------------------------------------ the write port
     always_ff @(posedge clk) begin
         if (wr_en) begin
-            // ONE WORD, ONE WRITE. Sixteen part-select writes to one address is sixteen write ports to a block RAM.
-            bank_mem[int'(wr_tile)*16 + int'(wr_bank)] <= flat_pack;
+            // ONE WORD, ONE WRITE, ONE BANK ENABLED.
+            case (wr_bank)
+                4'd0:  bk0 [wr_tile] <= flat_pack;
+                4'd1:  bk1 [wr_tile] <= flat_pack;
+                4'd2:  bk2 [wr_tile] <= flat_pack;
+                4'd3:  bk3 [wr_tile] <= flat_pack;
+                4'd4:  bk4 [wr_tile] <= flat_pack;
+                4'd5:  bk5 [wr_tile] <= flat_pack;
+                4'd6:  bk6 [wr_tile] <= flat_pack;
+                4'd7:  bk7 [wr_tile] <= flat_pack;
+                4'd8:  bk8 [wr_tile] <= flat_pack;
+                4'd9:  bk9 [wr_tile] <= flat_pack;
+                4'd10: bk10[wr_tile] <= flat_pack;
+                4'd11: bk11[wr_tile] <= flat_pack;
+                4'd12: bk12[wr_tile] <= flat_pack;
+                4'd13: bk13[wr_tile] <= flat_pack;
+                4'd14: bk14[wr_tile] <= flat_pack;
+                default: bk15[wr_tile] <= flat_pack;
+            endcase
             msk_mem[int'(wr_tile)*16 + int'(wr_bank)] <= wr_msk;
             // EVERY COPY TAKES THE SAME WRITE, so five copies cannot disagree. A pack of the record once, then five
             // assignments: `flat_pack` is combinational and the five writes are the same value.
@@ -190,63 +228,72 @@ module tile_bank16
         end
     end
 
-    // ------------------------------------------------------------------ the row read, one bank, one record
-    always_ff @(posedge clk) begin
-        if (clr) begin
-            row_q    <= '0;
-            row_sc_q <= '0;
-            row_msk_q <= '0;
-            row_v_q  <= 1'b0;
-        end else begin
-            row_v_q <= row_en;
-            if (row_en) begin
-                row_q    <= bank_mem[int'(row_tile)*16 + int'(row_bank)];
-                row_sc_q <= sc_mem[int'(row_tile)];
-                row_msk_q <= msk_mem[int'(row_tile)*16 + int'(row_bank)];
-            end
-        end
+    // ------------------------------------------------------------------ ONE READ PATH, THREE PORT VIEWS
+    // The row, column and quad reads never run in the same clock, so they share one read address per bank array: one
+    // read port per block RAM. The data is registered once and each port takes its own bank afterwards.
+    always_comb begin
+        if (col_en)       bk_raddr = col_tile;
+        else if (quad_en) bk_raddr = quad_tile;
+        else              bk_raddr = row_tile;
     end
 
-    // ------------------------------------------------------------------ the column read, one nibble of all sixteen
     always_ff @(posedge clk) begin
         if (clr) begin
-            col_v_q  <= 1'b0;
-            col_sc_q <= '0;
-            col_nib_q <= '0;
-            for (int b = 0; b < 16; b++) col_q[b] <= '0;
+            row_v_q     <= 1'b0;
+            col_v_q     <= 1'b0;
+            quad_v_q    <= 1'b0;
+            row_sc_q    <= '0;
+            row_msk_q   <= '0;
+            col_sc_q    <= '0;
+            quad_sc_q   <= '0;
+            col_nib_q   <= '0;
+            row_bank_q  <= '0;
+            for (int b = 0; b < 16; b++) bk_q[b] <= '0;
+            for (int l = 0; l < 4; l++) quad_bank_q[l] <= '0;
         end else begin
-            col_v_q <= col_en;
-            if (col_en) begin
-                // THE WHOLE RECORD IS READ, and the nibble comes from the nibble that came WITH the request.
-                for (int b = 0; b < 16; b++) col_q[b] <= bank_mem[int'(col_tile)*16 + int'(b)];
-                col_sc_q  <= sc_mem[int'(col_tile)];
-                col_nib_q <= col_nib;
-            end
-        end
-    end
-
-    // ------------------------------------------------------------------ the quad read, four banks, one tile
-    // One `always_ff` per group of registers, never two blocks driving the same signal (fault 92).
-    always_ff @(posedge clk) begin
-        if (clr) begin
-            quad_v_q  <= 1'b0;
-            quad_sc_q <= '0;
-            for (int l = 0; l < 4; l++) quad_q[l] <= '0;
-        end else begin
+            row_v_q  <= row_en;
+            col_v_q  <= col_en;
             quad_v_q <= quad_en;
+            if (row_en || col_en || quad_en) begin
+                bk_q[0]  <= bk0 [bk_raddr];
+                bk_q[1]  <= bk1 [bk_raddr];
+                bk_q[2]  <= bk2 [bk_raddr];
+                bk_q[3]  <= bk3 [bk_raddr];
+                bk_q[4]  <= bk4 [bk_raddr];
+                bk_q[5]  <= bk5 [bk_raddr];
+                bk_q[6]  <= bk6 [bk_raddr];
+                bk_q[7]  <= bk7 [bk_raddr];
+                bk_q[8]  <= bk8 [bk_raddr];
+                bk_q[9]  <= bk9 [bk_raddr];
+                bk_q[10] <= bk10[bk_raddr];
+                bk_q[11] <= bk11[bk_raddr];
+                bk_q[12] <= bk12[bk_raddr];
+                bk_q[13] <= bk13[bk_raddr];
+                bk_q[14] <= bk14[bk_raddr];
+                bk_q[15] <= bk15[bk_raddr];
+            end
+            if (row_en) begin
+                row_bank_q <= row_bank;
+                row_sc_q   <= sc_mem[int'(row_tile)];
+                row_msk_q  <= msk_mem[int'(row_tile)*16 + int'(row_bank)];
+            end
+            if (col_en) begin
+                col_nib_q <= col_nib;
+                col_sc_q  <= sc_mem[int'(col_tile)];
+            end
             if (quad_en) begin
-                for (int l = 0; l < 4; l++) quad_q[l] <= bank_mem[int'(quad_tile)*16 + int'(quad_bank[l])];
-                quad_sc_q <= sc_mem[int'(quad_tile)];   // the quad's four banks share the record's scale in the callers that use it
+                for (int l = 0; l < 4; l++) quad_bank_q[l] <= quad_bank[l];
+                quad_sc_q <= sc_mem[int'(quad_tile)];
             end
         end
     end
 
     // ------------------------------------------------------------------ unpack the records onto the ports
     always_comb begin
-        for (int i = 0; i < BLOCK; i++) row_block[i] = row_q[i*PW +: PW];
-        for (int i = 0; i < BLOCK; i++) col_block[i] = col_q[i][int'(col_nib_q)*PW +: PW];
+        for (int i = 0; i < BLOCK; i++) row_block[i]  = bk_q[row_bank_q][i*PW +: PW];
+        for (int b = 0; b < BLOCK; b++) col_block[b]  = bk_q[b][int'(col_nib_q)*PW +: PW];
         for (int l = 0; l < 4; l++)
-            for (int i = 0; i < BLOCK; i++) quad_vec[l][i] = quad_q[l][i*PW +: PW];
+            for (int i = 0; i < BLOCK; i++) quad_vec[l][i] = bk_q[quad_bank_q[l]][i*PW +: PW];
     end
 
     assign row_scale = row_sc_q;

@@ -327,7 +327,7 @@ module tb_stage_seq
             probe <= 1;
         end else if (probe == 1) begin
             $display("NOTE store array after write 0: bank_mem[0][0] = %h, msk_mem[0][0] = %b",
-                     dut.u_store.bank_mem[0], dut.u_store.msk_mem[0]);
+                     dut.u_store.bk0[0], dut.u_store.msk_mem[0]);
             probe <= 2;
         end
     end
@@ -556,7 +556,7 @@ module tb_stage_seq
             $display("NOTE store tile %0d bank 0: scale %0d codes %h %h %h %h | en %b tile %0d bank %0d v %b q %h",
                      t, int'(row_scale), row_block[0], row_block[1], row_block[2], row_block[3],
                      dut.u_store.row_en, int'(dut.u_store.row_tile), int'(dut.u_store.row_bank),
-                     dut.u_store.row_v_q, dut.u_store.row_q);
+                     dut.u_store.row_v_q, dut.u_store.bk_q[dut.u_store.row_bank_q]);
             $display("NOTE store raw: rb_on %b row_en %b row_tile %h row_bank %h bench rb_tile %h rb_bank %h",
                      dut.rb_on, dut.u_store.row_en, dut.u_store.row_tile, dut.u_store.row_bank,
                      rb_tile, rb_bank);
