@@ -9548,3 +9548,23 @@ Two things, both about **which sixteen values the encoder is handed**:
 81 benches pass, `GATES DONE`. The three join benches are back in `gate.bat`'s default list. `train_top` passes
 (7 checks). `mixed_top` **fails**: *the step never finished: step 2 layer 1 tiles 32/40/44 stage 0 ss_ok 1 dw_ok 0 da_ok 0*
 — layer 1's stage never leaves IDLE. That is the next fault, and it is in the top, not in the stage.
+
+## 5.166 mixed_top: THE STAGE FINISHES, THE RECORD WRITERS DO NOT, 2026-12-08
+
+```
+FAIL: the step never finished: step 2 layer 1 tiles 32/40/44 stage 0 ss_ok 1 dw_ok 0 da_ok 0
+```
+
+- `step 2` is `train_step` in `S_STAGE_W`. `layer 1` is the first layer it processes (`lay` starts at `NLAYER-1`).
+- `stage 0` is `stage_seq` back in `S_IDLE`: **the stage ran and finished** — `ss_ok = 1`.
+- `dw_ok = 0`, `da_ok = 0`: **`grad_rec` never reached its `S_DONE`.**
+
+`grad_rec` is a level-done block: it goes to `S_DONE` when it has taken `nrec` records, or immediately when `nrec == 0`. It
+counts on `vld` (the stage's take). So either the stage emitted **fewer takes than `nrec` says** or `grad_rec` never started.
+
+The next probe is two words at the timeout: `u_step.u_dw.state_q`, `rec_q`, `nrec_q` — and the same three for `u_da`. They name
+whether the record count or the start is wrong, and they are internal, so nothing has to be re-exported.
+
+Note `tb_train_top` passes (7 checks) while `tb_mixed_top` fails at the same top: the two benches drive the window handshake
+differently (`mixed_top` ties `win_ack = win_req`), and **the window is asked for four times per layer now** — which is the
+first thing to check if the probe is clean.
