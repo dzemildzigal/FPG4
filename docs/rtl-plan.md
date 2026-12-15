@@ -9568,3 +9568,32 @@ whether the record count or the start is wrong, and they are internal, so nothin
 Note `tb_train_top` passes (7 checks) while `tb_mixed_top` fails at the same top: the two benches drive the window handshake
 differently (`mixed_top` ties `win_ack = win_req`), and **the window is asked for four times per layer now** — which is the
 first thing to check if the probe is clean.
+
+## 5.167 THE WHOLE TRAINING PATH PASSES THE GATE: 84 BENCHES, 0 FAIL, 2026-12-08
+
+`GATES DONE` with **84 benches and 0 FAIL**, the three join benches back in the default list:
+
+```
+ PASS: stage_seq one layer's gradient from the store, dW 64x12 and dA 128x64, 8968 checks, 0 failures
+ PASS: train_top 2 layers, the stage, the rotation and the optimizer in the reference's order, 7 checks, 0 failures
+ PASS: mixed_top the host window, the switch and one step, 3 checks, 0 failures
+```
+
+### Three faults closed on the way, all of them in the joins
+
+1. **The drain froze instead of handshaking.** `hold` dropped `as_rd_en`, the take register `dr_v` fell with it, and the word was
+   lost while `dr_word` had already moved on. Measured: *23 records of 64 arrived and the stage still reported done*. Now
+   `dr_acc = dr_v && !hold` and `as_rd_en = dr_on && (!dr_v || dr_acc)`: **the word stays on the port until taken and `dr_word`
+   advances only on an accepted take.**
+2. **A signal was owned by two blocks.** `tr_q`, `z2_q`, `dr_arm`, `dr_kick` were reset in the drain block but set in the state
+   block, and `dr_kick` was then set **nowhere**. `check_drivers.py` reads `DRIVERS 0` again, and the state owns its own drain
+   start (`dr_go`).
+3. **A bench drove a port with an undeclared name** (`tw_bank` in `tb_tile_bank16` and `tb_lane_feeder`) and one store
+   instantiation was missing the newer ports. A name that is not declared is not a compile error until elaboration, and xsim
+   only names it when the bench runs.
+
+### And the store fits synthesis
+
+`flat_mem[5][16][NT]` was one variable of 2.6 Mbit and Vivado refused it ([Synth 8-4556], limit 1,000,000 bits). The five copies
+are now five variables — `fm0..fm4` (16 × 512 × 64 = 524,288 bits each) and `fs0..fs4` — written with one packed word. Same
+memory, five names, and each one is a block RAM.
