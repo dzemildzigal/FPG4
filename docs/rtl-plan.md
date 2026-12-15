@@ -9597,3 +9597,41 @@ first thing to check if the probe is clean.
 `flat_mem[5][16][NT]` was one variable of 2.6 Mbit and Vivado refused it ([Synth 8-4556], limit 1,000,000 bits). The five copies
 are now five variables — `fm0..fm4` (16 × 512 × 64 = 524,288 bits each) and `fs0..fs4` — written with one packed word. Same
 memory, five names, and each one is a block RAM.
+
+## 5.168 WHY SYNTHESIS TOOK 50 MINUTES: ONE BLOCK IS THE WHOLE AREA, 2026-12-08
+
+`SYN AREA train_top lut 409642 ff 680717 dsp 0 bram 113` — 40x the 7020. Measured block by block:
+
+| block | lut | ff | bram |
+| :--- | ---: | ---: | ---: |
+| **`grad_window` (N=64, NB=8)** | **104,783** | **328,321** | **0** |
+| `tile_bank16` (NT=512, TAW=9) | 1,652 | 39 | **108** |
+| `acc_store` (DEPTH=4096) | 0 | 0 | **24** |
+| `stage_seq` (the whole layer) | 116,089 | 334,531 | 130 |
+
+**`grad_window` is the entire problem.** `stage_seq` less `grad_window` is 11,300 lut and 6,200 ff — already inside the
+20 % budget. The store is block RAM, the accumulator is block RAM.
+
+### The cause is one line
+
+```systemverilog
+if (col_en) for (int m = 0; m < 16; m++) col_q[m] <= row_mem[col_blk][m][col_pos];
+```
+
+**Sixteen parallel reads of sixteen different words of one memory.** A block RAM has two ports. Vivado cannot build this
+as RAM, so it dissolved 8 x 16 x 64 x 40 = **327,680 bits into 327,680 flip-flops** and built sixteen 16:1 40-bit mux
+trees on top of them (**104,783 LUT**). That is why synthesis took 47 minutes and 9-27 GB.
+
+### The fix
+
+The window must read **one record per clock**, as one word:
+
+- the record is sixteen 40-bit values = **640 bits**;
+- the incoming values arrive one per clock, so a 16-value assembly register (640 bits) collects them and writes one
+  word per sixteen clocks: **one write port, one read port, one word** -> 1024 x 640 = 655 kbit = 18 RAMB36;
+- the transposed view (`tr_en`) is the same mux idea one level up: either a second 640-bit copy written by a 16-clock
+  sweep of the normal copy, or an assemble-side swap.
+
+Expected after the fix: `grad_window` ~ 1k LUT / 1k FF / ~18 BRAM, `stage_seq` ~ 12k LUT / 7k FF, and `train_top`
+inside the target for LUT and FF. **Block RAM is the remaining question: 130 of 140 is 93 % of the chip's BRAM, and
+NT=512 with five copies is 73 of them.** The BRAM budget and the LUT budget are two separate fights.
