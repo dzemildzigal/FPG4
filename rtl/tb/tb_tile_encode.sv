@@ -52,7 +52,7 @@ module tb_tile_encode
     grad_window #(.N(NPOS_MAX), .DW(DW), .AW(AW), .NB(8), .BAW(BAW)) u_win (
         .clk(clk), .clr(clr),
         .wr_en(win_wr_en), .wr_blk(win_wr_blk), .wr_img(win_wr_img), .wr_pos(win_wr_pos), .wr_val(win_wr_val),
-        .col_en(win_en), .col_blk(win_blk), .col_pos(win_pos), .col_vec(win_vec), .col_valid(win_valid));
+        .col_en(win_en), .col_blk(win_blk), .col_pos(win_pos), .tr_en(1'b0), .col_vec(win_vec), .col_valid(win_valid));
 
     // ---- the tile store
     logic                     tw_en, tw_sc_en, tw_msk_en;

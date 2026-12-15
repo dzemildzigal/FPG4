@@ -58,6 +58,7 @@ module grad_window
     input  logic                     col_en,
     input  logic [BAW-1:0]           col_blk,
     input  logic [AW-1:0]            col_pos,
+    input  logic                     tr_en,     // the record is a ROW of the block, not a column: a different index on the same memory
     output logic signed [DW-1:0]     col_vec[16],
     output logic                     col_valid
 );
@@ -78,7 +79,7 @@ module grad_window
             for (int m = 0; m < 16; m++) col_q[m] <= '0;
         end else begin
             col_v_q <= col_en;
-            if (col_en) for (int m = 0; m < 16; m++) col_q[m] <= row_mem[col_blk][m][col_pos];
+            if (col_en) for (int m = 0; m < 16; m++) col_q[m] <= tr_en ? row_mem[col_blk][col_pos][m] : row_mem[col_blk][m][col_pos];
         end
     end
 

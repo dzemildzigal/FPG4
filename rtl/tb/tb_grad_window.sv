@@ -49,7 +49,7 @@ module tb_grad_window
     grad_window #(.N(NA), .DW(DW), .AW(6), .NB(BLK), .BAW(BAW)) dut_a (
         .clk(clk), .clr(clr),
         .wr_en(wr_en_a), .wr_blk(wr_blk_a), .wr_img(wr_img_a), .wr_pos(wr_pos_a), .wr_val(wr_val_a),
-        .col_en(col_en_a), .col_blk(col_blk_a), .col_pos(col_pos_a), .col_vec(col_vec_a), .col_valid(col_valid_a));
+        .col_en(col_en_a), .col_blk(col_blk_a), .col_pos(col_pos_a), .tr_en(1'b0), .col_vec(col_vec_a), .col_valid(col_valid_a));
 
     // ---- DUT_B, the loss gradient window
     logic wr_en_b = 1'b0, col_en_b = 1'b0;

@@ -96,6 +96,7 @@ module stage_seq
     typedef enum logic [4:0] {S_IDLE, S_ASK_A, S_ENC_A, S_ENC_A_W,
                               S_ASK_Z, S_ENC_Z, S_ENC_Z_W,
                               S_ASK_W, S_ENC_W, S_ENC_W_W,
+                              S_ENC_Z2, S_ENC_Z2_W,
                               S_DW, S_DW_W, S_DW_D, S_DA, S_DA_W, S_DA_D, S_DONE} state_e;
     state_e st;
 
@@ -121,7 +122,7 @@ module stage_seq
     // A NET THAT IS CONNECTED BY NAME BUT NOT DECLARED IS AN IMPLICIT ONE BIT WIRE, and it reaches the store as `z`
     // rather than as a bank number. `row_bank` did exactly that and the store answered X for every read while its memory
     // held the right words (docs/rtl-plan.md, fault 188).
-    logic        row_en, rb_on;
+    logic        tr_q, row_en, rb_on;
     logic [15:0] row_tile;
     logic [3:0]  row_bank;
     logic [15:0] fd_row_tile;
@@ -169,7 +170,7 @@ module stage_seq
     grad_window #(.N(64), .DW(DW), .AW(AW), .NB(8), .BAW(BAW)) u_win (
         .clk(clk), .clr(clr),
         .wr_en(wn_wr_en), .wr_blk(wn_wr_blk), .wr_img(wn_wr_img), .wr_pos(wn_wr_pos), .wr_val(wn_wr_val),
-        .col_en(win_en), .col_blk(win_blk), .col_pos(win_pos), .col_vec(win_vec), .col_valid(win_valid));
+        .col_en(win_en), .col_blk(win_blk), .col_pos(win_pos), .tr_en(tr_q), .col_vec(win_vec), .col_valid(win_valid));
 
     // ------------------------------------------------------------------ the operand's shape, chosen by `enc_sel`
     always_comb begin
@@ -313,6 +314,7 @@ module stage_seq
 
     always_ff @(posedge clk) begin
         if (clr) begin
+            tr_q         <= 1'b0;
             dr_on        <= 1'b0;
             dr_done      <= 1'b0;
             dr_arm       <= 1'b0;
@@ -428,7 +430,22 @@ module stage_seq
                     if (!dr_done)    dr_start <= !dr_on && !dr_start;
                     else             dr_start <= 1'b0;
                     // FINISHED means the drain ran AND is idle. `dr_done` alone is a level that outlives its pass.
-                    if (dr_kick && dr_done && !dr_on) st <= S_DA;
+                    if (dr_kick && dr_done && !dr_on) st <= S_ENC_Z2;
+                end
+
+                S_ENC_Z2: begin
+                    // THE TRANSPOSED RE-ENCODE: dW reduced over images and read columns; dA reduces over classes and needs
+                    // rows. The window hands the encoder the row instead of the column (tr_en) and the same encoder writes
+                    // the same tiles in the orientation the next reduction needs. No copy: the read index changes.
+                    enc_sel   <= 2'd1;
+                    tr_q      <= 1'b1;
+                    enc_start <= 1'b1;
+                    busy_seen <= 1'b0;
+                    st        <= S_ENC_Z2_W;
+                end
+                S_ENC_Z2_W: begin
+                    busy_seen <= busy_seen || enc_busy;
+                    if ((busy_seen || enc_busy) && enc_done) begin tr_q <= 1'b0; st <= S_DA; end
                 end
 
                 S_DA: begin

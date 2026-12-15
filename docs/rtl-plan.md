@@ -9488,3 +9488,35 @@ right row. **Nothing was ever wrong with the point, the scales or the multiply.*
 
 **A store holds one orientation. A reduction along the other axis needs a record in that other orientation, and that is the
 encoder's job, not the walker's.** A walker that reads a column for a row reduction is a wrong answer with the right arithmetic.
+
+## 5.164 THE TRANSPOSE MUX IS IN, AND THE TRANSPOSED ENCODE IS THE NEXT FAULT, 2026-12-08
+
+### The mux, as asked for
+
+A matrix goes to the engine normally or transposed and the **wiring of the read is the whole of it** — no copy, no second memory:
+
+```systemverilog
+if (col_en) for (int m = 0; m < 16; m++)
+    col_q[m] <= tr_en ? row_mem[col_blk][col_pos][m] : row_mem[col_blk][m][col_pos];
+```
+
+`grad_window` gains `tr_en`; `stage_seq` raises it for the second dZ encode (`S_ENC_Z2`) between the dW drain and the dA walk.
+The same encoder, the same tiles, the same sweep; only the read index changes. **The transpose costs one mux.**
+
+### What it did
+
+The dA operands changed from the block's **column** to a different record, and the scale changed with them:
+
+```
+before tr_en:  ia 0 0 0 15 0 0 0 0 0 0 15 0 0 15 0 0   sca 86   S -24
+with   tr_en:  ia 14 9 11 2 ...                         sca 137  S -10
+```
+
+**Neither is the reference row 0** (`0 0 0 0 0 0 0 15 7 0 0 0 0 0 0 0`) and the scale moved from 86 to 137, which means the
+encoder saw a different set of 256 values for that tile — so the transposed read is **one index off on the image axis** (or the
+encoder's `k` is not the image inside the block).
+
+### The next measurement
+
+Print `win_vec[0..15]` during `S_ENC_Z2` at tile 64, `k = 0`: it must be the reference's row 0. If it is, the encoder's tile and
+bank mapping is what moved; if it is not, `win_pos` and `col_pos` are not the same number.
