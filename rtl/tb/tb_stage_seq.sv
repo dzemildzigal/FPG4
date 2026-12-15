@@ -176,18 +176,18 @@ module tb_stage_seq
         if (nw65 == 1 && post < 3) begin
             post <= post + 1;
             $display("WR65 CELL AFTER %0d: c0 %h c1 %h c2 %h c3 %h c4 %h", post,
-                     dut.u_store.flat_mem[0][0][65], dut.u_store.flat_mem[1][0][65],
-                     dut.u_store.flat_mem[2][0][65], dut.u_store.flat_mem[3][0][65],
-                     dut.u_store.flat_mem[4][0][65]);
+                     dut.u_store.fm0[0][65], dut.u_store.fm1[0][65],
+                     dut.u_store.fm2[0][65], dut.u_store.fm3[0][65],
+                     dut.u_store.fm4[0][65]);
         end
     end
     always @(posedge clk) begin
         if (dut.tw_en === 1'b1 && dut.tw_tile === 10'd65 && dut.tw_bank === 4'd0) begin
             nw65 <= nw65 + 1;
             $display("WR65 COPIES: c0 %h c1 %h c2 %h c3 %h c4 %h",
-                     dut.u_store.flat_mem[0][0][65], dut.u_store.flat_mem[1][0][65],
-                     dut.u_store.flat_mem[2][0][65], dut.u_store.flat_mem[3][0][65],
-                     dut.u_store.flat_mem[4][0][65]);
+                     dut.u_store.fm0[0][65], dut.u_store.fm1[0][65],
+                     dut.u_store.fm2[0][65], dut.u_store.fm3[0][65],
+                     dut.u_store.fm4[0][65]);
             $display("WR65 AT THE STORE PORT: %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d",
                      int'(dut.u_store.wr_block[0]),  int'(dut.u_store.wr_block[1]),  int'(dut.u_store.wr_block[2]),
                      int'(dut.u_store.wr_block[3]),  int'(dut.u_store.wr_block[4]),  int'(dut.u_store.wr_block[5]),
@@ -196,7 +196,7 @@ module tb_stage_seq
                      int'(dut.u_store.wr_block[12]), int'(dut.u_store.wr_block[13]), int'(dut.u_store.wr_block[14]),
                      int'(dut.u_store.wr_block[15]));
             $display("WR65 CELL BEFORE %h  want-first-four %0d %0d %0d %0d",
-                     dut.u_store.flat_mem[0][0][65],
+                     dut.u_store.fm0[0][65],
                      int'(dut.tw_block[0]), int'(dut.tw_block[1]), int'(dut.tw_block[2]), int'(dut.tw_block[3]));
             $display("WR65 #%0d enc_sel %0d: %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d",
                      nw65, int'(dut.enc_sel),
@@ -285,7 +285,7 @@ module tb_stage_seq
                      int'(dut.fs_blk_a[12]), int'(dut.fs_blk_a[13]), int'(dut.fs_blk_a[14]), int'(dut.fs_blk_a[15]),
                      int'(dut.fs_sc_a));
             if (nfir < 3) for (int tt = 64; tt < 66; tt++) for (int bb = 0; bb < 2; bb++)
-                $display("REC store tile %0d bank %0d = %h", tt, bb, dut.u_store.flat_mem[0][bb][tt]);
+                $display("REC store tile %0d bank %0d = %h", tt, bb, dut.u_store.fm0[bb][tt]);
             $display("REC   w addr %0d codes %0d %0d %0d %0d  sc %0d  (lane0 weights)",
                      int'(dut.fs_wc_base), int'(dut.fs_blk_w[0][0]), int'(dut.fs_blk_w[0][1]),
                      int'(dut.fs_blk_w[0][2]), int'(dut.fs_blk_w[0][3]), int'(dut.fs_sc_w[0]));
