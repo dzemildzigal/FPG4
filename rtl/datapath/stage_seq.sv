@@ -158,7 +158,7 @@ module stage_seq
     logic                 as_rd_en;
     logic [FAW-1:0]       as_rd_addr;
     logic signed [GW-1:0] as_wdata[LANES], as_rdata[LANES];
-    logic                 dr_on, dr_start, dr_done, dr_arm, dr_kick;
+    logic                 dr_on, dr_start, dr_done, dr_arm, dr_kick, dr_go;
     logic [FAW-1:0]       dr_word, dr_last_word;
     logic [7:0]           dr_m, dr_n0, dr_rows, dr_cols;
 
@@ -272,26 +272,19 @@ module stage_seq
         .rd_en(as_rd_en), .rd_addr(as_rd_addr), .rd_data(as_rdata));
 
     // THE DRAIN: the store is read back one word per clock in the record's order, rows outer and columns inner.
-    assign as_rd_en   = dr_on && !hold;
+    // A VALID/READY HANDSHAKE, NOT A FREEZE. `hold` means the writer did not take the word that is on the port. The word
+    // must STAY on the port: the read enable must not drop, because a dropped read enable took `dr_v` with it and the word
+    // was lost while `dr_word` had already moved on. Measured: 23 records of 64 arrived and the stage reported done.
+    logic              dr_v, dr_last_q;
+    logic              dr_acc;
+    assign dr_acc     = dr_v && !hold;
+    assign as_rd_en   = dr_on && (!dr_v || dr_acc);
     assign as_rd_addr = dr_word;
 
     // THE ANSWER IS ONE CLOCK BEHIND THE REQUEST, so the take and its addresses are registered beside the read enable.
     // Announcing the take on the request clock handed the recorder the PREVIOUS word — nought for the first one, and every
     // answer after it belonged to its neighbour (fault 191, the third time in this design).
-    logic              dr_v;
     logic [7:0]        dr_m_q, dr_n0_q;
-
-    always_ff @(posedge clk) begin
-        if (clr) begin
-            dr_v   <= 1'b0;
-            dr_m_q <= '0;
-            dr_n0_q <= '0;
-        end else begin
-            dr_v   <= as_rd_en;
-            dr_m_q <= dr_m;
-            dr_n0_q <= dr_n0;
-        end
-    end
 
     assign dw_take = dr_v && mode_w;
     assign da_take = dr_v && !mode_w;
@@ -314,12 +307,8 @@ module stage_seq
 
     always_ff @(posedge clk) begin
         if (clr) begin
-            tr_q         <= 1'b0;
-            z2_q         <= 1'b0;
             dr_on        <= 1'b0;
             dr_done      <= 1'b0;
-            dr_arm       <= 1'b0;
-            dr_kick      <= 1'b0;
             dr_word      <= '0;
             dr_last_word <= '0;
             dr_m         <= '0;
@@ -331,20 +320,24 @@ module stage_seq
         end else if (dr_start) begin
             dr_on        <= 1'b1;
             dr_done      <= 1'b0;
-            dr_kick      <= 1'b1;
+            dr_v         <= 1'b0;
+            dr_last_q    <= 1'b0;
             dr_word      <= '0;
             dr_last_word <= FAW'((int'(dr_rows) * int'(dr_cols) / LANES) - 1);
             dr_m         <= '0;
             dr_n0        <= '0;
-        end else if (dr_on && !hold) begin
-            if (dr_word == dr_last_word) begin
+        end else if (dr_on) begin
+            if (dr_acc && dr_last_q) begin
+                // THE LAST WORD WAS TAKEN: that is the completion, not the last read.
                 dr_on   <= 1'b0;
-                // THE DRAIN SAYS WHEN IT IS FINISHED. Without a level the state machine that waits for it could not tell "not
-                // started" from "finished" and restarted the drain every clock: measured, no take ever left the block.
+                dr_v    <= 1'b0;
                 dr_done <= 1'b1;
-            end
-            else begin
-                dr_word <= dr_word + FAW'(1);
+            end else if (as_rd_en) begin
+                dr_v      <= 1'b1;
+                dr_m_q    <= dr_m;
+                dr_n0_q   <= dr_n0;
+                dr_last_q <= (dr_word == dr_last_word);
+                dr_word   <= dr_word + FAW'(1);
                 if ((int'(dr_n0) + LANES) >= int'(dr_cols)) begin
                     dr_n0 <= '0;
                     dr_m  <= dr_m + 8'd1;
@@ -385,6 +378,11 @@ module stage_seq
             mode_w     <= 1'b1;
             busy_seen  <= 1'b0;
             rb_on      <= 1'b0;
+            tr_q       <= 1'b0;
+            z2_q       <= 1'b0;
+            dr_arm     <= 1'b0;
+            dr_kick    <= 1'b0;
+            dr_go      <= 1'b0;
             t_a        <= '0;
             t_z        <= '0;
             t_w        <= '0;
@@ -421,7 +419,7 @@ module stage_seq
                 S_DW: begin
                     mode_w    <= 1'b1;
                     fs_start  <= 1'b1;
-                    dr_kick   <= 1'b0;
+                    dr_go     <= 1'b0;
                     busy_seen <= 1'b0;
                     st        <= S_DW_W;
                 end
@@ -431,12 +429,11 @@ module stage_seq
                     if (fs_done && (busy_seen || fs_busy)) st <= S_DW_D;
                 end
                 S_DW_D: begin
-                    if (dr_done && !dr_on && !dr_arm) dr_arm <= 1'b1;
-                    if (dr_arm)      dr_arm <= 1'b0;
-                    if (!dr_done)    dr_start <= !dr_on && !dr_start;
-                    else             dr_start <= 1'b0;
-                    // FINISHED means the drain ran AND is idle. `dr_done` alone is a level that outlives its pass.
-                    if (dr_kick && dr_done && !dr_on) st <= S_ASK_Z;
+                    // THE STATE OWNS ITS OWN DRAIN START: `dr_go` says this state has kicked a drain, so a `dr_done` left
+                    // over from the previous pass cannot be read as this pass's completion.
+                    dr_start <= !dr_on && !dr_start && !dr_go;
+                    if (dr_start) dr_go <= 1'b1;
+                    if (dr_go && dr_done && !dr_on) begin dr_go <= 1'b0; st <= S_ASK_Z; end
                 end
 
                 S_ENC_Z2: begin
@@ -457,7 +454,7 @@ module stage_seq
                 S_DA: begin
                     mode_w    <= 1'b0;
                     fs_start  <= 1'b1;
-                    dr_kick   <= 1'b0;
+                    dr_go     <= 1'b0;
                     busy_seen <= 1'b0;
                     st        <= S_DA_W;
                 end
@@ -467,11 +464,9 @@ module stage_seq
                     if (fs_done && (busy_seen || fs_busy)) st <= S_DA_D;
                 end
                 S_DA_D: begin
-                    if (dr_done && !dr_on && !dr_arm) dr_arm <= 1'b1;
-                    if (dr_arm)      dr_arm <= 1'b0;
-                    if (!dr_done)    dr_start <= !dr_on && !dr_start;
-                    else             dr_start <= 1'b0;
-                    if (dr_kick && dr_done && !dr_on) begin rb_on <= 1'b1; st <= S_DONE; end
+                    dr_start <= !dr_on && !dr_start && !dr_go;
+                    if (dr_start) dr_go <= 1'b1;
+                    if (dr_go && dr_done && !dr_on) begin dr_go <= 1'b0; rb_on <= 1'b1; st <= S_DONE; end
                 end
 
                 S_DONE: st <= S_IDLE;

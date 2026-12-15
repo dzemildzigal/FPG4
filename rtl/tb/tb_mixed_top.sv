@@ -165,6 +165,15 @@ module tb_mixed_top
                      dut.u_train.u_step.tiles_a, dut.u_train.u_step.tiles_z, dut.u_train.u_step.tiles_w,
                      dut.u_train.u_step.u_stage.st, dut.u_train.u_step.ss_ok, dut.u_train.u_step.dw_ok,
                      dut.u_train.u_step.da_ok);
+            $display("FAIL:   enc busy %0b done %0b busy_seen %0b win_req %0b ack %0b sel %0d tr %0b z2 %0b",
+                     dut.u_train.u_step.u_stage.enc_busy, dut.u_train.u_step.u_stage.enc_done,
+                     dut.u_train.u_step.u_stage.busy_seen, dut.win_req, dut.win_ack,
+                     int'(dut.win_sel), dut.u_train.u_step.u_stage.tr_q, dut.u_train.u_step.u_stage.z2_q);
+            $display("FAIL:   dw state %0d rec %0d nrec %0d | da state %0d rec %0d nrec %0d",
+                     int'(dut.u_train.u_step.u_dw.state_q), int'(dut.u_train.u_step.u_dw.rec_q),
+                     int'(dut.u_train.u_step.u_dw.nrec_q),
+                     int'(dut.u_train.u_step.u_da.state_q), int'(dut.u_train.u_step.u_da.rec_q),
+                     int'(dut.u_train.u_step.u_da.nrec_q));
         end
         $display("NOTE board path: %0d clocks, the step finished", train_clocks);
 
