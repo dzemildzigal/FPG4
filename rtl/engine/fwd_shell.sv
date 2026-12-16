@@ -304,7 +304,8 @@ module fwd_shell
     // is reading. They are the first precondition of the overlap, and they change nothing while the schedule is serial.
     // ONE SET OF FIELDS PER CONTEXT: a single set is safe only while a walk blocks every run.
     logic signed [8:0] w_p_exp[CTX];
-    logic signed [8:0] w_p_next[CTX];
+    logic signed [ACC_W-1:0] w_mask[CTX];
+    logic [1:0]        w_rq_mode[CTX];
     logic              w_relu[CTX], w_enc_en[CTX], w_enc_up[CTX];
     logic [AW-1:0]     w_bias_base[CTX], w_ac_base[CTX];
 
@@ -316,6 +317,19 @@ module fwd_shell
     logic [15:0]       r_img_n;
     logic [AW-1:0]     r_ac_base, r_wc_base, r_acc_words, r_bias_base;
     logic signed [8:0] r_p_exp, r_p_next;
+    // THE REQUANTISATION MASK IS A FACT OF THE RUN: made from the two registered points when the run's fields are
+    // latched and kept in a register, so the data path sees one AND gate. Declared here because the freeze block below
+    // reads it; the flow rejects a name used before its declaration.
+    logic signed [9:0]       rq_d;
+    logic [5:0]              rq_amt;
+    logic signed [ACC_W-1:0] rq_mask_c;
+    logic [1:0]              rq_mode_c;
+    assign rq_d   = $signed({r_p_next[8], r_p_next}) - $signed({r_p_exp[8], r_p_exp});
+    assign rq_amt = (rq_d <= 10'sd0) ? 6'd0 : (rq_d >= 10'sd48) ? 6'd48 : 6'(rq_d);
+    always_comb begin
+        for (int i = 0; i < ACC_W; i++) rq_mask_c[i] = (rq_amt > 6'(i));
+    end
+    assign rq_mode_c = (rq_d <= 10'sd0) ? 2'd0 : (rq_d >= 10'sd48) ? 2'd2 : 2'd1;
     logic              r_last;
     // EVERY FACT A RUN ACTS ON IS TAKEN ON ONE EDGE, THE EDGE THE RUN IS TAKEN, AND NOWHERE ELSE. `r_acc_words`,
     // `desc_last`, the encoder base and the accumulator region all follow the descriptor address, and that address is
@@ -349,7 +363,8 @@ module fwd_shell
         // for exactly the window in which a walk or a finished block needs the layer's fields.
         if (run_start || quiet) begin
             w_p_exp[slot]     <= r_p_exp;
-            w_p_next[slot]    <= r_p_next;
+            w_mask[slot]      <= rq_mask_c;
+            w_rq_mode[slot]   <= rq_mode_c;
             w_relu[slot]      <= relu_en;
             w_enc_en[slot]    <= enc_en;
             w_enc_up[slot]    <= enc_up;
@@ -712,23 +727,14 @@ module fwd_shell
     // the old point is bit for bit encoding `y >>> d` at the new point (`rtl-plan` 5.89 option two).
     // A DECREASING POINT NEEDS NOTHING: the shift is a left shift, the ratio to the scale is unchanged, and the reader
     // divides it out. A shift of forty eight or more leaves only the sign, which is what the arithmetic shift gives.
-    logic signed [9:0] req_shift;
-    logic [5:0]        req_amt;
-    logic [ACC_W-1:0]  req_one;
-    logic signed [ACC_W-1:0] req_mask;
     logic signed [ACC_W-1:0] col_in[LANES];
-    assign req_shift   = $signed({w_p_next[slot][8], w_p_next[slot]}) - $signed({w_p_exp[slot][8], w_p_exp[slot]});
-    assign req_amt = (req_shift <= 10'sd0) ? 6'd0 : (req_shift >= 10'sd48) ? 6'd48 : 6'(req_shift);
-    assign req_one = {{(ACC_W-1){1'b0}}, 1'b1};
-    assign req_mask = (req_amt >= 6'd48) ? {ACC_W{1'b1}} : ((req_one << req_amt) - 1'b1);
     always_comb begin
         for (int k = 0; k < LANES; k++) begin
-            if (req_shift > 10'sd0) begin
-                if (req_shift >= 10'sd48) col_in[k] = o_data[k][ACC_W-1] ? {ACC_W{1'b1}} : {ACC_W{1'b0}};
-                else                  col_in[k] = o_data[k] & ~req_mask;
-            end else begin
-                col_in[k] = o_data[k];
-            end
+            case (w_rq_mode[slot])
+                2'd1:    col_in[k] = $signed(o_data[k] & ~w_mask[slot]);
+                2'd2:    col_in[k] = $signed({ACC_W{o_data[k][ACC_W-1]}});
+                default: col_in[k] = o_data[k];
+            endcase
         end
     end
 

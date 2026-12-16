@@ -54,6 +54,7 @@ module rec_buf
     logic             wptr, rptr;
     logic [1:0]       count;
     logic [31:0]      fetch_q, wcnt, nfetched_q;
+    logic [AW-1:0]    fbase_q;       // base + fetch * stride, stepped: no multiply in the address path
     logic             rd_wait;
     logic             fill_idx;
     logic             may_issue, last_word, fill_done, try_take;
@@ -75,6 +76,7 @@ module rec_buf
             fetch_q    <= '0;
             wcnt       <= '0;
             nfetched_q <= '0;
+            fbase_q    <= '0;
             rd_en      <= 1'b0;
             rd_addr    <= '0;
             rd_wait    <= 1'b0;
@@ -93,12 +95,13 @@ module rec_buf
                 fetch_q    <= '0;
                 wcnt       <= '0;
                 nfetched_q <= '0;
+                fbase_q    <= base;
                 rd_wait    <= 1'b0;
             end else begin
                 count <= count_n;
                 // the write pointer names the slot for the whole record, latched at its first word
                 if (may_issue) begin
-                    rd_addr <= base + AW'(fetch_q) * stride + AW'(wcnt);
+                    rd_addr <= fbase_q + AW'(wcnt);
                     rd_en   <= 1'b1;
                     rd_wait <= 1'b1;
                     if (wcnt == '0) fill_idx <= wptr;
@@ -111,6 +114,7 @@ module rec_buf
                     if (last_word) begin
                         wcnt       <= '0;
                         fetch_q    <= fetch_q + 32'd1;
+                        fbase_q    <= fbase_q + stride;
                         nfetched_q <= nfetched_q + 32'd1;
                         wptr       <= ~wptr;
                     end else begin

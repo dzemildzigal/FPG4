@@ -96,6 +96,8 @@ module opt_seq
     logic [31:0] idx_q;      // which record the buffer presented
     // EVERY VALUE A RUN ACTS ON IS LATCHED WHEN THE RUN STARTS (5.77)
     logic [AW-1:0] base_q, stride_q;
+    // NO MULTIPLY IN THE WRITE ADDRESS: the record's write base steps by `stride` once per record.
+    logic [AW-1:0] wbase_q;
     logic [31:0]   nrec_q;
     logic [31:0] wcnt;
     logic        w_done;
@@ -119,6 +121,7 @@ module opt_seq
             clip_o    <= '0;
             inj_o     <= '0;
             done      <= 1'b0;
+            wbase_q <= '0;
         end else begin
             eng_start <= 1'b0;
             take      <= 1'b0;
@@ -134,6 +137,7 @@ module opt_seq
                         base_q  <= base;
                         stride_q <= stride;
                         nrec_q  <= nrec;
+                        wbase_q <= base;
                         st    <= S_ARM;
                     end
                 end
@@ -162,11 +166,12 @@ module opt_seq
                     // produced by the machine that reduced over the batch; the optimizer reads it and never holds it. A
                     // write-back that covers the whole record returns a record with the gradient zeroed, and a bench
                     // that never placed an expected gradient calls that a pass - which is how this was found.
-                    wr_addr <= base_q + AW'(rec_q) * stride_q + AW'(wcnt) + ((wcnt >= OFFGW) ? AW'(GRADW) : AW'(0));
+                    wr_addr <= wbase_q + AW'(wcnt) + ((wcnt >= OFFGW) ? AW'(GRADW) : AW'(0));
                     wr_data <= rec_o[wcnt*64 +: 64];
                     if (wcnt + 32'd1 >= 32'(NWORDS - GRADW)) begin
                         wcnt   <= '0;
                         rec_q  <= rec_q + 32'd1;
+                        wbase_q <= wbase_q + stride_q;
                         if (rec_q + 32'd1 >= nrec_q) st <= S_DONE;
                         else st <= S_ARM;
                     end else begin

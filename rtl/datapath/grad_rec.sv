@@ -59,6 +59,11 @@ module grad_rec
     state_e state_q;
 
     logic [AW-1:0] base_q, stride_q;
+    // NO MULTIPLY IN THE ADDRESS PATH. `base + rec * stride + goff + wcnt` grew a multiplier under MAX_DSP 0 and
+    // became the worst path of build 3 (12 levels, 11.2 ns, `u_dw/wr_addr2 -> rec_mem ADDRARDADDR`). The record base
+    // steps by `stride` once per record, and the word address steps by one per word, so `wr_addr` is a register.
+    logic [AW-1:0] rec_base_q;
+    logic [AW-1:0] addr_q;
     logic [15:0]   goff_q;
     logic [15:0]   nrec_q, rec_q;
     logic [3:0]    beat_q;
@@ -82,6 +87,8 @@ module grad_rec
             rec_q    <= '0;
             beat_q   <= '0;
             wcnt_q   <= '0;
+            rec_base_q <= '0;
+            addr_q   <= '0;
             hold_q   <= '0;
         end else begin
             // A NEW RUN STARTS FROM `done` AS WELL AS FROM IDLE. A block that only listens for `start` while idle runs
@@ -93,6 +100,8 @@ module grad_rec
                 nrec_q   <= nrec;
                 rec_q    <= '0;
                 beat_q   <= '0;
+                rec_base_q <= base;
+                addr_q   <= base + AW'(goff);
                 state_q  <= (nrec == '0) ? S_DONE : S_TAKE;
             end else unique case (state_q)
                 S_IDLE: begin
@@ -115,14 +124,17 @@ module grad_rec
                 // twelve words: the count separates words, the record separates strides
                 S_WRITE: begin
                     wcnt_q <= wcnt_q + 4'(1);
+                    addr_q <= addr_q + AW'(1);
                     if (wcnt_q == 4'(NWORD - 1)) state_q <= S_NEXT;
                 end
                 S_NEXT: begin
                     if (rec_q + 16'(1) == nrec_q) begin
                         state_q <= S_DONE;
                     end else begin
-                        rec_q   <= rec_q + 16'(1);
-                        state_q <= S_TAKE;
+                        rec_q      <= rec_q + 16'(1);
+                        rec_base_q <= rec_base_q + stride_q;
+                        addr_q     <= rec_base_q + stride_q + AW'(goff_q);
+                        state_q    <= S_TAKE;
                     end
                 end
                 S_DONE: state_q <= S_DONE;
@@ -132,7 +144,7 @@ module grad_rec
     end
 
     assign wr_en   = (state_q == S_WRITE);
-    assign wr_addr = base_q + AW'(rec_q) * stride_q + AW'(goff_q) + AW'(wcnt_q);
+    assign wr_addr = addr_q;
     assign wr_data = hold_q[wcnt_q*64 +: 64];
 
     assign done    = (state_q == S_DONE);
