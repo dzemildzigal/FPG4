@@ -10334,3 +10334,40 @@ The map names the levers. None is a free tweak:
 - Stream weights from DDR instead of holding the whole model in `tile_bank16`: the only way to shrink NT below 256 and cut
   the 40-BRAM store; matches the streaming rule ("the chip MUST NOT HOLD ALL PARAMETERS OF THE MODEL").
 - `grad_window` 1,630 LUT + 9 BRAM and `axis_block_asm` 1,075 LUT are the next blocks to examine for restructuring.
+
+## 5.187 AREA: ONE ENCODER AND ONE MAXIMUM UNIT FOR BOTH PATHS; BITSTREAM 7, 2026-12-16
+
+**What changed (commit `0215b0f`).** `enc_block` (1,525 LUT) and `amax16p` (538 LUT) existed twice: once in
+`fwd_shell`'s collector/encoder chain and once in `tile_encode`. The two paths never run in the same clock because the
+one engine runs one of them at a time, so a new block `rtl/encoder/enc_share.sv` holds one of each and selects the side
+with `sel_train` = the training step's `busy`.
+
+- `collector` no longer contains the `amax16p`; it exposes the maximum unit's group strobes (`max_start`, `max_valid`,
+  `max_last`, `max_v`) and takes `amax`, `amax_done` back. Its own four `mag48` stay (they feed the shelf).
+- `fwd_shell` and `tile_encode` own no encoder: their encoder and maximum ports go out to the top
+  (`sh_enc_*`/`sh_max_*` on `fwd_shell`, `enc_*_o`/`amax_*_o` on `tile_encode`), and `stage_seq`, `train_step` and
+  `train_top` pass the training side through (`tenc_*`, `tmax_*`).
+- `engine_top` and `fwd_engine` instantiate `enc_share` once. `enc_share` gates the strobes (`done`, `amax_take`, max
+  `done`) by the owning side, and keeps the two clear meanings: `clr | s_clr` for the encoder, `clr | (s_max_clr &
+  ~sel_train)` for the maximum unit (the streaming side's clear includes the collector's disable clear).
+- No throughput and no host contract changed: the inference stream, the packet layout and the training window are the
+  same.
+
+**Synthesis map after the share (`s_brk.bat`, `engine_top`): 17,018 → 15,454 LUT, 14,194 → 12,494 FF, same
+72 RAMB36 + 1 RAMB18.** `enc_share` is 2,564 LUT / 1,699 FF (enc_block 1,525 + amax16p 539 + 500 LUT of input muxes);
+`u_engine` (fwd_shell) fell 3,382 → 1,319; `u_train` fell 10,759 → 8,696 (`u_stage` 8,352 → 6,289; `tile_encode`
+3,414 → 1,355; `collector` 843 → 304).
+
+**Gate (12 benches, `GATES DONE`)**: collector 2,777, tile_encode 11,528, encode_dw 11,653, encode_da 11,653,
+stage_fwd 1,538, stage_seq 8,968, train_top 7, engine_top 213, fwd_engine 64, fwd_model 37, board_path 1,541
+(128 images), img_batch 1,309.
+
+**Bitstream 7 (tree `0215b0f`, md5 `8cc14fe37f7d734e5c5d8fa25bd248b6`)**: 0 DSP48E1, **17,181 LUT (32.30 %) / 15,687
+FF (14.74 %) / 75.5 BRAM (53.93 %)**, **WNS +0.220 ns, TNS 0, 0 failing endpoints of 39,566**, WHS +0.036, WPWS 3.750
+— timing still met. On silicon: `tr_run.py` PASS (24/24 exact), `run3b.py 12` PASS, `acc10k.py 10000` **120,000 of
+120,000 logits exact, 96.73 %**, 113,507.4 img/s arithmetic, 86,556.7 img/s overall, idle and stall counters
+unchanged (881 clocks/image).
+
+**Remaining to the area target (< 20 % = 10,640 LUT / 21,280 FF / 28 BRAM)**: 6,541 LUT and 47 BRAM. The next move is
+item 3: records to DDR (7.5 BRAM) and then the weight streaming / batched walk redesign needed to shrink the 40-BRAM
+tile store.
