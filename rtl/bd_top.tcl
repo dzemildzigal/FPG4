@@ -100,7 +100,14 @@ set_property STEPS.SYNTH_DESIGN.ARGS.MAX_DSP 0 [get_runs synth_1]
 # run (`fwd_fwdtop_0_synth_1`), and it does NOT inherit the top run's MAX_DSP: the first one-engine bitstream came
 # back with 16 DSP48E1 in forward_seq's 2-D address multiplies and WNS -1.94 ns through three cascaded DSPs, while
 # -max_dsp 0 sat on synth_1 only. Every run gets the rule, and the rule is checked in the routed report afterwards.
-foreach _r [get_runs -filter {IS_SYNTH == 1}] {
+# A block design's IPs and module references are synthesised as their own out-of-context runs. They only exist once
+# they have been created (generate_target creates the BD IPs' runs, an explicit create_ip_run covers the rest), so the
+# runs are made to exist first and the rule is set on every IS_SYNTHESIS run that does.
+foreach _ip [get_ips -quiet] {
+    set _f [get_property -quiet IP_FILE $_ip]
+    if {$_f ne ""} { catch { create_ip_run [get_files -quiet $_f] } }
+}
+foreach _r [get_runs -filter {IS_SYNTHESIS == 1}] {
     catch { set_property STEPS.SYNTH_DESIGN.ARGS.MAX_DSP 0 $_r }
     puts "STEP max_dsp 0 on $_r"
 }

@@ -94,7 +94,9 @@ module tile_encode
 
     logic [BAW-1:0]          blk_q;        // the batch group
     logic [GAW-1:0]          fg_q;         // the tile along the positions
+    logic [TAW-1:0]          tile_q;       // the tile index base + blk*ng + fg, stepped by one: no multiply
     logic [3:0]              k_q;          // the column inside the tile
+    logic [2:0]              amc;          // max pass: 0 ask, 1 wait for the column, 2..5 the four 4-value groups
     logic                    phi;          // 0 the address clock, 1 the data clock
     // A RESPONSE IS ONLY ACCEPTED FOR A REQUEST THIS STATE ISSUED. In row mode the window HOLDS its last row result on
     // `win_valid`; entering S_COL on the phi=1 clock (after S_WRITE) accepted the held row of the previous bank before
@@ -102,30 +104,36 @@ module tile_encode
     logic                    reqed;
     scale_t                  sc_q;         // the tile's scale code, latched when the first record is coded
 
-    // THE WINDOW ADDRESS. One column per two clocks: `phi` low asks, `phi` high uses the answer.
-    assign win_en  = ((st == S_AMAX) || (st == S_COL)) && !phi;
+    // THE WINDOW ADDRESS. In the payload pass `phi` low asks, `phi` high uses the answer; in the max pass the ask is
+    // one clock at amc 0 and the column is used on amc 2..5 (four groups of four values).
+    assign win_en  = ((st == S_COL) || ((st == S_AMAX) && (amc == 3'd0))) && !phi;
     assign win_blk = blk_q;
     assign win_pos = AW'({fg_q, k_q});
 
     // ------------------------------------------------------------------ the tile's maximum
-    // THE WINDOW'S VALUES REACH THE MAXIMUM UNIT AT ITS OWN WIDTH. `amax16p` takes forty eight bit signed values and the
-    // window holds forty, so one conversion array sits between them. A negative value sign extends, which is the whole
-    // reason the conversion is here and not a cast at the port.
-    logic signed [ACC_W-1:0]  amax_v[16];
+    // FOUR VALUES A CLOCK, NOT SIXTEEN. `amax16p` folds its unit maxima with one comparator per fold stage; with
+    // UNITS=16 the fold is three 48-bit comparators deep in one clock and the routed build measured it at 11.1 ns
+    // (WNS -1.33 ns on bitstream 2, the worst path in the chip). UNITS=4 is one comparator deep, costs a third of
+    // the LUTs and half the registers, and the max pass takes four clocks per column instead of one.
+    logic signed [ACC_W-1:0]  amax_v[4];
+    logic [1:0]               amax_grp;
+    logic [3:0]               amax_base;
 
     always_comb begin
-        for (int i = 0; i < 16; i++) amax_v[i] = ACC_W'(win_vec[i]);
+        amax_grp  = 2'(amc - 3'd2);             // amc 2..5 -> group 0..3
+        amax_base = {amax_grp, 2'b00};          // base 0, 4, 8, 12
+        for (int i = 0; i < 4; i++) amax_v[i] = ACC_W'(win_vec[amax_base + 4'(i)]);
     end
 
     logic                     amax_start, amax_valid, amax_last;
     logic [ACC_W-1:0]         amax_mag;
     logic                     amax_done;
 
-    assign amax_valid = (st == S_AMAX) && phi && win_valid;
-    assign amax_last  = (st == S_AMAX) && phi && win_valid && (k_q == 4'd15);
-    assign amax_start = (st == S_AMAX) && phi && win_valid && (k_q == 4'd0);
+    assign amax_valid = (st == S_AMAX) && (amc >= 3'd2);
+    assign amax_last  = amax_valid && (amc == 3'd5) && (k_q == 4'd15);
+    assign amax_start = amax_valid && (amc == 3'd2) && (k_q == 4'd0);
 
-    amax16p #(.UNITS(16)) u_amax (
+    amax16p #(.UNITS(4)) u_amax (
         .clk(clk), .clr(clr), .start(amax_start), .in_valid(amax_valid), .in_last(amax_last),
         .v(amax_v), .mag(amax_mag), .done(amax_done));
 
@@ -183,7 +191,9 @@ module tile_encode
     assign tw_en      = (st == S_WRITE);
     // THE INDEX THE READER WILL ALSO COMPUTE: base + block * groups + group. Both sides read `n_groups` from the same
     // register, so the two cannot disagree about a tile's address.
-    assign tw_tile    = TAW'(base_q) + TAW'(blk_q) * TAW'(ng_q) + TAW'(fg_q);
+    // THE TILE INDEX IS A RUNNING BASE: base + block * groups + group steps by one at every S_NEXT (the group is the
+    // minor axis). A multiply here was one of the last two DSP48E1s in the bitstream.
+    assign tw_tile    = tile_q;
     assign tw_bank    = k_q;
     assign tw_sc_en   = (st == S_WRITE) && (k_q == 4'd0);
     assign tw_sc_code = sc_q;
@@ -207,7 +217,9 @@ module tile_encode
             base_q <= '0;
             blk_q  <= '0;
             fg_q   <= '0;
+            tile_q <= '0;
             k_q    <= '0;
+            amc    <= 3'd0;
             phi    <= 1'b0;
             reqed  <= 1'b0;
             sc_q   <= '0;
@@ -224,21 +236,29 @@ module tile_encode
                     base_q <= base;
                     blk_q  <= '0;
                     fg_q   <= '0;
+                    tile_q <= base;
                     k_q    <= '0;
+                    amc    <= 3'd0;
                     phi    <= 1'b0;
                     st     <= S_AMAX;
                 end
-                S_AMAX: if (!phi) reqed <= 1'b1;
-                        else if (win_valid && reqed) begin
-                    reqed <= 1'b0;
-                    if (k_q == 4'd15) begin
-                        // THE MAXIMUM IS NOT READY YET. Sixteen groups have gone in and the fold takes three clocks after
-                        // the last, so the payload pass must wait for `amax_done`. Starting it here gave every column a
-                        // scale of nought, and every value then clipped.
-                        k_q <= '0;
-                        st  <= S_AWAIT;
+                S_AMAX: begin
+                    if (amc == 3'd0) begin
+                        if (!phi) amc <= 3'd1;                 // the ask went out on this clock
+                    end else if (amc == 3'd1) begin
+                        if (win_valid) amc <= 3'd2;            // the column is on win_vec for amc 2..5
+                    end else if (amc == 3'd5) begin
+                        amc <= 3'd0;
+                        if (k_q == 4'd15) begin
+                            // THE MAXIMUM IS NOT READY YET. The fold takes three clocks after the last group, so
+                            // the payload pass waits for `amax_done`.
+                            k_q <= '0;
+                            st  <= S_AWAIT;
+                        end else begin
+                            k_q <= k_q + 4'd1;
+                        end
                     end else begin
-                        k_q <= k_q + 4'd1;
+                        amc <= amc + 3'd1;
                     end
                 end
                 S_AWAIT: if (amax_done) st <= S_COL;
@@ -270,6 +290,7 @@ module tile_encode
                 S_NEXT: begin
                     // THE COMPARISON IS DONE AT THE COUNT WIDTH. `fg_q + 1` at the INDEX width wraps at the top, so the
                     // last group compared as nought against a count of four and the machine looped for ever.
+                    tile_q <= tile_q + TAW'(1);
                     if ((GAW+1)'(fg_q) + (GAW+1)'(1) >= ng_q) begin
                         fg_q <= '0;
                         if ((BAW+1)'(blk_q) + (BAW+1)'(1) >= nb_q) st <= S_DONE;

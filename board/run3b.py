@@ -18,6 +18,7 @@
 # first batch run. Twelve is the largest batch that asks the ring for nothing new.
 #
 # THE PROCESSING SYSTEM'S WORK PER RUN IS NOW ONE WINDOW TRANSFER, ONE ARM AND ONE WAIT, INSTEAD OF TWELVE OF EACH.
+import ctypes
 import mmap
 import os
 import sys
@@ -44,12 +45,19 @@ BIAS_ADDR, BIAS_DATA0, BIAS_STROBE = 0x80, 0x84, 0xA4
 
 fd = os.open("/dev/mem", os.O_RDWR | os.O_SYNC)
 pg = mmap.mmap(fd, 4096, mmap.MAP_SHARED, mmap.PROT_READ | mmap.PROT_WRITE, offset=0x43C00000)
-rd = lambda off: struct.unpack_from("<I", pg, off)[0]
-wr = lambda off, v: struct.pack_into("<I", pg, off, v)
+# 32-BIT STORES, NOT `struct.pack_into`. Measured on the board (2026-12-16): `struct.pack_into("<I", ...)` compiles to
+# byte stores on this ARM, and each byte reaches the AXI-Lite slave as its own write (five handshakes for one Python
+# store). A ctypes c_uint32 store is one 32-bit write.
+pg32 = (ctypes.c_uint32 * 1024).from_buffer(pg)
+rd = lambda off: int(pg32[off >> 2])
+def wr(off, v):
+    pg32[off >> 2] = v & 0xFFFFFFFF
 
 dm = mmap.mmap(fd, 0x10000, mmap.MAP_SHARED, mmap.PROT_READ | mmap.PROT_WRITE, offset=0x40400000)
-drd = lambda off: struct.unpack_from("<I", dm, off)[0]
-dwr = lambda off, v: struct.pack_into("<I", dm, off, v)
+dm32 = (ctypes.c_uint32 * (0x10000 // 4)).from_buffer(dm)
+drd = lambda off: int(dm32[off >> 2])
+def dwr(off, v):
+    dm32[off >> 2] = v & 0xFFFFFFFF
 
 S2MM_DMACR, S2MM_DMASR, S2MM_DA, S2MM_LENGTH = 0x30, 0x34, 0x48, 0x58
 per_img = WIN_BLK * 17

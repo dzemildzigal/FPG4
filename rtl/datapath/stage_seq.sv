@@ -301,7 +301,7 @@ module stage_seq
             fs_p = p_g_dw; dg_m = 8'(n_feat); fs_n = 8'(n_cls);  fs_kb = 8'(nb_a);
             // dW[f][n] = sum over images of A[img][f] * dz[img][n]. The operand SHARED BY THE FOUR LANES is A, because
             // the four lanes differ in the CLASS and A does not depend on it; the per-lane operand is dz.
-            fs_ac_base = FAW'(base_a) * FAW'(16); fs_wc_base = FAW'(base_z) * FAW'(16);
+            fs_ac_base = FAW'(base_a) << 4; fs_wc_base = FAW'(base_z) << 4;
             // THE TILE GRID OF A IS (FEATURE GROUP) BY (IMAGE BLOCK), and the encoder numbers it image-block MINOR, so one
             // feature group is `nb_a` tiles apart. Using the group COUNT here paired every element with the wrong record —
             // measured, the answers were a plain subset of the reference (rtl-plan 5.149).
@@ -310,7 +310,7 @@ module stage_seq
         end else begin
             fs_p = p_g_da; dg_m = 8'(n_img);  fs_n = 8'(n_feat); fs_kb = 8'd1;
             // dA[img][f] = sum over classes of dz[img][n] * W[f][n]: the shared operand is dz, the per-lane one is W.
-            fs_ac_base = FAW'(base_z) * FAW'(16); fs_wc_base = FAW'(base_w) * FAW'(16);
+            fs_ac_base = FAW'(base_z) << 4; fs_wc_base = FAW'(base_w) << 4;
             // dz is the shared operand here and its grid is (class group) by (image block), one class group, so its step
             // is `nb_a` as well; W is one block per feature group, so it steps by one tile.
             fs_ka      = FAW'(ng_a);    // A: ng_a tiles per image block
@@ -327,8 +327,8 @@ module stage_seq
         // THE STRIDES ARE THE ENCODER'S OWN NUMBERING: `tile = base + image_block * n_groups + group`, bank = position.
         // So one step along the reduction is a whole row of tiles, `16 * n_groups` flat blocks, and one step along the
         // output elements is ONE flat block, because the group is the minor axis.
-        .st_mode(!fwd_mode_q), .ac_blk_st(fwd_mode_q ? '0 : FAW'(16) * fs_ka), .ac_row_st('0),
-        .w_blk_st(fwd_mode_q ? '0 : FAW'(16) * fs_kw), .w_col_st(fwd_mode_q ? '0 : FAW'(1)),
+        .st_mode(!fwd_mode_q), .ac_blk_st(fwd_mode_q ? '0 : FAW'(fs_ka) << 4), .ac_row_st('0),
+        .w_blk_st(fwd_mode_q ? '0 : FAW'(fs_kw) << 4), .w_col_st(fwd_mode_q ? '0 : FAW'(1)),
         .ac_grp_st(fwd_mode_q ? '0 : FAW'(16)), .w_grp_st(fwd_mode_q ? '0 : FAW'(16)),
         .acc_base(fwd_mode_q ? laccb : '0), .p_exp(fs_p),
         .rd_en(fs_rd_en), .rd_addr_a(fs_rd_a), .rd_addr_w(fs_rd_w),

@@ -10125,3 +10125,25 @@ block is QUNITS=2 (8 clocks a record). Changing `tile_encode`'s QU to 2 and `sta
 QU 16 -> 2; grad_window/tile_encode row-mode handshakes; forward_seq/after_w/rot_mask multiplies; `fwd_shell`
 bias store depth 256 (was 1024: 4 BRAM instead of 6; bias word addresses must stay < 256 — the 784-64-64-10 model
 uses 35).
+
+## 5.182 BITSTREAM 2, THE FOLD PATH, amax16p UNITS=4, 2026-12-16
+
+**Bitstream 2** (commit `0bade85`): placed **18,919 LUT / 18,881 FF / 75.5 BRAM / 2 DSP48E1**, **WNS -1.331 ns**
+(was 23,038 / 19,825 / 77.5 / 16 DSP / -1.938). The forward_seq DSP chain is gone; the 2 remaining DSPs are
+`tile_encode`'s `blk*ng` (fixed: `tile_q` running index) and one constant-16 multiply in `stage_seq` (fixed: shift).
+The new worst path is `tile_encode/u_amax` `p1_reg -> mag_reg` (11.129 ns, 24 levels, 18 CARRY4): `amax16p(UNITS=16)`
+folds 8 unit maxima through three 48-bit comparators in one clock — its two-clock fold was designed for UNITS=4.
+
+**The fix in the tree (subset gate 10 benches PASS, GATES DONE):** `tile_encode` uses `amax16p #(.UNITS(4))` with a
+small max-pass sub-FSM `amc` (amc 0 ask, 1 wait for the column, 2..5 the four 4-value groups on `win_vec`; the column
+stays on `win_vec` because the window address does not move). Saves ~1.5k LUT and ~1k FF and turns the fold into
+one comparator deep. `tw_tile` is the running `tile_q` (base, +1 per S_NEXT). `stage_seq`'s `* 16` casts become
+shifts `<< 4`. `bd_top.tcl` sets MAX_DSP 0 on every `IS_SYNTHESIS` run after `create_ip_run` for each IP (the
+module-reference OOC run `fwd_fwdtop_0_synth_1` does not inherit `synth_1`'s setting; the previous filter used a
+non-existent property `IS_SYNTH` and matched nothing).
+
+**Board scripts**: `board/run3b.py` and `board/acc10k.py` use ctypes 32-bit stores now (`struct.pack_into("<I")`
+compiles to byte stores on the ARM; measured 5 AXI-Lite writes for one Python store, 1 for a `c_uint32` store).
+
+NEXT: deploy bitstream 2 and run `tr_run.py` (training golden) and `run3b.py` (inference) on silicon; then build 3
+with this tree (expect 0 DSP and better WNS) and re-run the full gate.
