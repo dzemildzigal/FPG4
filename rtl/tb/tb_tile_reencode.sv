@@ -122,7 +122,7 @@ module tb_tile_reencode;
                 end
             end
             repeat (3) @(posedge clk);
-            chk(done === 1'b1 || tiles > 0, "done pulse seen or tile counted");
+            chk(tiles == (tr ? 2 : 1), $sformatf("tiles %0d after tr %0b", tiles, tr));
         end
     endtask
 

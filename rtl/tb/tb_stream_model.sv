@@ -159,7 +159,10 @@ module tb_stream_model
     int sent = 0;
     @(negedge clk);
     while (sent < n) begin
-      for (int b = 0; b < 8; b++) s_tdata[8*b +: 8] = (sent + b < n) ? act_b[sent + b] : 8'd0;
+      for (int b = 0; b < 8; b++) begin
+        s_tdata[8*b +: 8] = (sent + b < n) ? act_b[sent + b] : 8'd0;
+        s_tkeep[b] = (sent + b < n);
+      end
       s_tlast = (sent + 8 >= n);
       s_tvalid = 1'b1;
       @(negedge clk);

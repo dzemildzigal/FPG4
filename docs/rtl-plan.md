@@ -10638,6 +10638,25 @@ Rules:
   memory-bound at 67k img/s. The parameter set must let the board demonstrate both, and the lane sweep must find
   the largest set that fits.
 
+### 5.191.5a PARALLEL BYTES FOR 2.1 GB/s (found while building stage 1)
+
+A single 64-bit beat input to the unpacker is one beat per clock = 800 MB/s at 100 MHz, whatever the number of HP ports.
+Three HP read ports therefore need **three beats per clock** into the fabric, not a merge to one serial beat.
+
+- Compiler stripe for N_HP=3: group g's 9 beats are split into three chunks of 3 beats: beats 0..2 go to port 0,
+  beats 3..5 to port 1, beats 6..8 to port 2. Port p's DDR substream is all its chunks back to back, G groups x 3
+  beats = 3*G beats = 24*G bytes; the three substreams sit contiguous at `w_base + p * 24 * G` (G is the layer's group
+  count, derived from tiles*2). Total bytes = 3 * 24 * G = 72 * G, the same as before, zero waste. The three read
+  masters issue their bursts in lockstep; four outstanding bursts per port hide memory latency.
+- Unpacker: `pack_unpack3` accepts N_HP beats in one clock (3 x 64 = 192 bits at 100 MHz = 2.4 GB/s raw), reassembles one
+  9-beat group in 3 clocks, and writes up to N_HP records per clock into lane banks. Consecutive records from one group go
+  to consecutive lanes (mod LANES); with LANES >= N_HP they always hit distinct lane banks, so each lane memory keeps one
+  write port.
+- Loader: operates per group instead of per record; tile row base is `(group & 1) ? 8 : 0`, tile index is `group >> 1`.
+  It must accept up to N_HP records per clock and carry the group counters at that rate.
+- The current single-port `pack_unpack`, `weight_loader` and `weight_axi_rd` prove the function and the engine path at
+  800 MB/s raw; the three-port parallel unpacker and the HP-port block-design sharing are the next step to 2.1 GB/s.
+
 ### 5.191.6 Training uses one DDR view; fabric decodes and re-encodes tiles
 The backward reference uses a **different quantization** for dA: `encode_tiles` puts **one scale code per 16x16
 tile** (ADR-033), while the forward store uses one scale per 16-value block. Therefore the dA weight operand is not
@@ -10725,3 +10744,42 @@ Decision: the fabric performs this step. DDR holds only the forward weight view.
   words exact): full `engine_top` path, weights from `wstream3.bin` through the AXI read master and loader/window,
   encoder feedback between layers, output stream exact against `want10k.txt`.
 - `board/stream_run.py` runs the same model on PYNQ with the batch driver.
+
+### 5.192a STAGE 1 ON SILICON AND THE TIMING CLOSURE (2026-12-17)
+
+**Gate subset** (before the second build): `tb_tile_reencode` 578 checks; `tb_stream_model` 51 (48/48 words);
+`tb_stream_model16` 195 (192/192 words); `tb_stream_restart` 102 (two batches, 48 words each); old benches
+`tb_board_path` 1541, `tb_engine_top` 217, `tb_fwd_model` 37, `tb_img_batch` 1309, `tb_fwd_engine` 64,
+`tb_stage_fwd` 1538, `tb_train_top` 7 all PASS.
+
+**Two bugs found by the restart bench.**
+- `axis_block_asm` uses `tkeep` for the last partial beat; a bench stream that padded the last beat with zeros and left
+  `tkeep = 8'hFF` injected four zero bytes into the block assembler and misaligned the next batch. The board batch is a
+  multiple of 8 images (16 x 833 = 13328 bytes, exact 8-byte beats), so the board path does not hit it; the bench now
+  drives `tkeep` per byte.
+- The streaming controller's SW_DESC state must wait for `desc_vld` before capturing the descriptor counts. Without it,
+  layers one and two captured the previous layer's `r_kb`/`r_n` and the walk used the wrong weight tile count.
+
+**Timing fault and fix.** The first streaming build (19,442 LUT / 17,110 FF / 72 BRAM / 0 DSP) had WNS -0.537 ns,
+93 failing endpoints. The violating path was `r_n -> s_outb9 * r_kb (32 bit multiply) -> wload_tiles -> wload_beats
+adders -> weight_axi_rd.addr_q CE`: 10 levels, 10.039 ns. Fixed by registering the tile count (13-bit multiply), then the
+beat count, in a new SW_PRE state before SW_ARM; `weight_axi_rd` now receives registered `wload_beats` directly.
+Second build: **19,437 LUT (36.54 %), 17,181 FF (16.15 %), 72 BRAM (51.43 %), 0 DSP, WNS +0.079 ns** (0 failing
+setup endpoints), md5 `e943293c26fd978baaeec28ac6154d2d`. Area is over the 20 % target because `tile_bank16` (40 BRAM)
+still exists for training and the new lane windows add 4; stage 2 removes the training full store and shrinks the
+accumulator/bias windows.
+
+**On silicon (bitstream `e943293c26fd978baaeec28ac6154d2d`).**
+- `stream_run.py 16 16`: **192/192 logits exact**, 93.75 % on 16 images, weights 31,104 B at 0x15850000.
+- `stream_run.py 16 10000`: **120,000/120,000 logits exact, 96.73 %**, wall 0.648 s for 625 batches of 16 including
+  PYNQ/DMA setup; the per-batch weight stream is 31,104 B from DDR through `m_axi_w` (AXI HP3), loader, lane window,
+  encoder feedback between layers, and output stream.
+
+**What is NOT in this build (explicit limits).**
+- One 64-bit AXI4 weight read master on HP3. At 100 MHz one port can deliver 800 MB/s raw. `weight_merge` and the
+  3-port stripe scheme (§5.191.5a) are specified and the merge is tested; the parallel `pack_unpack3`/`weight_loader3`
+  and the HP-port sharing (`m_axi_w`, DMA, record ports) are not built. This build therefore does not yet reach 2.1 GB/s.
+- `LANES` is parameterized and the forward stream path passes at LANES=4/8/16 (`tb_stream_path`, `tb_stream_lanes8`,
+  `tb_stream_lanes16`), but the full `engine_top` still builds at LANES=4: the training store has 4 weight read ports and
+  the output packet layout is sized for 4 lanes. The lane-only scaling sweep needs the stage 2 streamed training store.
+- `tile_reencode` is proven standalone (row and transposed, 578 checks) but not yet connected to the training dA path.

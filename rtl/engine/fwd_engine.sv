@@ -224,7 +224,7 @@ module fwd_engine
         .enc_en(enc_en), .enc_up(enc_up), .enc_base(enc_base), .enc_blocks(enc_blocks), .enc_clips(enc_clips),
         .enc_drops(enc_drops), .enc_groups(enc_groups), .enc_lost(enc_lost), .enc_hold(enc_hold), .enc_pend(enc_pend),
         .eng_start(eng_start), .eng_kb(eng_kb), .eng_n(eng_n), .eng_m(eng_m), .eng_wstream(eng_wstream),
-        .wload_start(), .wload_tiles(), .wload_kb(), .wload_base(),
+        .wload_start(), .wload_tiles(), .wload_kb(), .wload_base(), .wload_beats(),
         .eng_ac_base(eng_ac_base), .eng_wc_base(eng_wc_base), .eng_acc_base(eng_acc_base), .eng_p_exp(eng_p_exp),
         .eng_busy(eng_busy), .eng_done(eng_done), .eng_walk_busy(tap_walk_busy),
         .eng_rd_en(eng_rd_en), .eng_rd_addr(eng_rd_addr), .eng_rd_data(ext_rd_data),

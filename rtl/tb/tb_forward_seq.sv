@@ -313,7 +313,7 @@ module tb_forward_seq
         if (fails == 0) begin
             // THE LEADING SPACE IS THE HOUSE STYLE AND IT IS LOAD BEARING: `gate.bat` looks for the string " PASS: " to
             // prove a bench reached its summary, so a summary without it fails the gate while the bench passes.
-            $display(" PASS: FORWARD_SEQ five shapes and three batch shapes, order and words and clocks exact, %0d checks", checks);
+            $display(" PASS: FORWARD_SEQ five shapes and four batch shapes, order and words and clocks exact, %0d checks", checks);
         end else begin
             $display("Fatal: FORWARD_SEQ: %0d of %0d checks failed", fails, checks);
         end

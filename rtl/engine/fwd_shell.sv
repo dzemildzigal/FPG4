@@ -202,6 +202,7 @@ module fwd_shell
     output logic [31:0]             wload_tiles,
     output logic [7:0]              wload_kb,
     output logic [31:0]             wload_base,
+    output logic [31:0]             wload_beats,
     output logic [AW-1:0]           eng_ac_base, eng_wc_base,
     output logic [14:0]             eng_acc_base,
     output logic signed [8:0]       eng_p_exp,
@@ -384,7 +385,8 @@ module fwd_shell
     // ---- STREAMING LAYER-MAJOR SCHEDULE (5.191.7). When the descriptor has wsrc&order, one start runs a batch of G
     // images layer by layer: load the layer's weight tiles, walk all G images in one batched run, read out and encode
     // all G images, then the next layer. The old image-outer loop stays untouched when this mode is not selected.
-    localparam logic [2:0] SW_IDLE = 3'd0, SW_DESC = 3'd1, SW_WALK = 3'd2, SW_QUIET = 3'd3, SW_DONE = 3'd4;
+    localparam logic [2:0] SW_IDLE = 3'd0, SW_DESC = 3'd1, SW_PRE = 3'd2, SW_ARM = 3'd3,
+                           SW_WALK = 3'd4, SW_QUIET = 3'd5, SW_DONE = 3'd6;
     logic        stream_q;
     logic [2:0]  sw_state;
     logic [3:0]  s_layer;
@@ -393,7 +395,11 @@ module fwd_shell
     logic        s_done_q;
     logic        sw_go;
     logic [8:0]  s_outb9;
-    logic [31:0] s_tiles;
+    logic [12:0] tiles_c;
+    logic [12:0] tiles_q;
+    logic [16:0] beats_q;
+    logic [7:0]  kb_q_ld;
+    logic [31:0] base_q_ld;
     logic [31:0] r_w_base;
     logic        old_run_done;
     logic        old_img_done;
@@ -409,16 +415,18 @@ module fwd_shell
     assign ready     = ((win_n == 5'd0) || (win_credits != 5'd0)) && !seq_busy && !img_adv && desc_vld;
     // STREAM GO: descriptor fields for the current layer are captured, the boundary is quiet, and the engine is idle.
     assign s_outb9   = (9'({1'b0, r_n}) + 9'd15) >> 4;
-    assign s_tiles   = 32'(s_outb9) * 32'(r_kb);
+    assign tiles_c   = 13'(s_outb9) * 13'(r_kb);
     // Layer 0 waits until all G activation windows are in the ring: the batched walk reads every image's window
-    // inside each output group, so all G windows must be present before the first fire.
+    // inside each output group, so all G windows must be present before the first fire. The tile count and beat count
+    // are registered in SW_DESC and SW_PRE, so the only logic before the read master and loader inputs is a mux.
     wire ring_ok = (s_layer != 4'd0) || (win_n == 5'd0) || (win_credits >= s_img_n[4:0]);
-    assign sw_go     = stream_q && (sw_state == SW_DESC) && desc_vld && quiet && !seq_busy && !s_done_q && ring_ok;
+    assign sw_go     = stream_q && (sw_state == SW_ARM) && desc_vld && quiet && !seq_busy && !s_done_q && ring_ok;
     assign run_start = stream_q ? sw_go : (want && ready);
     assign wload_start = sw_go;
-    assign wload_tiles = s_tiles;
-    assign wload_kb    = r_kb;
-    assign wload_base  = r_w_base;
+    assign wload_tiles = 32'(tiles_q);
+    assign wload_kb    = kb_q_ld;
+    assign wload_base  = base_q_ld;
+    assign wload_beats = 32'(beats_q);
 
     always_ff @(posedge clk) begin
         // FROZEN FROM THE RUN'S START UNTIL THE BOUNDARY IS QUIET AGAIN, and tracking otherwise. `quiet` is the design's
@@ -706,6 +714,10 @@ module fwd_shell
             s_img_n    <= 16'd1;
             s_rel_left <= 32'd0;
             s_done_q   <= 1'b0;
+            tiles_q    <= 13'd0;
+            beats_q    <= 17'd0;
+            kb_q_ld    <= 8'd0;
+            base_q_ld  <= 32'd0;
         end else if (start) begin
             if (model_en && d_wstream) begin
                 stream_q   <= 1'b1;
@@ -714,6 +726,10 @@ module fwd_shell
                 s_img_n    <= (d_img_n == 16'd0) ? 16'd1 : d_img_n;
                 s_rel_left <= 32'd0;
                 s_done_q   <= 1'b0;
+                tiles_q    <= 13'd0;
+                beats_q    <= 17'd0;
+                kb_q_ld    <= 8'd0;
+                base_q_ld  <= 32'd0;
             end else begin
                 stream_q <= 1'b0;
                 sw_state <= SW_IDLE;
@@ -723,7 +739,18 @@ module fwd_shell
         end else if (stream_q) begin
             if (s_rel_left != 32'd0) s_rel_left <= s_rel_left - 32'd1;
             case (sw_state)
-                SW_DESC: if (sw_go) sw_state <= SW_WALK;
+                SW_DESC: if (desc_vld) begin
+                    // Capture the descriptor counts into registers first; the multiply sits between two registers.
+                    tiles_q   <= tiles_c;
+                    kb_q_ld   <= r_kb;
+                    base_q_ld <= r_w_base;
+                    sw_state  <= SW_PRE;
+                end
+                SW_PRE: begin
+                    beats_q  <= (17'(tiles_q) << 4) + (17'(tiles_q) << 1);
+                    sw_state <= SW_ARM;
+                end
+                SW_ARM: if (sw_go) sw_state <= SW_WALK;
                 SW_WALK: begin
                     if (eng_done) begin
                         sw_state <= SW_QUIET;

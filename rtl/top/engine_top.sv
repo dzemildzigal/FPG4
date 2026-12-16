@@ -474,6 +474,7 @@ module engine_top
         .enc_groups(enc_groups), .enc_lost(enc_lost), .enc_hold(enc_hold), .enc_pend(enc_pend_w),
         .eng_start(sh_start), .eng_kb(sh_kb), .eng_n(sh_n), .eng_m(sh_m), .eng_wstream(sh_wstream),
         .wload_start(wload_start), .wload_tiles(wload_tiles), .wload_kb(wload_kb), .wload_base(wload_base),
+        .wload_beats(wload_beats),
         .eng_ac_base(sh_ac_base), .eng_wc_base(sh_wc_base), .eng_acc_base(sh_acc_base), .eng_p_exp(sh_p_exp),
         .eng_busy(sh_busy), .eng_done(sh_done), .eng_walk_busy(sh_walk_busy),
         .eng_rd_en(sh_rd_en), .eng_rd_addr(sh_rd_addr), .eng_rd_data(sh_rd_data),
@@ -678,7 +679,6 @@ module engine_top
     // ------------------------------------------------------------------ the weight read master (5.191.5)
     // One 64-bit AXI4 read master on the PS HP2 read channel. `wload_tiles` is the number of 16-record tiles; one tile
     // is two 8-record groups = 18 beats, so n_beats = tiles * 18 = (tiles<<4) + (tiles<<1).
-    assign wload_beats = (wload_tiles << 4) + (wload_tiles << 1);
     weight_axi_rd #(.AXI_AW(32), .MAX_BURST(16), .OUTSTANDING(4)) u_wread (
         .clk(clk), .clr(clr), .start(wload_start), .base_addr(wload_base), .n_beats(wload_beats),
         .beat_valid(wl_beat_valid), .beat_ready(wl_beat_ready), .beat_data(wl_beat_data), .beat_last(),

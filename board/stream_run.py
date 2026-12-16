@@ -117,8 +117,6 @@ print("DESCRIPTORS + BIAS written")
 t_all = time.time()
 for start in range(0, N_IMG, BATCH):
     b = min(BATCH, N_IMG - start)
-    wr(0x04, 2)
-    wr(0x04, 0)
     wr(0xAC, WIN_BASE)
     wr(0x18, WIN_BASE)
     wr(D_IMG_N, b)
