@@ -10522,3 +10522,22 @@ as `w_stream_q <= w_stream && !st_mode`). It is the first executable piece of §
   `fwd_shell` batch schedule (G-image walk → G-image read-out/encode → next layer), the weight prefetch path and
   `order`/`wsrc` host descriptor setup. The old 1-D order stays available by clearing either bit, so the bitstream
   does not change behaviour until the host sets both bits.
+
+### 5.190a STORE-SPLIT NOTE BEFORE CODING IT (found while reading `tile_bank16`)
+
+The §5.189 store split has one constraint that the first design sketch did not state:
+
+- `tile_bank16` holds five **flat copies** of 4096 x 72-bit records (5 x 8 = 40 RAMB36). A flat copy exists because
+  the walker presents five record addresses per clock and Vivado refuses several read ports on one memory. In every
+  shipped address form the four weight lanes address **four consecutive records** (`+k`), so they always hit four
+  different banks of the 16-bank tile. The activation record is arbitrary and can share a bank with one weight lane.
+  A banked layout with **two copies** (one for the four weight reads, one for the activation read) keeps 5 reads per
+  clock with 2 x 8 = 16 RAMB36, but needs a 16:1 72-bit output mux on each port (about 1.8k LUT in total) and a
+  per-bank tile-select mux. This is a real option for the full-depth store: saves 24 BRAM, costs LUT.
+- A forward-only **region split** (weight window 2 x 196 records x 4 copies in 4 RAMB36; activation/encoded 912
+  records x 1 copy in 2 RAMB36) gives the §5.189 numbers only if the training store is addressed separately. Training
+  needs the full 2-D tiles: layer 0 weights alone are 784 x 64 values = 3,136 records = 6.1 RAMB36 per copy, and the
+  training walk drives the same four weight reads. So the forward split and the training store cannot simply share
+  the same 6 RAMB36: either the training weights also stream per layer, or the store uses the banked two-copy layout
+  for the full 4096 records, or training moves to its own bitstream (Dzemo's call; the one-engine rule argues
+  against separate bitstreams). Decide this before cutting the store.
