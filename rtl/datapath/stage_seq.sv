@@ -204,7 +204,7 @@ module stage_seq
     tile_bank16 #(.NT(NT), .TAW(TAW), .FEEDER(1'b0)) u_store (
         .clk(clk), .clr(clr),
         .wr_en(tw_en), .wr_tile(tw_tile), .wr_bank(tw_bank), .wr_block(tw_block), .wr_msk(tw_msk),
-        .sc_en(tw_sc_en), .sc_tile(tw_tile), .sc_bank(4'(tw_bank)), .sc_code(tw_sc),
+        .wr_scale(tw_sc),
         .row_en(row_en), .row_tile(TAW'(row_tile)), .row_bank(row_bank),
         .row_block(row_block), .row_scale(row_scale), .row_msk(row_msk), .row_valid(row_valid),
         .col_en(1'b0), .col_tile('0), .col_nib('0),

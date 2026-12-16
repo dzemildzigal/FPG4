@@ -73,7 +73,7 @@ module tb_tile_encode
     tile_bank16 #(.NT(256), .TAW(TAW)) u_tiles (
         .clk(clk), .clr(clr),
         .wr_en(tw_en), .wr_tile(tw_tile), .wr_bank(tw_bank), .wr_block(tw_block), .wr_msk(tw_msk),
-        .sc_en(tw_sc_en), .sc_tile(tw_tile), .sc_bank(4'(tw_bank)), .sc_code(tw_sc_code),
+        .wr_scale(tw_sc_code),
         .row_en(rd_en), .row_tile(rd_tile), .row_bank(rd_bank),
         .row_block(rd_block), .row_scale(rd_scale), .row_msk(), .row_valid(rd_valid),
         .col_en(1'b0), .col_tile('0), .col_nib('0),

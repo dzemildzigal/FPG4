@@ -13,12 +13,12 @@ module tb_tile_stream_in;
     logic        s_axis_tvalid, s_axis_tready, s_axis_tlast;
     logic [7:0]  s_axis_tkeep;
 
-    logic                   wr_en, sc_en;
-    logic [TAW-1:0]         wr_tile, sc_tile;
-    logic [3:0]             wr_bank, sc_bank;
+    logic                   wr_en;
+    logic [TAW-1:0]         wr_tile;
+    logic [3:0]             wr_bank;
     payload_t               wr_block[BLOCK];
     logic [BLOCK-1:0]       wr_msk;
-    scale_t                 sc_code;
+    scale_t                 wr_scale;
     logic [31:0]            tiles_done;
     logic                   busy;
 
@@ -27,7 +27,7 @@ module tb_tile_stream_in;
         .s_axis_tdata(s_axis_tdata), .s_axis_tvalid(s_axis_tvalid), .s_axis_tready(s_axis_tready),
         .s_axis_tlast(s_axis_tlast), .s_axis_tkeep(s_axis_tkeep),
         .wr_en(wr_en), .wr_tile(wr_tile), .wr_bank(wr_bank), .wr_block(wr_block), .wr_msk(wr_msk),
-        .sc_en(sc_en), .sc_tile(sc_tile), .sc_bank(sc_bank), .sc_code(sc_code),
+        .wr_scale(wr_scale),
         .tiles_done(tiles_done), .busy(busy));
 
     // expected content: tile t, bank b, pos p
@@ -62,32 +62,29 @@ module tb_tile_stream_in;
                 fails++;
                 $display("FAIL: address tile %0d bank %0d got %0d/%0d", tile_cnt, bank_cnt, wr_tile, wr_bank);
             end
+            checks++;
+            if (wr_scale !== scale_t'(tile_cnt * 11 + bank_cnt + 5)) begin
+                fails++;
+                if (fails < 8) $display("FAIL: scale tile %0d bank %0d got %0d", tile_cnt, bank_cnt, wr_scale);
+            end
             recs_seen++;
             if (bank_cnt == 15) begin bank_cnt = 0; end else bank_cnt++;
         end
-        if (sc_en) begin
-            checks++;
-            if (sc_code !== scale_t'(tile_cnt * 11 + 5) || sc_tile !== TAW'(tile_cnt)) begin
-                fails++;
-                $display("FAIL: scale tile %0d got %0d at %0d", tile_cnt, sc_code, sc_tile);
-            end
-            scs_seen++;
-            tile_cnt++;
-        end
+        if (wr_en && wr_bank == 4'd15) tile_cnt++;
     end
 
     // build one tile's 161 bytes
-    byte unsigned tbytes[161];
+    byte unsigned tbytes[176];
     task automatic fill_tile(input int t);
         for (int b = 0; b < 16; b++) begin
             for (int j = 0; j < 8; j++)
-                tbytes[b*10 + j] = {exp_code(t, b, j*2+1), exp_code(t, b, j*2)};
-            tbytes[b*10 + 8] = {exp_msk(t,b,7), exp_msk(t,b,6), exp_msk(t,b,5), exp_msk(t,b,4),
+                tbytes[b*11 + j] = {exp_code(t, b, j*2+1), exp_code(t, b, j*2)};
+            tbytes[b*11 + 8] = {exp_msk(t,b,7), exp_msk(t,b,6), exp_msk(t,b,5), exp_msk(t,b,4),
                                 exp_msk(t,b,3), exp_msk(t,b,2), exp_msk(t,b,1), exp_msk(t,b,0)};
-            tbytes[b*10 + 9] = {exp_msk(t,b,15), exp_msk(t,b,14), exp_msk(t,b,13), exp_msk(t,b,12),
+            tbytes[b*11 + 9] = {exp_msk(t,b,15), exp_msk(t,b,14), exp_msk(t,b,13), exp_msk(t,b,12),
                                 exp_msk(t,b,11), exp_msk(t,b,10), exp_msk(t,b,9), exp_msk(t,b,8)};
+            tbytes[b*11 + 10] = byte'(t * 11 + b + 5);
         end
-        tbytes[160] = byte'(t * 11 + 5);
     endtask
 
     task automatic send_tile(input int t);
@@ -96,19 +93,19 @@ module tb_tile_stream_in;
         int off;
         fill_tile(t);
         off = 0;
-        while (off < 161) begin
+        while (off < 176) begin
             @(negedge clk);
             s_axis_tvalid = 1'b1;
             d = '0; k = '0;
             for (int i = 0; i < 8; i++) begin
-                if (off + i < 161) begin
+                if (off + i < 176) begin
                     d[i*8 +: 8] = tbytes[off + i];
                     k[i] = 1'b1;
                 end
             end
             s_axis_tdata = d;
             s_axis_tkeep = k;
-            s_axis_tlast = (off + 8 >= 161);
+            s_axis_tlast = (off + 8 >= 176);
             @(posedge clk);
             #1;
             while (!s_axis_tready) begin @(posedge clk); #1; end
@@ -128,9 +125,9 @@ module tb_tile_stream_in;
         send_tile(1);
         repeat (40) @(negedge clk);
         checks++;
-        if (recs_seen !== 32 || scs_seen !== 2) begin
+        if (recs_seen !== 32 || tile_cnt !== 2) begin
             fails++;
-            $display("FAIL: records seen %0d (want 32) scales %0d (want 2)", recs_seen, scs_seen);
+            $display("FAIL: records seen %0d (want 32) tiles %0d (want 2)", recs_seen, tile_cnt);
         end
         checks++;
         if (tiles_done !== 32'd2) begin

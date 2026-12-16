@@ -51,11 +51,11 @@ module tb_lane_feeder
 
     // ---- the store
     localparam int NT = 1024, TAW = 10;
-    logic        wr_en = 1'b0, sc_en = 1'b0;
-    logic [TAW-1:0] wr_tile = '0, sc_tile = '0;
+    logic        wr_en = 1'b0;
+    logic [TAW-1:0] wr_tile = '0;
     logic [3:0]  wr_bank = '0;
     payload_t    wr_block[BLOCK];
-    scale_t      sc_code = '0;
+    scale_t      wr_scale = '0;
     logic        row_en, quad_en;
     logic [15:0] row_tile, quad_tile;
     logic [3:0]  row_bank, quad_bank[LANES];
@@ -71,7 +71,7 @@ module tb_lane_feeder
     tile_bank16 #(.NT(NT), .TAW(TAW)) u_store (
         .clk(clk), .clr(clr),
         .wr_en(wr_en), .wr_tile(wr_tile), .wr_bank(wr_bank), .wr_block(wr_block), .wr_msk(16'hffff),
-        .sc_en(sc_en), .sc_tile(sc_tile), .sc_bank(wr_bank), .sc_code(sc_code),
+        .wr_scale(wr_scale),
         .row_en(row_en), .row_tile(TAW'(row_tile)), .row_bank(row_bank),
         .row_block(row_block), .row_scale(row_scale), .row_msk(), .row_valid(row_valid),
         .col_en(1'b0), .col_tile('0), .col_nib('0), .col_block(), .col_scale(), .col_valid(),
@@ -127,9 +127,7 @@ module tb_lane_feeder
                 wr_tile = TAW'(16'(0) + 32'(b) * 32'(MMAX/16) + 32'(m >> 4));
                 wr_bank = 4'(m);
                 for (int i = 0; i < BLOCK; i++) wr_block[i] = payload_t'(va[m][b*BLOCK + i]);
-                sc_en   = 1'b1;
-                sc_tile = wr_tile;
-                sc_code = scale_t'(vsa[m][b]);
+                wr_scale = scale_t'(vsa[m][b]);
             end
         end
         for (int n = 0; n < cN; n++) begin
@@ -139,14 +137,11 @@ module tb_lane_feeder
                 wr_tile = TAW'(16'(512) + 32'(b) * 32'(NMAX/16) + 32'(n >> 4));
                 wr_bank = 4'(n);
                 for (int i = 0; i < BLOCK; i++) wr_block[i] = payload_t'(vw[b*BLOCK + i][n]);
-                sc_en   = 1'b1;
-                sc_tile = wr_tile;
-                sc_code = scale_t'(vsw[b][n]);
+                wr_scale = scale_t'(vsw[b][n]);
             end
         end
         @(negedge clk);
         wr_en = 1'b0;
-        sc_en = 1'b0;
         $display("NOTE lane_feeder store: %0d activation records and %0d gradient records written",
                  cM*cNB, cN*cNB);
 

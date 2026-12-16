@@ -18,12 +18,12 @@ module tb_store5;
     logic clk = 1'b0, clr = 1'b1;
     always #5 clk = ~clk;
 
-    logic wr_en = 1'b0, sc_en = 1'b0;
-    logic [TAW-1:0] wr_tile = '0, sc_tile = '0;
+    logic wr_en = 1'b0;
+    logic [TAW-1:0] wr_tile = '0;
     logic [3:0] wr_bank = '0;
     payload_t wr_block[BLOCK];
     logic [BLOCK-1:0] wr_msk = '0;
-    scale_t sc_code = '0;
+    scale_t wr_scale = '0;
 
     logic row_en = 1'b0;
     logic [TAW-1:0] row_tile = '0;
@@ -58,7 +58,7 @@ module tb_store5;
     tile_bank16 #(.NT(NT), .TAW(TAW)) dut (
         .clk(clk), .clr(clr),
         .wr_en(wr_en), .wr_tile(wr_tile), .wr_bank(wr_bank), .wr_block(wr_block), .wr_msk(wr_msk),
-        .sc_en(sc_en), .sc_tile(sc_tile), .sc_bank('0), .sc_code(sc_code),
+        .wr_scale(wr_scale),
         .row_en(row_en), .row_tile(row_tile), .row_bank(row_bank),
         .row_block(row_block), .row_scale(row_scale), .row_msk(row_msk), .row_valid(row_valid),
         .col_en(col_en), .col_tile(col_tile), .col_nib(col_nib),
@@ -86,12 +86,11 @@ module tb_store5;
         // ---- write every bank of four tiles, one bank per clock, exactly as the encoder does
         for (int t = 0; t < 4; t++) begin
             @(negedge clk);
-            sc_en = 1'b1; sc_tile = TAW'(t); sc_code = scale_t'(8'h40 + t); want_sc[t] = 8'h40 + t;
-            @(negedge clk);
-            sc_en = 1'b0;
+            want_sc[t] = 8'h40 + t;
             for (int b = 0; b < 16; b++) begin
                 put(t, b);
                 wr_en = 1'b1; wr_tile = TAW'(t); wr_bank = 4'(b); wr_msk = BLOCK'(t * 16 + b);
+                wr_scale = scale_t'(8'h40 + t);
                 for (int i = 0; i < BLOCK; i++) want[t][b][i] = wr_block[i];
                 @(negedge clk);
             end

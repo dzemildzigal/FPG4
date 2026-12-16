@@ -32,8 +32,8 @@ module tb_tile_bank16
     always #5 clk = ~clk;
 
     logic clr = 1'b1;
-    logic wr_en = 1'b0, sc_en = 1'b0;
-    logic [TAW-1:0] wr_tile = '0, sc_tile = '0, row_tile = '0, col_tile = '0, quad_tile = '0;
+    logic wr_en = 1'b0;
+    logic [TAW-1:0] wr_tile = '0, row_tile = '0, col_tile = '0, quad_tile = '0;
     logic [3:0] wr_bank = '0, row_bank = '0, col_nib = '0;
     logic row_en = 1'b0, col_en = 1'b0, quad_en = 1'b0;
     logic [15:0] msk_bus = '0, row_msk;
@@ -42,7 +42,7 @@ module tb_tile_bank16
     scale_t     quad_scale;
     logic       quad_valid;
     payload_t wr_block[16];
-    scale_t sc_code = '0;
+    scale_t wr_scale = '0;
     payload_t row_block[16], col_block[16];
     scale_t row_scale, col_scale;
     logic row_valid, col_valid;
@@ -50,7 +50,7 @@ module tb_tile_bank16
     tile_bank16 #(.NT(NT), .TAW(TAW)) dut (
         .clk(clk), .clr(clr),
         .wr_en(wr_en), .wr_tile(wr_tile), .wr_bank(wr_bank), .wr_block(wr_block), .wr_msk(msk_bus),
-        .sc_en(sc_en), .sc_tile(sc_tile), .sc_bank(wr_bank), .sc_code(sc_code),
+        .wr_scale(wr_scale),
         .row_en(row_en), .row_tile(row_tile), .row_bank(row_bank),
         .row_block(row_block), .row_scale(row_scale), .row_msk(row_msk), .row_valid(row_valid),
         .col_en(col_en), .col_tile(col_tile), .col_nib(col_nib),
@@ -115,13 +115,11 @@ module tb_tile_bank16
                 wr_en   = 1'b1;
                 wr_tile = TAW'(t);
                 wr_bank = 4'(b);
+                wr_scale = scale_t'(vscale[r]);
                 for (int i = 0; i < 16; i++) wr_block[i] = payload_t'(vcode[r][b][i]);
                 @(negedge clk);
             end
             wr_en = 1'b0;
-            sc_en = 1'b1; sc_tile = TAW'(t); sc_code = scale_t'(vscale[r]);
-            @(negedge clk);
-            sc_en = 1'b0;
         end
 
         // -------------------------------------------------- a quiet clock must drop every valid strobe
