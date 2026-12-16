@@ -9705,3 +9705,40 @@ write as four part-select writes per clock. Same disease as `grad_window`. Rewri
 128 BRAM of 140: five flat copies (75), the row bank copy (15), flat scales and the rest. Under 28 BRAM means NT drops
 from 512 (a layer's two encodes use about 140 addresses, and for the 784-wide layer 196) and the copies merge. The LUT
 is mostly `tile_bank16`'s 16-way 64-bit muxes.
+
+## 5.171 THE CHIP STREAMS THE MODEL, IT DOES NOT HOLD IT, 2026-12-09
+
+Dzemo's rule: *the chip MUST NOT HOLD ALL PARAMETERS OF THE MODEL.* Weights, activations and gradients live in DDR and
+stream through the fabric one tile at a time. The fabric holds one layer's tile window (the store) and nothing more.
+
+### What the inference path already does
+
+`fwd_top`: `axis_block_asm` assembles a stream block (17 bytes: sixteen payload codes then one scale code) and the engine
+writes it into its store; `out_stream` sends finished answers on `m_axis_result`. The model is never on chip.
+
+### What the training path now has
+
+`stream/tile_stream_in.sv` — the training store's in-stream. One tile arrives as an AXI byte stream in `tile_bank16`'s
+shape and leaves as the store's write port:
+
+    bytes 0..159   16 bank records x 10 bytes:
+                     bytes 0..7   sixteen payload codes, position i in nibble i (low nibble first)
+                     bytes 8..9   sixteen mask bits, position i in bit i (little endian)
+    byte 160       the tile's scale code
+    one beat = 8 bytes, tkeep marks the valid bytes of the last beat
+
+It emits `wr_en/wr_tile/wr_bank/wr_block/wr_msk` one bank record per clock and `sc_en/sc_tile/sc_code` once per tile.
+**PASS: `tb_tile_stream_in` 1028 checks, 0 failures.**
+
+### What is still a host window, and must go
+
+`mixed_top`'s `rec_mem` (2**RECW words) — the bench writes records over AXI-Lite there. That is an on-chip parameter
+store. To finish the rule:
+
+1. `train_top` gets the tile in-stream port (same `s_axis_*` shape as `fwd_top`) and loads the store from it, not from a
+   host window.
+2. `stage_seq`'s drain (`dr_v`/`dr_word`, one word per clock) goes to an `m_axis` result stream: dW, dA, db leave the
+   chip as they are computed.
+3. State records (weights, m, v, g) live in DDR per ADR-049; `rec_fetch`/`rec_buf` already name that contract. The
+   tile window is sized from one layer's shapes (checked against a real 784 layer: 392 A + 196 W + 32 Z tiles > NT=512,
+   so NT and the base map must be sized from the real layer before board integration).
