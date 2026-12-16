@@ -10541,3 +10541,149 @@ The §5.189 store split has one constraint that the first design sketch did not 
   the same 6 RAMB36: either the training weights also stream per layer, or the store uses the banked two-copy layout
   for the full 4096 records, or training moves to its own bitstream (Dzemo's call; the one-engine rule argues
   against separate bitstreams). Decide this before cutting the store.
+
+## 5.191 STREAMING SPEC: TILE PACKING, FABRIC TILE RE-ENCODE, LANE SCALING (AGREED 2026-12-17)
+
+Dzemo's decisions after §5.190a:
+1. The fabric decodes the forward weight view and re-encodes the 16x16 tile view for dA. The host never rewrites a
+   second weight view. The design must not rely on a host for any model operation.
+2. The supergroup16 window is accepted when it costs no throughput and does not move the compute/memory balance.
+3. The 8 payload beat + 1 scale beat packing is adopted.
+4. Weight reads use parallel 64-bit HP read ports; the clock is 100 MHz now, 150/250 MHz is the later target.
+5. Lane count is the largest the device can hold. Only MAC lanes duplicate; encoders, maximum units, bias, read-out,
+   control and the other shared blocks stay single. LANES is a synthesis parameter. The chip must stay hungry at
+   every lane count; target 2.1 GB/s at 100 MHz and more when the memory is faster.
+6. Defaults: `DDR_AW=32`, `G_MAX=16`, descriptor 128 bits (4 words).
+
+### 5.191.1 One DDR weight view, tile-major
+The forward weight view is the only weight bytes in DDR. The compiler emits it in **tile-major** order: one 16x16
+weight tile is 16 output rows x 1 reduction block of 16 input values = **16 records**. Tiles are ordered by output
+block (16 outputs) first, then reduction block `kb`, matching the supergroup walk.
+
+Inside a tile the 16 records keep their own 1-D block scales (one scale per output block of 16 values): forward
+quantization is unchanged. Packing is **8 payload beats + 1 scale beat**:
+- 8 records = 8 x 64-bit payload beats + 1 x 64-bit scale beat holding 8 scale bytes = 576 bits in 9 beats.
+- 100 % of every 64-bit beat is useful. A tail layer with `r` records not divisible by 8 sends `r` payload beats
+  plus one scale beat; at most 7 scale bytes are unused, once per layer. MNIST layers have 3136/256/40 records, all
+  multiples of 8, so zero tail waste.
+- Bases are 8-byte aligned. A group of 8 records occupies exactly 72 bytes.
+
+**Forward supergroup window.** A tile is consumed as a whole by a **supergroup of 16 output columns**:
+- The forward walk order is: output block (16 outputs) -> group within the block (LANES outputs) -> image `m`
+  -> reduction block `kb`. One supergroup has 16 outputs, so for LANES=4 it has four groups; for LANES=8 two; for
+  LANES=16 one.
+- Lane-private weight window: each lane has its own 72-bit read port and memory. One buffer holds the records that
+  lane needs for one supergroup: `(16/LANES) * kb` records. Two buffers (prefetch + compute) give depth
+  `2 * (16/LANES) * kb` records per lane.
+- At width 72 one RAMB36 holds 512 records. At LANES=4, kb=49: depth = 2*4*49 = 392 <= 512, **one RAMB36 per
+  lane**, same as before. One-RAMB36-per-lane limit is `kb <= 16*LANES` (LANES=4 -> 64, LANES=8 -> 128,
+  LANES=16 -> 256). Larger kb needs more depth or more lanes; the compiler reports the limit.
+- The walker address inside a lane bank is `{buffer_parity, group_in_supergroup, kb}`. The supergroup outer loop
+  adds one counter to `forward_seq`; the image and kb loops are the §5.190 batched walk. No bubble is added: the
+  supergroup boundary has the same preload/pipe cost as a group boundary, and each fire stays one clock.
+- DDR fetch order is whole tiles (16 records, 18 beats). The loader writes each arriving record directly into its
+  lane bank (`lane = row mod LANES`, `group = row / LANES`). A tile arrives at 0.889 records/clock on one 64-bit
+  port, while the lane banks accept up to LANES records per clock; the window never limits the bus.
+
+### 5.191.2 Supergroup does not change the balance
+The supergroup is only a storage/loop shape. It does not add a fire clock, does not change MAC count, and does not
+change bytes fetched per image:
+- arithmetic clocks per layer per batch = `(kb * n * G) / LANES` fires (same as group4, because one fire does
+  LANES output columns).
+- DDR weight bytes per layer per batch = `kb * n * 9` (same records, same 9-byte average).
+- The only change is the lane bank depth and the group counter. Bench must prove clocks = blocks + 7 still holds
+  across supergroup boundaries.
+
+### 5.191.3 LANES parameter and lane-only scaling
+`LANES` must be a synthesis parameter on every block that sees it: `engine_top`, `engine_top_bd`, `fwd_shell`,
+`stage_seq`, `train_top`, `train_step`, `engine_core`, `forward_seq`, `lane_array`, `acc_store`, `out_path`,
+`out_stream`, `collector`, `amax16p` UNITS, `grad_rec`, `axil_regs` bias path and benches.
+Rules:
+- **Only the MAC lane array grows with LANES.** The encoder (`enc_block`), maximum unit (`amax16p`, 4 values/clock
+  group), `enc_share`, `collector` shelf, `tile_encode`, optimizer blocks, record writer and control stay single.
+- Bias and accumulator stores are banked per lane because each lane produces one accumulator per fire; that is the
+  one memory that must scale with lane count. Bias can move to distributed RAM if it blocks the lane target.
+- The output read-out serializes LANES words per address instead of hard-coding four: `out_stream` sends
+  `LANES/2` beats per address (last beat = `LANES/2 - 1`), and the host packet order stays lane 0..LANES-1.
+- `collector` takes `BLOCK/LANES` groups per block; `amax16p` keeps UNITS=4 and `enc_block` keeps QUNITS=2;
+  their group clock count scales with `LANES` only in the number of groups per block, not in hardware copies.
+- Lane count search is a synthesis sweep on `LANES = 8, 16, 32, ...` with the shared blocks fixed. The default
+  build picks the largest lane count that fits the xc7z020 and closes timing at 100 MHz. Area is still minimized
+  at every lane count, but the 20 % target is suspended while the lane sweep runs.
+
+### 5.191.4 Four bytes of address are not enough: DDR_AW and descriptor 128 bits
+- A model can hold weights, activations, gradients and optimizer state across tens or hundreds of GB. Base
+  addresses must index the whole model address space, not the board's RAM size. `DDR_AW` is a synthesis parameter:
+  32 (4 GiB), 40 (1 TiB), 48 (256 TiB), 64. AXI address widths, loader adders and descriptor base fields use it.
+- Descriptor entry widens from 96 to **128 bits = 4 words** (8 entries, distributed RAM). Word 3 is
+  `w_base[31:0]` for `DDR_AW=32`; for larger `DDR_AW` the extra words carry `w_base_hi` then other base fields.
+  Widening the descriptor costs ~128 LUT6 (8 entries) and no DDR timing.
+- AXI-Lite stays 32-bit: host writes LO then HI. The descriptor RAM write port gains word select 2 bits; a
+  128-bit table uses 4 banks of 32 bits.
+
+### 5.191.5 Weight read path: parallel HP ports and 2.1 GB/s
+- One 64-bit HP port at 100 MHz is capped at 800 MB/s. Target raw >= 2.1 GB/s needs **3 parallel 64-bit HP read
+  ports at 100 MHz** = 2.4 GB/s raw (or 2 ports at >=131 MHz after retiming). Start with 3 masters on HP1-read,
+  HP2-read, HP3-read; input DMA stays on HP0/HP1-write or moves to a shared port.
+- Every weight group is read by one port; groups are striped round-robin across ports. Each port runs an AXI4
+  read master with 16-beat bursts, 4 KB split, 4-8 outstanding reads, independent FIFO. A merge stage refills the
+  supergroup buffers in group order. The input activation stream must not steal weight bandwidth.
+- The weight loader unpacks 8+1 beats into records with a 512+64-bit buffer and writes up to `LANES` records per
+  clock into lane banks. It counts bytes and stalled clocks so the board proves achieved GB/s.
+- **Balance law:** compute capacity = `16 * LANES * f_clk` MAC/s; bytes per image at batch G = `model_bytes/G +
+  input_bytes`. The engine is memory-bound (hungry) only when `compute_rate * bytes_per_image > bandwidth`. For
+  the 784-64-64-10 model at G=16, 9-byte packed weights are 1,930 B/image plus 441 B input = 2,371 B/image and
+  54,912 MAC/image (23.2 MAC/byte). At 2.1 GB/s the memory can feed 48.7 GMAC/s, so ~31 lanes at 100 MHz are
+  needed to stay hungry at G=16. Below that lane count the engine is compute-bound at G=16; at G=1 four lanes are
+  memory-bound at 67k img/s. The parameter set must let the board demonstrate both, and the lane sweep must find
+  the largest set that fits.
+
+### 5.191.6 Training uses one DDR view; fabric decodes and re-encodes tiles
+The backward reference uses a **different quantization** for dA: `encode_tiles` puts **one scale code per 16x16
+tile** (ADR-033), while the forward store uses one scale per 16-value block. Therefore the dA weight operand is not
+a bit transpose of the forward records; the values must be decoded to the integer point `P_W` and re-encoded as a
+tile with a tile scale and the "up"/stochastic rule.
+
+Decision: the fabric performs this step. DDR holds only the forward weight view.
+- **Decode:** `decode_at_p` (existing block) reads one forward record (16 codes) + its scale code at point `P_W`
+  and produces 16 signed integers (<=48 bits). One forward tile has 16 records = 256 integers.
+- **Tile buffer:** the 256 decoded values are held in a small tile buffer (256 x 48 bits). The re-encoder needs the
+  tile maximum before it can code any value. The buffer is read twice (max pass, code pass), or the decoder
+  repeats; the buffer is the cheaper path.
+- **Maximum:** reuse the single shared `amax16p` (UNITS=4) as the maximum unit. It sees 4 values/clock, so one tile
+  max takes 64 clocks with one unit; to keep pace with the load path the maximum unit is replicated only as
+  synthesis parameter `REENC_MAX_UNITS` (default 4 groups = 16 values/clock -> 16 clocks/tile). This arithmetic is
+  part of the re-encoder, not a second encoder for another path.
+- **Scale and codes:** reuse the single shared `scale_snap` and `enc_block` blocks. With one `enc_block` at
+  QUNITS=2 a tile takes 16 records x 8 clocks = 128 clocks; to sustain the weight rate, `REENC_PAR` (default 1,
+  synthesis parameter) supplies parallel quantizer units inside the re-encoder, each a `payload_quant`/`scale`
+  datapath, or `enc_block` is widened with QUNITS=16 and one block coded per clock. The synthesis sweep picks the
+  smallest configuration that does not cap the memory rate; the spec requires the re-encode step to be at least
+  as fast as the load path at the target lane count.
+- **Transpose is free:** because one scale covers the whole 16x16 tile, the transposed dA records use the same
+  tile scale. The re-encoder emits the 16 tile records in row order for forward and in column order for dA by
+  nibble selection; no second scale computation and no second DDR view. The on-chip window stores each record as
+  72 bits with the tile scale repeated in each record (the loader expands the single tile scale).
+- **Traffic:** a training step reads W once for the forward pass (block view) and once for dA (same forward view,
+  re-encoded on load). That is 2x weight bytes per step, which every backprop step pays: forward touches W and
+  backward touches W. The dA re-encode adds on-chip arithmetic, not DDR traffic and not DDR storage.
+- **Hot storage:** no host-written tile copy. The host only uploads weights once and runs optimizer updates on the
+  forward view.
+
+### 5.191.7 Batch G / G_MAX and layer-major schedule
+- **G** is a runtime descriptor value (`d_m`): the number of images in one layer walk. **G_MAX** is a synthesis
+  parameter setting maximum depths: accumulator depth `G_MAX * ceil(n_max/LANES)` words, activation/store depth
+  `G_MAX * kb_max` blocks, counter widths. A run with `1 <= G <= G_MAX` uses the same hardware.
+- **Layer-major schedule:** layer 0 walks all G images (n0 supergroup outer, m inner, kb inner), then read-out
+  encodes all G images' layer-0 outputs into layer-1 activation blocks, then layer 1 walks all G, and so on.
+  The last layer's read-out streams all G images' logits in image order. Batch G=16 is the default full-throughput
+  point; smaller G is allowed for latency or to make the engine memory-bound in the bandwidth demonstration.
+- Descriptor defaults: `DDR_AW=32`, `G_MAX=16`, `DESC_W=128`, `REENC_PAR=1`, `BUS_W=64`, `N_HP=3`.
+
+### 5.191.8 Rollout
+- **Stage 1 (forward streaming):** tile-major packed loader (8+1), lane-private supergroup weight windows,
+  multi-port AXI4 read master, `DDR_AW`/descriptor 128-bit/`w_base`, layer-major G-image controller in `fwd_shell`,
+  LANES parameter sweep and largest-lane default. Training keeps its store path meanwhile.
+- **Stage 2 (training streaming):** fabric decode + tile re-encode (shared encoder/max units + parameterized
+  parallelism), tile-encoded dA streaming with free transpose, remove the training `tile_bank16` full store,
+  activation store + lane windows, chunked accumulator drain, remaining area levers.
