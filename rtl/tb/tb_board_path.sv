@@ -195,9 +195,9 @@ module tb_board_path
              dut.mlayer, dut.u_engine.u_layers.img, dut.u_engine.want, dut.u_engine.ready,
              dut.win_credits, dut.u_engine.busy, dut.u_engine.img_adv, dut.u_engine.desc_vld);
     $display("NOTE BOARD_PATH seq: running %b busy %b done %b kb %0d n0 %0d m %0d ans_v %b last_pend %b closings %0d writes %0d",
-             dut.u_engine.u_seq.running, dut.u_engine.u_seq.busy, dut.u_engine.u_seq.done, dut.u_engine.u_seq.kb,
-             dut.u_engine.u_seq.n0, dut.u_engine.u_seq.m, dut.u_engine.u_seq.ans_v,
-             dut.u_engine.u_seq.last_pend[AW], n_close, n_we);
+             dut.u_engine.u_core.u_seq.running, dut.u_engine.u_core.u_seq.busy, dut.u_engine.u_core.u_seq.done, dut.u_engine.u_core.u_seq.kb,
+             dut.u_engine.u_core.u_seq.n0, dut.u_engine.u_core.u_seq.m, dut.u_engine.u_core.u_seq.ans_v,
+             dut.u_engine.u_core.u_seq.last_pend[AW], n_close, n_we);
     $display("NOTE BOARD_PATH boundary: quiet %b ro_flush %0d enc_pend %b enc_hold %b ro_busy %b enc_running %b col_groups %0d",
              dut.quiet_w, dut.ro_flush, dut.enc_pend_w, dut.enc_hold, dut.ro_busy, dut.u_engine.enc_running,
              dut.u_engine.col_groups);

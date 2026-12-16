@@ -612,35 +612,26 @@ module fwd_engine
 
     // THE FORWARD WALK, WITH THE FORWARD STRIDES. This engine's own runs are the forward pass; the training mode is what
     // supplies the swapped pair, and a tied zero here means the inference path is unchanged bit for bit.
-    forward_seq #(.LANES(LANES), .AW(AW)) u_seq (
-        .clk(clk), .clr(clr), .start(run_start), .kb_count(r_kb), .n_count(r_n), .m_count(r_m),
-        .ac_base(ac_base_eff), .wc_base(r_wc_base), .rd_en(seq_rd_en),
-        .w_swap(1'b0), .w_nst_in('0), .st_mode(1'b0), .ac_blk_st('0), .ac_row_st('0),
-        .w_blk_st('0), .w_col_st('0), .ac_grp_st('0), .w_grp_st('0),   // the inference path walks the forward strides
-        .rd_addr_a(seq_rd_addr_a), .rd_addr_w(seq_rd_addr_w),
-        .rd_block_a(rd_block_a), .rd_scale_a(rd_scale_a),
-        .rd_block_w(rd_block_w), .rd_scale_w(rd_scale_w),
-        .lane_clr(lane_clr), .lane_valid(lane_valid), .lane_last(lane_last),
-        .ia(ia), .iw(iw), .sc_a(sc_a), .sc_w(sc_w), .acc_last(acc_last),
-        // THE BASE THAT IS CORRECT ON THE STARTING EDGE, and not the register that copies it. `acc_write_base` is written
-        // ON the start edge, so a sequencer that latched the live wire there latched the PREVIOUS image's base: measured
-        // in `tb_fwd_engine`, the second image wrote up to word five where twenty one was due. `acc_img_off` is already
-        // the running image's region on that edge, which is fault 46's rule satisfied by construction and not by a mux.
-        .acc_we(acc_we), .acc_addr(acc_addr), .acc_base(acc_img_off[slot]),
-        .busy(busy), .done(seq_done), .fires(fires), .phase(phase));
-
-    lane_array #(.FMT(FMT), .LANES(LANES)) u_lanes (
-        .clk(clk), .clr(lane_clr), .in_valid(lane_valid), .in_last(lane_last), .ia(ia), .iw(iw),
-        .sc_a(sc_a), .sc_w(sc_w), .p_exp(p_exp_now), .acc(acc), .ovf(ovf), .nan(nan), .acc_valid(acc_valid),
-        .acc_last(acc_last));
-
-    // ------------------------------------------------------------------ the accumulator store and the bias
+    // the accumulator and bias stores' answer buses
     logic signed [ACC_W-1:0] acc_rd[LANES];
     logic signed [ACC_W-1:0] bias_rd[LANES];
 
-    acc_store #(.AW(AW), .LANES(LANES), .DEPTH(ACC_DEPTH)) u_acc (
-        .clk(clk), .wr_en(acc_we), .wr_addr(acc_addr), .wr_data(acc), .rd_en(o_req), .rd_addr(o_addr),
-        .rd_data(acc_rd));
+    // THE HEART: ONE engine_core. The forward walk uses the 1-D blocking (`st_mode = 0`), the same instance the
+    // training sequencer drives with the 16x16 tiled blocking.
+    engine_core #(.FMT(FMT), .LANES(LANES), .AW(AW), .ACC_DEPTH(ACC_DEPTH)) u_core (
+        .clk(clk), .clr(clr), .start(run_start), .kb_count(r_kb), .n_count(r_n), .m_count(r_m),
+        .ac_base(ac_base_eff), .wc_base(r_wc_base),
+        .w_swap(1'b0), .w_nst_in('0), .st_mode(1'b0),
+        .ac_blk_st('0), .ac_row_st('0), .w_blk_st('0), .w_col_st('0), .ac_grp_st('0), .w_grp_st('0),
+        .acc_base(acc_img_off[slot]), .p_exp(p_exp_now),
+        .rd_en(seq_rd_en), .rd_addr_a(seq_rd_addr_a), .rd_addr_w(seq_rd_addr_w),
+        .rd_block_a(rd_block_a), .rd_scale_a(rd_scale_a),
+        .rd_block_w(rd_block_w), .rd_scale_w(rd_scale_w),
+        .lane_clr(lane_clr), .lane_valid(lane_valid), .lane_last(lane_last),
+        .ia(ia), .iw(iw), .sc_a(sc_a), .sc_w(sc_w),
+        .acc(acc), .ovf(ovf), .nan(nan), .acc_valid(acc_valid), .acc_we(acc_we), .acc_addr(acc_addr),
+        .as_rd_en(o_req), .as_rd_addr(o_addr), .as_rd_data(acc_rd),
+        .busy(busy), .done(seq_done), .fires(fires), .phase(phase));
 
     // THIS LAYER'S BIAS STARTS AT ITS OWN BASE. One store holds the bias of every layer, one after another, because the
     // processing system writes them all once and then leaves. The read address is the store word the read out is on plus

@@ -51,6 +51,15 @@ module engine_core
     input  payload_t                 rd_block_w[LANES][BLOCK],
     input  scale_t                   rd_scale_w[LANES],
 
+    // ---- the fire tap (counting and debug taps read these)
+    output logic                     lane_clr,
+    output logic                     lane_valid,
+    output logic                     lane_last,
+    output payload_t                 ia[LANES][BLOCK],
+    output payload_t                 iw[LANES][BLOCK],
+    output scale_t                   sc_a[LANES],
+    output scale_t                   sc_w[LANES],
+
     // ---- the lanes' answer tap (the collector or the answer store uses it)
     output logic signed [ACC_W-1:0]  acc[LANES],
     output logic                     ovf[LANES],
@@ -70,11 +79,7 @@ module engine_core
     output logic [2:0]               phase
 );
 
-    logic                     lane_clr, lane_valid, lane_last, acc_last;
-    payload_t                 ia[LANES][BLOCK];
-    payload_t                 iw[LANES][BLOCK];
-    scale_t                   sc_a[LANES];
-    scale_t                   sc_w[LANES];
+    logic                     acc_last;
 
     forward_seq #(.LANES(LANES), .AW(AW)) u_seq (
         .clk(clk), .clr(clr), .start(start),
