@@ -9667,3 +9667,41 @@ for `win_valid` on its data clock so the slower answer costs clocks and not corr
    next LUT reduction.
 3. **BRAM 122 of 140 (87 %).** Under-20 % needs NT to fall (512 is 8 layers' worth of headroom for one layer's ~200)
    and the bank copies to go.
+
+## 5.170 train_top SYNTHESISES: 409,642 LUT / 680,717 FF -> 24,461 LUT / 25,519 FF, 2026-12-09
+
+### The crash was `ans_store`
+
+`SYN AREA train_top lut 24461 ff 25519 dsp 0 bram 128` — **SYN DONE**, and it now takes minutes and not 47. The Access
+Violation was `ans_store`: one word per image, the column read as sixteen parallel reads of sixteen different words, the
+write as four part-select writes per clock. Same disease as `grad_window`. Rewritten as one **768-bit column word** per
+(block, feature): 512 words = 11 RAMB36, the write serialised four clocks per take (`ready` low), the take accepted by
+`grad_rec` and the window on ONE fire (`da_fire = take && da_rdy && an_rdy`) — a held take was accepted twice otherwise.
+
+`SYN AREA ans_store lut 989 ff 239 dsp 0 bram 11`.
+
+### The whole journey to this number
+
+| stage | lut | ff | bram |
+| :--- | ---: | ---: | ---: |
+| first `train_top` | 904,467 | 1,336,581 | 3 |
+| the store's five flat copies (5.145) | 409,642 | 680,717 | 113 |
+| `grad_window` one record per word (5.169) | — | — | — |
+| **now** | **24,461** | **25,519** | **128** |
+
+### Against the 20 % rule (10,640 LUT / 21,280 FF / 28 BRAM)
+
+| resource | now | target | ratio |
+| :--- | ---: | ---: | ---: |
+| LUT | 24,461 | 10,640 | 2.3x |
+| FF | 25,519 | 21,280 | 1.2x |
+| BRAM | 128 | 28 | 4.6x |
+| DSP | 0 | 0 | met |
+
+**83 benches, 0 FAIL, GATES DONE.**
+
+### The next fight is the store's copies
+
+128 BRAM of 140: five flat copies (75), the row bank copy (15), flat scales and the rest. Under 28 BRAM means NT drops
+from 512 (a layer's two encodes use about 140 addresses, and for the 784-wide layer 196) and the copies merge. The LUT
+is mostly `tile_bank16`'s 16-way 64-bit muxes.
