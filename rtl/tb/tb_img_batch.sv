@@ -314,11 +314,11 @@ module tb_img_batch;
       guard++;
       if (guard > 4000000) begin
         $display("FAIL IMG_BATCH: done never arrived, img_cnt %0d, ro_sent %0d, mlayer %0d, busy %0b",
-                 dut.img_cnt, ro_sent, mlayer, busy);
+                 dut.u_shell.img_cnt, ro_sent, mlayer, busy);
         // ONE VALUE PER ARGUMENT AND NO UNPACKED ARRAY: `%0d` on an array is fault 56's shape and prints nothing useful.
         $display("FAIL IMG_BATCH: loop state %0d and %0d n_img %0d img %0d want %0b img_adv %0b",
-                 dut.u_layers.st[0], dut.u_layers.st[1], dut.u_layers.n_img, dut.u_layers.img, dut.u_layers.want,
-                 dut.u_layers.img_adv);
+                 dut.u_shell.u_layers.st[0], dut.u_shell.u_layers.st[1], dut.u_shell.u_layers.n_img, dut.u_shell.u_layers.img, dut.u_shell.u_layers.want,
+                 dut.u_shell.u_layers.img_adv);
         $display("FAIL IMG_BATCH: quiet %0b ro_flush %0d enc_pend %0b enc_hold %0b run_done %0b last %0b",
                  quiet, ro_flush, enc_pend_w, enc_hold_w, run_done, e_last);
         $fatal(1, "IMG_BATCH: the run never finished");
@@ -331,7 +331,7 @@ module tb_img_batch;
     $display("NOTE IMG_BATCH layer %0d, kb %0d n %0d m %0d ac %0d wc %0d stride %0d point %0d, win_blk %0d",
              mlayer, e_kb, e_n, e_m, e_ac, e_wc, e_acc_words, e_p_exp, 1);
     $display("NOTE IMG_BATCH raw_acc %0d, fires32 %0d, ro_sent %0d, img_cnt %0d, layer_img %0d",
-             raw_acc, fires32, ro_sent, dut.img_cnt, dut.u_layers.img);
+             raw_acc, fires32, ro_sent, dut.u_shell.img_cnt, dut.u_shell.u_layers.img);
     for (int w = 0; w < 6; w++) $display("NOTE IMG_BATCH word %0d is %0d", w, int'(cap[w]));
     // AND WHAT THE MEMORY REALLY HOLDS, for the activation block of image zero and for a weight block.
     @(negedge clk);
@@ -359,9 +359,9 @@ module tb_img_batch;
     $display("NOTE IMG_BATCH idle %0.1f clocks per image: of it no request %0.1f, ring wait %0.1f, walk %0.1f, arithmetic %0.1f",
              real'(idle_w) / real'(IMGS), real'(noreq_w) / real'(IMGS), real'(wait_w) / real'(IMGS),
              real'(ro_clocks_busy) / real'(IMGS), real'(fires32) / real'(IMGS));
-    chk("the engine's image counter", int'(dut.img_cnt), IMGS);
+    chk("the engine's image counter", int'(dut.u_shell.img_cnt), IMGS);
     chk("words the stream sent", int'(ro_sent), int'(IMGS * NOUT));
-    chk("images the layer loop ran", int'(dut.u_layers.img), IMGS - 1);
+    chk("images the layer loop ran", int'(dut.u_shell.u_layers.img), IMGS - 1);
     chk("fires, one per block pair per image", int'(fires32), int'(IMGS * KB));
 
     n_words = cap_cnt;

@@ -65,6 +65,28 @@ module stage_seq
     input  logic [BLOCK-1:0]          blk_msk,
     output logic                      fw_take,
     output logic signed [GW-1:0]      fw_acc[LANES],
+    // THE STREAMING SHELL'S HAND ON THE SAME ENGINE:
+    //   `fwd_acc_base`  where this run's answers go in the accumulator store (the shell's image region)
+    //   `fwd_ext_rd`    1: the parent owns the answer read port (out_stream reads it while the engine is idle)
+    //   `ext_rd_en/addr/data`  that read port
+    //   `dbg_en/dbg_addr/dbg_word`  host peek at one store block, borrowed from the flat read port when idle
+    //   the rest are taps from the one engine for the register file's counters
+    input  logic [14:0]               fwd_acc_base,
+    input  logic                      fwd_ext_rd,
+    input  logic                      ext_rd_en,
+    input  logic [14:0]               ext_rd_addr,
+    output logic signed [GW-1:0]      ext_rd_data[LANES],
+    input  logic                      dbg_en,
+    input  logic [14:0]               dbg_addr,
+    output logic [71:0]               dbg_word,
+    output logic                      dbg_lane_valid,
+    output logic                      dbg_acc_we,
+    output logic [14:0]               dbg_acc_addr,
+    output logic signed [GW-1:0]      dbg_acc0,
+    output logic [31:0]               dbg_first_fire,
+    output logic [7:0]                dbg_fires,
+    output logic [2:0]                dbg_phase,
+    output logic                      walk_busy,
 
     // THE WINDOW HANDOFF
     output logic                      win_req,
@@ -177,6 +199,12 @@ module stage_seq
     logic [7:0]           dr_m, dr_n0, dr_rows, dr_cols;
 
     logic        mode_w, busy_seen, fwd_mode_q;
+    // THE FORWARD RUN'S PARAMETERS ARE LATCHED AT THE START EDGE. The shell's descriptor can move at a layer boundary
+    // and the walk reads these for its whole length; latching at `start` makes every field a fact of the run.
+    logic [7:0]        lkb, ln, lm;
+    logic [FAW-1:0]    lac, lwc, laccb;
+    logic              lext;
+    logic signed [8:0] lp;
     logic [31:0] clk_q;
     logic [31:0] t_a, t_z, t_w;
 
@@ -241,6 +269,11 @@ module stage_seq
         end
     end
 
+    logic            fl_en_w;
+    logic [TAW+3:0]  fl_addr_w;
+    assign fl_en_w   = dbg_en | fs_rd_en;
+    assign fl_addr_w = dbg_en ? (TAW+4)'(dbg_addr) : (TAW+4)'(fs_rd_a);
+
     tile_bank16 #(.NT(NT), .TAW(TAW), .FEEDER(1'b0)) u_store (
         .clk(clk), .clr(clr),
         .wr_en(st_wr_en), .wr_tile(st_wr_tile), .wr_bank(st_wr_bank), .wr_block(st_wr_block), .wr_msk(st_wr_msk),
@@ -251,8 +284,9 @@ module stage_seq
         .col_block(col_block), .col_scale(col_scale), .col_valid(col_valid),
         .quad_en(1'b0), .quad_tile('0), .quad_bank('{4'd0, 4'd0, 4'd0, 4'd0}),
         .quad_vec(quad_vec), .quad_scale(quad_scale), .quad_valid(quad_valid),
-        // THE JOIN: the walker reads the store five blocks at a time through this port.
-        .fl_en(fs_rd_en), .fl_addr_a((TAW+4)'(fs_rd_a)),
+        // THE JOIN: the walker reads the store five blocks at a time through this port. The host's debug peek borrows it
+        // when the walker is idle (a debug read between runs, never during one).
+        .fl_en(fl_en_w), .fl_addr_a(fl_addr_w),
         .fl_addr_w('{(TAW+4)'(fs_rd_w[0]), (TAW+4)'(fs_rd_w[1]), (TAW+4)'(fs_rd_w[2]), (TAW+4)'(fs_rd_w[3])}),
         .fl_blk_a(fs_blk_a), .fl_sc_a(fs_sc_a), .fl_blk_w(fs_blk_w), .fl_sc_w(fs_sc_w));
 
@@ -260,8 +294,8 @@ module stage_seq
     always_comb begin
         if (fwd_mode_q) begin
             // THE FORWARD PASS: 1-D blocks of sixteen along K, the inference path's own addressing.
-            fs_p = fwd_p; dg_m = fwd_m; fs_n = fwd_n; fs_kb = fwd_kb;
-            fs_ac_base = FAW'(fwd_ac_base); fs_wc_base = FAW'(fwd_wc_base);
+            fs_p = lp; dg_m = lm; fs_n = ln; fs_kb = lkb;
+            fs_ac_base = lac; fs_wc_base = lwc;
             fs_ka = '0; fs_kw = '0;
         end else if (mode_w) begin
             fs_p = p_g_dw; dg_m = 8'(n_feat); fs_n = 8'(n_cls);  fs_kb = 8'(nb_a);
@@ -296,10 +330,12 @@ module stage_seq
         .st_mode(!fwd_mode_q), .ac_blk_st(fwd_mode_q ? '0 : FAW'(16) * fs_ka), .ac_row_st('0),
         .w_blk_st(fwd_mode_q ? '0 : FAW'(16) * fs_kw), .w_col_st(fwd_mode_q ? '0 : FAW'(1)),
         .ac_grp_st(fwd_mode_q ? '0 : FAW'(16)), .w_grp_st(fwd_mode_q ? '0 : FAW'(16)),
-        .acc_base('0), .p_exp(fs_p),
+        .acc_base(fwd_mode_q ? laccb : '0), .p_exp(fs_p),
         .rd_en(fs_rd_en), .rd_addr_a(fs_rd_a), .rd_addr_w(fs_rd_w),
         .rd_block_a(fs_blk_a), .rd_scale_a(fs_sc_a),
         .rd_block_w(fs_blk_w), .rd_scale_w(fs_sc_w),
+        .lane_clr(fs_lane_clr), .lane_valid(fs_lane_valid), .lane_last(fs_lane_last),
+        .ia(fs_ia), .iw(fs_iw), .sc_a(fs_sca), .sc_w(fs_scw),
         .acc(as_wdata), .ovf(), .nan(), .acc_valid(), .acc_we(fs_acc_we), .acc_addr(fs_acc_addr),
         .as_rd_en(as_rd_en), .as_rd_addr(as_rd_addr), .as_rd_data(as_rdata),
         .busy(fs_busy), .done(fs_done), .fires(fs_fires), .phase(fs_phase));
@@ -311,8 +347,11 @@ module stage_seq
     logic              dr_v, dr_last_q;
     logic              dr_acc;
     assign dr_acc     = dr_v && !hold;
-    assign as_rd_en   = dr_on && (!dr_v || dr_acc);
-    assign as_rd_addr = dr_word;
+    // TWO OWNERS BY MODE: the internal drain (block-load forward mode, dW, dA) and the streaming shell's read out.
+    logic as_rd_ext;
+    assign as_rd_ext  = fwd_mode_q && lext;
+    assign as_rd_en   = as_rd_ext ? ext_rd_en   : (dr_on && (!dr_v || dr_acc));
+    assign as_rd_addr = as_rd_ext ? FAW'(ext_rd_addr) : dr_word;
 
     // THE ANSWER IS ONE CLOCK BEHIND THE REQUEST, so the take and its addresses are registered beside the read enable.
     // Announcing the take on the request clock handed the recorder the PREVIOUS word — nought for the first one, and every
@@ -321,7 +360,7 @@ module stage_seq
 
     assign dw_take = dr_v && mode_w && !fwd_mode_q;
     assign da_take = dr_v && !mode_w && !fwd_mode_q;
-    assign fw_take = dr_v && fwd_mode_q;
+    assign fw_take = dr_v && fwd_mode_q && !hold;
     assign dw_m    = {8'd0, dr_m_q};
     assign dw_n0   = {8'd0, dr_n0_q};
     assign da_m    = {8'd0, dr_m_q};
@@ -329,15 +368,16 @@ module stage_seq
 
     always_comb begin
         for (int l = 0; l < LANES; l++) begin
-            dw_acc[l] = as_rdata[l];
-            da_acc[l] = as_rdata[l];
-            fw_acc[l] = as_rdata[l];
+            dw_acc[l]    = as_rdata[l];
+            da_acc[l]    = as_rdata[l];
+            fw_acc[l]    = as_rdata[l];
+            ext_rd_data[l] = as_rdata[l];
         end
     end
 
     always_comb begin
-        dr_rows = fwd_mode_q ? fwd_m : (mode_w ? 8'(n_feat) : 8'(n_img));
-        dr_cols = fwd_mode_q ? fwd_n : fs_n;
+        dr_rows = fwd_mode_q ? lm : (mode_w ? 8'(n_feat) : 8'(n_img));
+        dr_cols = fwd_mode_q ? ln : fs_n;
     end
 
     always_ff @(posedge clk) begin
@@ -419,6 +459,7 @@ module stage_seq
             dr_kick    <= 1'b0;
             dr_go      <= 1'b0;
             fwd_mode_q <= 1'b0;
+            lkb <= '0; ln <= '0; lm <= '0; lac <= '0; lwc <= '0; laccb <= '0; lp <= '0; lext <= 1'b0;
             t_a        <= '0;
             t_z        <= '0;
             t_w        <= '0;
@@ -430,6 +471,16 @@ module stage_seq
                 S_IDLE: if (start) begin
                     rb_on <= 1'b0; enc_sel <= 2'd0;
                     fwd_mode_q <= fwd_mode;
+                    if (fwd_mode) begin
+                        lkb   <= fwd_kb;
+                        ln    <= fwd_n;
+                        lm    <= fwd_m;
+                        lac   <= FAW'(fwd_ac_base);
+                        lwc   <= FAW'(fwd_wc_base);
+                        lp    <= fwd_p;
+                        laccb <= FAW'(fwd_acc_base);
+                        lext  <= fwd_ext_rd;
+                    end
                     st <= fwd_mode ? S_FWD : S_ASK_A;
                 end
 
@@ -442,7 +493,7 @@ module stage_seq
                 S_FWD_W: begin
                     fs_start  <= 1'b0;
                     busy_seen <= busy_seen || fs_busy;
-                    if (fs_done && (busy_seen || fs_busy)) st <= S_FWD_D;
+                    if (fs_done && (busy_seen || fs_busy)) st <= lext ? S_DONE : S_FWD_D;
                 end
                 S_FWD_D: begin
                     dr_start <= !dr_on && !dr_start && !dr_go;
@@ -529,6 +580,44 @@ module stage_seq
                 S_DONE: st <= S_IDLE;
                 default: st <= S_IDLE;
             endcase
+        end
+    end
+
+    // ------------------------------------------------------------------ the taps the register file reads
+    // ALL OF THEM ARE THE ONE ENGINE'S OWN WIRES. Nothing here is a copy of the arithmetic.
+    assign walk_busy      = fs_busy;
+    assign dbg_lane_valid = fs_lane_valid;
+    assign dbg_acc_we     = fs_acc_we;
+    assign dbg_acc_addr   = FAW'(fs_acc_addr);
+    assign dbg_acc0       = as_wdata[0];
+    assign dbg_fires      = fs_fires;
+    assign dbg_phase      = fs_phase;
+
+    // THE HOST'S STORE PEEK, packed exactly as the store's record word: bits 7:0 the scale, then sixteen four-bit
+    // payload codes from bit 8 upward (one clock after `dbg_en`).
+    logic dbg_d;
+    always_ff @(posedge clk) begin
+        if (clr) begin
+            dbg_d    <= 1'b0;
+            dbg_word <= '0;
+        end else begin
+            dbg_d <= dbg_en;
+            if (dbg_d) begin
+                dbg_word[7:0] <= fs_sc_a;
+                for (int i = 0; i < BLOCK; i++) dbg_word[8 + 4*i +: 4] <= fs_blk_a[i];
+            end
+        end
+    end
+
+    // WHAT THE LANE SAW ON THE FIRST FIRE (the scale codes and the first payload code of each block, lane zero).
+    logic ff_done_q;
+    always_ff @(posedge clk) begin
+        if (clr) begin
+            ff_done_q      <= 1'b0;
+            dbg_first_fire <= '0;
+        end else if (fs_lane_valid && !ff_done_q) begin
+            dbg_first_fire <= {8'd0, fs_sca[0], fs_scw[0], fs_ia[0][0], fs_iw[0][0]};
+            ff_done_q      <= 1'b1;
         end
     end
 

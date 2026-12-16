@@ -9903,3 +9903,60 @@ Subset gate: `train_top` 7, `stage_seq` 8968, `stage_fwd` 1538, `engine_top` 154
 `fwd_top`/`fwd_engine` still exist as the streaming inference wrapper (AXI regs, descriptor RAM, `axis_block_asm`,
 `out_stream`, bias, relu, the encoder feedback loop). Moving that streaming front end onto `engine_top`'s forward mode
 (block load from the stream, bias+relu, answer stream, layer loop) is what allows `fwd_top`/`fwd_engine` to be deleted.
+
+## 5.178 THE STREAMING FRONT END GOES ON THE ONE ENGINE: fwd_shell, engine_top, 2026-12-09
+
+Dzemo's rule: *a single instance of the inference engine, with the additional mechanisms that enable training.* After
+5.177 the forward PASS ran on the training engine, but the streaming path (the board's path) still had its own
+`fwd_engine` wrapper around its own `engine_core` instance. This section moves the streaming front end onto the one
+engine.
+
+### The layering now
+
+```
+engine_top                          THE top: streaming inference AND training on ONE instance
+ ├─ axil_regs, desc_ram, run_sel    the host's inference register file (addresses below 0x100)
+ ├─ axis_block_asm, out_stream      AXI-Stream in / out
+ ├─ fwd_shell (u_engine)            the streaming shell: stream loader, layer loop, bias store, way out, read-out
+ │                                  join, encoder feedback. NO walker, NO lane, NO store.
+ └─ train_top (u_train)             the training mechanisms
+     └─ train_step → stage_seq      ONE engine_core (one forward_seq + one lane_array + one acc_store) and ONE
+                                   tile_bank16 store
+```
+
+- **`fwd_shell`** is the old `fwd_engine` body minus `engine_core` and minus `tile_mem_bank4`. It drives the engine's
+  forward pass through a port group: `eng_start, eng_kb/n/m, eng_ac_base, eng_wc_base, eng_acc_base, eng_p_exp` out;
+  `eng_busy, eng_done, eng_walk_busy` in; the answer read port `eng_rd_en/addr/data`; the store write port
+  `st_we/st_addr/st_block/st_scale`; the engine taps (`tap_*`).
+- **`stage_seq` forward mode grew the shell's socket**:
+  - the walk's parameters are LATCHED on the `start` edge (`lkb/ln/lm/lac/lwc/lp/laccb/lext`) — the shell's descriptor can
+    move at a layer boundary, and now every field is a fact of the run;
+  - `fwd_acc_base` feeds `engine_core.acc_base` (the image's accumulator region);
+  - `fwd_ext_rd = 1` skips the internal drain (`S_FWD_W → S_DONE`) and hands the accumulator read port to the parent
+    (`ext_rd_en/addr/data`, the mux `as_rd_ext = fwd_mode_q && lext`); `fwd_ext_rd = 0` keeps the block-load drain
+    (`fw_take/fw_acc`) that `tb_stage_fwd` exercises;
+  - `dbg_en/dbg_addr/dbg_word` borrows the store's flat read port when the walker is idle (the host peek, 72-bit word);
+  - the register-file taps: `dbg_lane_valid, dbg_acc_we, dbg_acc_addr, dbg_acc0, dbg_first_fire, dbg_fires, dbg_phase,
+    walk_busy`.
+- **`train_step`/`train_top`** pass that socket straight through.
+- **`fwd_engine.sv`** is now a thin wrapper: `fwd_shell` + `train_top` (training ports tied off, `start` low). It keeps
+  the old port list so the streaming benches (`tb_fwd_engine` 64, `tb_fwd_model` 37, `tb_img_batch` 1309,
+  `tb_ro_join` 25) drive the shipped shell and the one engine with no AXI master. It adds no engine instance of its own.
+- **`engine_top`** merges the two host paths on the 9-bit AXI-Lite address: bit 8 = 1 is the training window
+  (`tr_regs` + records, `train_top.start/mode`), bit 8 = 0 is the inference register file (`axil_regs`). The stream
+  in/out ports are the inference path; the training path is the window.
+- `fwd_top` and `fwd_top_bd` still exist for the current board build script; they are the old front end around
+  `fwd_engine` (which now contains the one engine). The BD must be switched to `engine_top` (+ a 9-bit address wrapper).
+
+### Measured
+
+- **`tb_board_path` on `engine_top`**: 16 images of the 3-layer model, 96 beats out, 1 last beat, highest accumulator
+  address 63, words exact. Arithmetic **881.0 clocks/image** (the walker, unchanged to the clock), ring wait 3.0,
+  encoder refusal 6.0, idle 264.6 (board build 99: 253.0) and no-request 258.6 (board: 248.0): the difference is
+  **≈ 3.9 clocks per run** — the pipeline between shell and sequencer (`S_IDLE→S_FWD→fs_start→S_DONE→run_done`) over
+  3 layers = 11.6 clocks/image. It is correctness-neutral; it is recorded here as the price of the socket to remove if
+  the idle figures ever matter.
+- `tb_stage_fwd` 1538, `tb_stage_seq` 8968, `tb_train_top` 7, `tb_engine_top` 3 (training window on `engine_top`),
+  `tb_fwd_engine` 64, `tb_fwd_model` 37, `tb_img_batch` 1309, `tb_ro_join` 25 — all PASS.
+- Bug fixed in passing: `fw_take = dr_v && fwd_mode_q && !hold` (a held word was presented as taken twice if the drain
+  was ever back-pressured).

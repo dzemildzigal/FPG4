@@ -1,6 +1,7 @@
 `timescale 1ns/1ps
 
-// tb_engine_top: ONE engine - a forward pass on the engine's walker, then a training step through the AXI window.
+// tb_engine_top: the training window on engine_top, the ONE engine. The streaming forward pass on the same top is
+// tb_board_path's run.
 //
 // THIS IS THE BOARD RUN IN SIMULATION AND NOTHING ELSE. Every value that reaches the training engine comes through an AXI-Lite
 // write, exactly as the host will send it; the step starts from a control word; and the record words that come back are read
@@ -36,55 +37,32 @@ module tb_engine_top
     logic        train_busy, train_done;
     logic [31:0] train_clocks;
 
-    // forward-pass ports driven by this bench
-    logic                     fwd_start = 1'b0;
-    logic [7:0]               fwd_kb = '0, fwd_n = '0, fwd_m = '0;
-    logic [13:0]              fwd_ac_base = '0, fwd_wc_base = '0;
-    logic signed [8:0]        fwd_p = '0;
-    logic                     blk_we = 1'b0;
-    logic [13:0]              blk_addr = '0;
-    payload_t                 blk_data[16];
-    scale_t                   blk_scale = '0;
-    logic [15:0]              blk_msk = '0;
-    logic                     fw_take, fwd_busy, fwd_done;
-    logic signed [47:0]       fw_acc[4];
+    // the streams are idle in this bench: the training window is the path being proved here
+    logic        s_tvalid = 1'b0, s_tlast = 1'b0, s_tready;
+    logic [63:0] s_tdata = '0;
+    logic [7:0]  s_tkeep = 8'hff;
+    logic [31:0] axis_beats;
+    logic        axis_last_seen;
+    logic [63:0] m_tdata;
+    logic        m_tvalid, m_tlast;
+    logic        m_tready = 1'b1;
 
-    engine_top #(.NLAYER(NL), .NLW(1), .PW(PW), .RAW(32), .RECW(14), .AW(12), .DEPTH(4096), .LANES(4)) dut (
+    engine_top #(.NLAYER(NL), .NLW(1), .PW(PW), .RAW(32), .RECW(14), .AW(12), .LANES(4)) dut (
         .clk(clk), .clr(clr),
         .s_axil_awaddr(awaddr), .s_axil_awprot(awprot), .s_axil_awvalid(awvalid), .s_axil_awready(awready),
         .s_axil_wdata(wdata), .s_axil_wstrb(wstrb), .s_axil_wvalid(wvalid), .s_axil_wready(wready),
         .s_axil_bresp(bresp), .s_axil_bvalid(bvalid), .s_axil_bready(bready),
         .s_axil_araddr(araddr), .s_axil_arprot(arprot), .s_axil_arvalid(arvalid), .s_axil_arready(arready),
         .s_axil_rdata(rdata), .s_axil_rresp(rresp), .s_axil_rvalid(rvalid), .s_axil_rready(rready),
-        .fwd_start(fwd_start), .fwd_kb(fwd_kb), .fwd_n(fwd_n), .fwd_m(fwd_m),
-        .fwd_ac_base(fwd_ac_base), .fwd_wc_base(fwd_wc_base), .fwd_p(fwd_p),
-        .blk_we(blk_we), .blk_addr(blk_addr), .blk_data(blk_data), .blk_scale(blk_scale), .blk_msk(blk_msk),
-        .fw_take(fw_take), .fw_acc(fw_acc), .fwd_busy(fwd_busy), .fwd_done(fwd_done),
+        .s_axis_tdata(s_tdata), .s_axis_tvalid(s_tvalid), .s_axis_tready(s_tready),
+        .s_axis_tlast(s_tlast), .s_axis_tkeep(s_tkeep), .axis_beats(axis_beats), .axis_last_seen(axis_last_seen),
+        .m_axis_result_tdata(m_tdata), .m_axis_result_tvalid(m_tvalid), .m_axis_result_tready(m_tready),
+        .m_axis_result_tlast(m_tlast),
         .opt_w_done(opt_w_done), .opt_b_done(opt_b_done),
         .train_busy(train_busy), .train_done(train_done), .train_clocks(train_clocks));
 
     int checks = 0, fails = 0;
 
-    // ---- forward-pass capture on the same engine
-    int     fw_M = 0, fw_N = 0, fw_taken = 0;
-    longint fw_exp[128][16];
-    logic   fwd_done_seen = 1'b0;
-    always @(posedge clk) if (fwd_done) fwd_done_seen <= 1'b1;
-    always @(posedge clk) if (fw_take) begin
-        int mm, n0;
-        mm = fw_taken / (fw_N / 4);
-        n0 = (fw_taken % (fw_N / 4)) * 4;
-        for (int l = 0; l < 4; l++) begin
-            checks++;
-            if (fw_acc[l] !== 48'(fw_exp[mm][n0 + l])) begin
-                fails++;
-                if (fails <= 8) $display("FAIL: fwd m %0d n %0d got %0d want %0d", mm, n0+l, fw_acc[l], fw_exp[mm][n0+l]);
-            end
-        end
-        fw_taken++;
-    end
-
-    // ---- THE HOST'S WRITE: one address, one word, and the handshake is the bus's, not the bench's
     task automatic axi_wr(input logic [8:0] a, input logic [31:0] d);
         @(negedge clk);
         awaddr = a; awvalid = 1'b1; wdata = d; wvalid = 1'b1;
@@ -207,52 +185,8 @@ module tb_engine_top
         checks++;
         $display("NOTE window word 0 reads %0d", got);
 
-        // ---- THE FORWARD PASS on the SAME engine instance (1-D blocking, st_mode = 0)
-        begin
-            int fd2, kb2, dummy, vtmp, PEXP2, ACB2, WCB2;
-            fd2 = $fopen("tb/vec_fwd_walk.txt", "r");
-            if (fd2 == 0) begin fails++; $display("FAIL: no forward fixture"); end
-            else begin
-                dummy = $fscanf(fd2, "%d %d %d %d %d %d", fw_M, fw_N, kb2, PEXP2, ACB2, WCB2);
-                dummy = $fscanf(fd2, "%d %d", dummy, vtmp);
-                fwd_kb = 8'(kb2); fwd_n = 8'(fw_N); fwd_m = 8'(fw_M);
-                fwd_ac_base = 14'(ACB2); fwd_wc_base = 14'(WCB2); fwd_p = 9'(PEXP2);
-                for (int m = 0; m < fw_M; m++)
-                    for (int b = 0; b < kb2; b++) begin
-                        @(negedge clk);
-                        blk_we = 1'b1; blk_addr = 14'(ACB2 + m*kb2 + b);
-                        for (int i = 0; i < 16; i++) begin dummy = $fscanf(fd2, "%d", vtmp); blk_data[i] = payload_t'(vtmp); end
-                        dummy = $fscanf(fd2, "%d", vtmp); blk_scale = scale_t'(vtmp);
-                    end
-                for (int b = 0; b < kb2; b++)
-                    for (int n = 0; n < fw_N; n++) begin
-                        @(negedge clk);
-                        blk_we = 1'b1; blk_addr = 14'(WCB2 + b*fw_N + n);
-                        for (int i = 0; i < 16; i++) begin dummy = $fscanf(fd2, "%d", vtmp); blk_data[i] = payload_t'(vtmp); end
-                        dummy = $fscanf(fd2, "%d", vtmp); blk_scale = scale_t'(vtmp);
-                    end
-                @(negedge clk); blk_we = 1'b0;
-                @(negedge clk);
-                for (int m = 0; m < fw_M; m++)
-                    for (int n = 0; n < fw_N; n++) begin
-                        dummy = $fscanf(fd2, "%d", vtmp);
-                        fw_exp[m][n] = longint'(vtmp);
-                    end
-                $fclose(fd2);
-                @(negedge clk); fwd_done_seen = 1'b0; fwd_start = 1'b1;
-                @(negedge clk); fwd_start = 1'b0;
-                for (int t = 0; t < 200000 && !fwd_done_seen; t++) @(posedge clk);
-                repeat (5) @(posedge clk);
-                checks++;
-                if (!fwd_done_seen) begin fails++; $display("FAIL: the forward walk never finished"); end
-                checks++;
-                if (fw_taken != (fw_M * fw_N) / 4) begin fails++; $display("FAIL: fwd took %0d words want %0d", fw_taken, (fw_M*fw_N)/4); end
-                $display("NOTE forward pass on the same engine instance: %0d words", fw_taken);
-            end
-        end
-
         if (fails == 0)
-            $display(" PASS: engine_top the forward pass and a training step on ONE engine, %0d checks, 0 failures", checks);
+            $display(" PASS: engine_top the training window on the ONE engine, %0d checks, 0 failures", checks);
         else
             $display("FAIL: engine_top %0d checks, %0d failures", checks, fails);
         $finish;

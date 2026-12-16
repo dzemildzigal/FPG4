@@ -168,10 +168,10 @@ module tb_ro_join
   // EVERY WRITE THE ENCODER MAKES, WITH ITS ADDRESS. A block that lands at the wrong address is invisible in the answer
   // until the next layer reads a stale one, so the address is printed at the moment it lands.
   always @(posedge clk) begin
-    if (dut.enc_we)
+    if (dut.u_shell.enc_we)
       $display("NOTE %s ENC WRITE addr %0d latched %0d enc_base %0d idx %0d mlayer %0d desc_enc %0d scale %0d p0 %0d p15 %0d",
-               NAME, dut.tile_addr, dut.enc_addr_q, dut.enc_base, dut.enc_idx, mlayer, desc_q.enc_base,
-               dut.tile_scale, dut.tile_block[0], dut.tile_block[15]);
+               NAME, dut.u_shell.tile_addr, dut.u_shell.enc_addr_q, dut.u_shell.enc_base, dut.u_shell.enc_idx, mlayer, desc_q.enc_base,
+               dut.u_shell.tile_scale, dut.u_shell.tile_block[0], dut.u_shell.tile_block[15]);
   end
 
   // ------------------------------------------------------------------ what the way out produced, in order

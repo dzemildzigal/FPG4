@@ -85,6 +85,9 @@ module tb_train_top
     dut (
         .clk(clk), .clr(clr), .start(start), .mode(mode),
         .fwd_start(1'b0), .fwd_kb('0), .fwd_n('0), .fwd_m('0), .fwd_ac_base('0), .fwd_wc_base('0), .fwd_p('0),
+        .fwd_acc_base('0), .fwd_ext_rd(1'b0), .ext_rd_en(1'b0), .ext_rd_addr('0), .ext_rd_data(),
+        .dbg_en(1'b0), .dbg_addr('0), .dbg_word(), .dbg_lane_valid(), .dbg_acc_we(), .dbg_acc_addr(),
+        .dbg_acc0(), .dbg_first_fire(), .dbg_fires(), .dbg_phase(), .walk_busy(),
         .blk_we(1'b0), .blk_addr('0), .blk_data('{default:'0}), .blk_scale('0), .blk_msk('0),
         .fw_take(), .fw_acc(), .fwd_busy(), .fwd_done(),
         .p_a(p_a), .p_z(p_z), .p_w(p_w), .p_g_dw(p_g_dw), .p_g_da(p_g_da),

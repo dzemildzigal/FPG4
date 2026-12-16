@@ -78,12 +78,12 @@ module tb_fwd_engine
 
   // EVERY WRITE, ON THE RECORD. The address and the four lane values at the clock the write happens.
   logic signed [ACC_W-1:0] wr_snap[LANES] = '{default: '0};
-  always @(posedge clk) if (dut.acc_we) begin
-    for (int k = 0; k < LANES; k++) wr_snap[k] <= dut.acc[k];
+  always @(posedge clk) if (dut.u_train.u_step.u_stage.u_core.acc_we) begin
+    for (int k = 0; k < LANES; k++) wr_snap[k] <= dut.u_train.u_step.u_stage.u_core.acc[k];
   end
-  always @(negedge clk) if (dut.acc_we) begin
+  always @(negedge clk) if (dut.u_train.u_step.u_stage.u_core.acc_we) begin
     $display("NOTE %s WRITE addr %0d = %0d %0d %0d %0d at %0t",
-             NAME, dut.acc_addr, wr_snap[0], wr_snap[1], wr_snap[2], wr_snap[3], $time);
+             NAME, dut.u_train.u_step.u_stage.u_core.acc_addr, wr_snap[0], wr_snap[1], wr_snap[2], wr_snap[3], $time);
     $fflush();
   end
 
@@ -204,15 +204,15 @@ module tb_fwd_engine
 
   // TEMPORARY: every accumulator write and every hold, so a stall shows itself.
   always @(posedge clk) begin
-    if (dut.acc_we)
+    if (dut.u_train.u_step.u_stage.u_core.acc_we)
       $display("NOTE %s acc_we at %0t kb %0d n0 %0d m %0d last_pend %b addr %0d",
-               NAME, $time, dut.u_core.u_seq.kb, dut.u_core.u_seq.n0, dut.u_core.u_seq.m, dut.u_core.u_seq.last_pend,
-               dut.acc_addr);
-    if (dut.lane_valid)
+               NAME, $time, dut.u_train.u_step.u_stage.u_core.u_seq.kb, dut.u_train.u_step.u_stage.u_core.u_seq.n0, dut.u_train.u_step.u_stage.u_core.u_seq.m, dut.u_train.u_step.u_stage.u_core.u_seq.last_pend,
+               dut.u_train.u_step.u_stage.u_core.acc_addr);
+    if (dut.u_train.u_step.u_stage.u_core.lane_valid)
       $display("NOTE %s fire at %0t kb %0d n0 %0d m %0d | a0 %02x w0 %02x sca %02x scw %02x | acc %0d | rd_en %b addr_a %0d addr_w0 %0d",
-               NAME, $time, dut.u_core.u_seq.kb, dut.u_core.u_seq.n0, dut.u_core.u_seq.m,
-               dut.ia[0][0], dut.iw[0][0], dut.sc_a[0], dut.sc_w[0], dut.acc[0],
-               dut.seq_rd_en, dut.seq_rd_addr_a, dut.seq_rd_addr_w[0]);
+               NAME, $time, dut.u_train.u_step.u_stage.u_core.u_seq.kb, dut.u_train.u_step.u_stage.u_core.u_seq.n0, dut.u_train.u_step.u_stage.u_core.u_seq.m,
+               dut.u_train.u_step.u_stage.u_core.ia[0][0], dut.u_train.u_step.u_stage.u_core.iw[0][0], dut.u_train.u_step.u_stage.u_core.sc_a[0], dut.u_train.u_step.u_stage.u_core.sc_w[0], dut.u_train.u_step.u_stage.u_core.acc[0],
+               dut.u_train.u_step.u_stage.u_core.rd_en, dut.u_train.u_step.u_stage.u_core.rd_addr_a, dut.u_train.u_step.u_stage.u_core.rd_addr_w[0]);
   end
 
   // THE GLOBAL WATCHDOG. A testbench that waits on a handshake with no bound hangs instead of failing, and a hang
@@ -328,8 +328,8 @@ module tb_fwd_engine
         guard++;
         if (guard % 500 == 0 && guard < 3000)
           $display("NOTE %s guard %0d busy %b done %b kb %0d n0 %0d m %0d pend %b run %b acc_last %b fires %0d",
-                   NAME, guard, dut.busy, dut.done, dut.u_core.u_seq.kb, dut.u_core.u_seq.n0, dut.u_core.u_seq.m,
-                   dut.u_core.u_seq.last_pend, dut.u_core.u_seq.running, dut.acc_last, dut.fires);
+                   NAME, guard, dut.u_train.u_step.u_stage.u_core.busy, dut.u_train.u_step.u_stage.u_core.done, dut.u_train.u_step.u_stage.u_core.u_seq.kb, dut.u_train.u_step.u_stage.u_core.u_seq.n0, dut.u_train.u_step.u_stage.u_core.u_seq.m,
+                   dut.u_train.u_step.u_stage.u_core.u_seq.last_pend, dut.u_train.u_step.u_stage.u_core.u_seq.running, dut.u_train.u_step.u_stage.u_core.acc_last, dut.u_train.u_step.u_stage.u_core.fires);
         if (guard > 200000) $fatal(1, "%s: done never arrived", NAME);
       end
     end
@@ -552,12 +552,12 @@ module tb_fwd_engine
       // fail for the right reason on the wrong bench.
       repeat (4) @(negedge clk);
       checks += 2;
-      if (dut.enc_addr_q < base_try) begin
+      if (dut.u_shell.enc_addr_q < base_try) begin
         fails++;
-        $display("FAIL %s: the block landed at %0d, outside the four regions after %0d", NAME, dut.enc_addr_q, base_try);
+        $display("FAIL %s: the block landed at %0d, outside the four regions after %0d", NAME, dut.u_shell.enc_addr_q, base_try);
       end
-      $display("NOTE %s encoded block landed at %0d, the layer's base is %0d", NAME, dut.enc_addr_q, base_try);
-      dbg_addr = dut.enc_addr_q;
+      $display("NOTE %s encoded block landed at %0d, the layer's base is %0d", NAME, dut.u_shell.enc_addr_q, base_try);
+      dbg_addr = dut.u_shell.enc_addr_q;
       dbg_req  = 1'b1;
       @(negedge clk);
       dbg_req  = 1'b0;
@@ -574,7 +574,7 @@ module tb_fwd_engine
       // all produce X, and both sides of the comparison had it.
       if ($isunknown(got_word)) begin
         fails++;
-        $display("FAIL %s: the word at %0d is unknown, so the comparison proves nothing: %018h", NAME, dut.enc_addr_q, got_word);
+        $display("FAIL %s: the word at %0d is unknown, so the comparison proves nothing: %018h", NAME, dut.u_shell.enc_addr_q, got_word);
       end
       if ($isunknown(want_word)) begin
         fails++;

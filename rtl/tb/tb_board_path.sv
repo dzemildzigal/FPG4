@@ -10,7 +10,7 @@
 // it. A bench without it measures zero for it, and a green gate then says the design is understood while seventeen and a
 // half per cent of the run has never been run.
 //
-// WHAT IT IS. `fwd_top`, whole: the register file, the ring, the byte assembler, the engine and the walk. It is driven the
+// WHAT IT IS. `engine_top`, whole: the register file, the ring, the byte assembler, the engine and the walk. It is driven the
 // way `board/acc10k.py` drives the board and it reads the board's own files at run time, so it cannot drift from them.
 //
 // THE PATHS ARE ABSOLUTE because the simulator's working directory is not the one the gate starts in, and a relative path
@@ -55,7 +55,7 @@ module tb_board_path
   logic clr = 1'b1;
   always #5 clk = ~clk;
 
-  logic [7:0]  awaddr  = '0;
+  logic [8:0]  awaddr  = '0;
   logic        awvalid = 1'b0;
   logic        awready;
   logic [31:0] wdata   = '0;
@@ -64,7 +64,7 @@ module tb_board_path
   logic [1:0]  bresp;
   logic        bvalid;
   logic        bready  = 1'b1;
-  logic [7:0]  araddr  = '0;
+  logic [8:0]  araddr  = '0;
   logic        arvalid = 1'b0;
   logic        arready;
   logic [31:0] rdata;
@@ -85,7 +85,7 @@ module tb_board_path
   logic        m_tready = 1'b1;
   logic        m_tlast;
 
-  fwd_top #(.AW(AW), .DEPTH(DEPTH), .LANES(LANES)) dut (
+  engine_top #(.AW(AW), .LANES(LANES), .RECW(14)) dut (
       .clk(clk), .clr(clr),
       .s_axil_awaddr(awaddr), .s_axil_awprot(3'd0), .s_axil_awvalid(awvalid), .s_axil_awready(awready),
       .s_axil_wdata(wdata), .s_axil_wstrb(4'hF), .s_axil_wvalid(wvalid), .s_axil_wready(wready),
@@ -95,7 +95,9 @@ module tb_board_path
       .s_axis_tdata(s_tdata), .s_axis_tvalid(s_tvalid), .s_axis_tready(s_tready),
       .s_axis_tlast(s_tlast), .s_axis_tkeep(s_tkeep), .axis_beats(axis_beats), .axis_last_seen(axis_last_seen),
       .m_axis_result_tdata(m_tdata), .m_axis_result_tvalid(m_tvalid), .m_axis_result_tready(m_tready),
-      .m_axis_result_tlast(m_tlast)
+      .m_axis_result_tlast(m_tlast),
+      .opt_w_done(1'b0), .opt_b_done(1'b0),
+      .train_busy(), .train_done(), .train_clocks()
   );
 
   // ------------------------------------------------------------------ the bench's own counters
@@ -195,9 +197,9 @@ module tb_board_path
              dut.mlayer, dut.u_engine.u_layers.img, dut.u_engine.want, dut.u_engine.ready,
              dut.win_credits, dut.u_engine.busy, dut.u_engine.img_adv, dut.u_engine.desc_vld);
     $display("NOTE BOARD_PATH seq: running %b busy %b done %b kb %0d n0 %0d m %0d ans_v %b last_pend %b closings %0d writes %0d",
-             dut.u_engine.u_core.u_seq.running, dut.u_engine.u_core.u_seq.busy, dut.u_engine.u_core.u_seq.done, dut.u_engine.u_core.u_seq.kb,
-             dut.u_engine.u_core.u_seq.n0, dut.u_engine.u_core.u_seq.m, dut.u_engine.u_core.u_seq.ans_v,
-             dut.u_engine.u_core.u_seq.last_pend[AW], n_close, n_we);
+             dut.u_train.u_step.u_stage.u_core.u_seq.running, dut.u_train.u_step.u_stage.u_core.u_seq.busy, dut.u_train.u_step.u_stage.u_core.u_seq.done, dut.u_train.u_step.u_stage.u_core.u_seq.kb,
+             dut.u_train.u_step.u_stage.u_core.u_seq.n0, dut.u_train.u_step.u_stage.u_core.u_seq.m, dut.u_train.u_step.u_stage.u_core.u_seq.ans_v,
+             dut.u_train.u_step.u_stage.u_core.u_seq.last_pend[AW], n_close, n_we);
     $display("NOTE BOARD_PATH boundary: quiet %b ro_flush %0d enc_pend %b enc_hold %b ro_busy %b enc_running %b col_groups %0d",
              dut.quiet_w, dut.ro_flush, dut.enc_pend_w, dut.enc_hold, dut.ro_busy, dut.u_engine.enc_running,
              dut.u_engine.col_groups);
