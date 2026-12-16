@@ -10276,3 +10276,61 @@ exist; the gate stopped on the missing design unit after the first 13.
 
 NEXT: break the `im_reg -> slot -> w_p_exp -> scale_q` path (WNS -1.170), then area toward < 20 % (currently 34.36 % LUT,
 53.93 % BRAM, 16.45 % FF).
+
+## 5.186 TIMING CLOSED: WNS +0.243 ns, 0 FAILING ENDPOINTS; BITSTREAM 6 STILL 120,000 OF 120,000, 2026-12-16
+
+**Build 5** (tree `99674f9`, the `pick_q` fix only): 18,357 LUT / 17,509 FF / 75.5 BRAM / 0 DSP, WNS -0.626 ns,
+TNS -5.410, 57 failing endpoints (down from 467). Two paths were left:
+1. `u_layers/n_img_reg -> stride add -> nx_im[0] <= nx_im[1] -> pick_q` (15 levels, -0.626 ns): the next-state
+   comparator I added in build 5.
+2. `u_stage/st_reg[0] -> (train_top fwd_busy) sh_busy -> ready -> run_start (ack) -> slot -> w_mask/w_ac_base array
+   read -> col_in -> mag48 carry chain -> collector shelf` (19-20 levels, -0.347 ns). The ack term in `slot` was the
+   head of that path and the datapath was static behind it.
+
+**The fix (build 6, tree `bca1ce9`)**:
+- `layer_seq`: the order of the two contexts is one registered bit `older_q`, not a 16-bit compare. The contexts start
+  one image apart (0 and 1) and each advances by the same stride, one at a time, so the older context is the one
+  that did not advance last: `older_q` toggles on an advance, resets on `start`. `nx_pick` is computed from
+  `nx_st`/`nx_older` only, and `pick_q` is registered beside `st`. A context with no other offering is picked
+  regardless of `older_q` (the rule is the original one with `(im[0] <= im[1])` replaced by `older_q == 0`).
+- `layer_seq` new output `ctx_q` = `sel_q`. `fwd_shell` reads every per-run array (`w_p_exp`, `w_mask`, `w_rq_mode`,
+  `w_ac_base`, `w_relu`, `w_enc_en`, `w_enc_up`, `w_bias_base`) at `ctx_q`, which equals `slot` on every clock except the
+  ack clock. `slot` stays for the freeze writes and the start-clock latches (`ac_base_eff`'s `ac_off`/`acc_region`,
+  `acc_write_base`, `run_enc_q`, `eng_acc_base`, `run_enc_base`). With the write index `slot` and the read index
+  `ctx_q` the arrays are two-entry register banks, not a single-port distributed RAM.
+- 12-bench gate PASS `GATES DONE` (layer_seq 56, board_path 128 images 1,541, img_batch 1,309, fwd_model 37, ro_join
+  25/29, engine_top 213, stage_fwd 1,538, train_top 7, fwd_engine 64, tile_addr 5,120, desc_ram 56).
+
+**Build 6 numbers** (placed, md5 `543c8aa760beb7cec8f89757d3ae2dbd`): **0 DSP48E1**, **18,427 LUT (34.64 %) / 17,517 FF
+(16.46 %) / 75.5 BRAM (53.93 %, 74 RAMB36 + 3 RAMB18)**, **WNS +0.243 ns, TNS 0.000, 0 failing endpoints of 43,221**,
+WHS +0.024, THS 0.000, WPWS 3.750. Timing is closed.
+
+**On silicon (bitstream 6):**
+- `tr_run.py`: PASS, 24 of 24 gradient words exact.
+- `run3b.py 12`: `1 BATCH OF TWELVE PASS`.
+- `acc10k.py 10000`: **`1 FULL TEST SET PASS, every logit exact and 9673 of 10000 classified correctly`**,
+  **LOGITS 120,000 of 120,000 exact, 0 wrong**, accuracy 96.73 %, arithmetic 113,507.4 images/s, overall 86,576.5
+  images/s, idle split unchanged (253 clocks/image: ring wait 3.0, no request 248.0, encoder refusal 6.0).
+
+**Fresh hierarchical area map (engine_top synthesis, tree `bca1ce9`)** — 17,018 LUT / 14,194 FF / 72 RAMB36 + 1 RAMB18:
+- `u_train` 10,759 LUT, 61 BRAM: `u_stage` 8,352 LUT (`u_core` 2,935 with `lane_array` 2,608, `tile_encode` 3,414
+  with `enc_block` 1,521 + `amax16p` 538 + 16 `mag48` 1,152, `grad_window` 1,630 + 9 BRAM, `tile_bank16` 40 LUT +
+  40 BRAM, own 333), `u_da` 1,025, `u_dw` 1,025, `u_tregs` 611, `u_chain` 74, `u_step` own 268.
+- `u_engine` (fwd_shell) 3,382 LUT, 4 BRAM: `enc_block` 1,525, `collector` 843 (incl. `amax16p`), `out_path` 288,
+  `u_bias` 4 BRAM, own 577.
+- `u_gearbox` 1,075; `u_regs` 627; `u_out` (out_stream) 206; `u_desc` 71; `u_sel` 42; `u_layers` 78; `u_bridge` 78;
+  top `rec_mem` 7 RAMB36 + 1 RAMB18.
+- BRAM total 72.5 + 3 RAMB18 placed: `tile_bank16` 40, `acc_store` 12, `grad_window` 9, `rec_mem` 7.5, `u_bias` 4.
+
+**Area target (< 20 % = 10,640 LUT / 21,280 FF / 28 BRAM): FF is already under (16.46 %). LUT needs -7,800, BRAM -47.**
+The map names the levers. None is a free tweak:
+- `LANES 4 -> 2`: `lane_array` 2,608 -> 1,304, `tile_bank16` flat copies 5 -> 3 (40 -> 24 BRAM), `acc_store` 12 -> 6,
+  `u_bias` 4 -> 2, `grad_rec` beat registers and `collector`/`amax16p` magnitude units smaller. Expected about -2.5k LUT,
+  -24 BRAM. Cost: the answer stream widens to 2 values per beat (new host packet layout and golden files) and the walk
+  halves in speed. This is a tradeoff for Dzemo to decide, not a silent change.
+- Share one `enc_block` between `fwd_shell` and `tile_encode`: about -1.5k LUT, no throughput change; needs the encoder
+  ports plumbed through `train_top`/`train_step`/`stage_seq` and `fwd_shell` with a mux on the inactive side.
+- `rec_mem` to DDR (ADR-049): -7.5 BRAM; needs the record state to move out of fabric.
+- Stream weights from DDR instead of holding the whole model in `tile_bank16`: the only way to shrink NT below 256 and cut
+  the 40-BRAM store; matches the streaming rule ("the chip MUST NOT HOLD ALL PARAMETERS OF THE MODEL").
+- `grad_window` 1,630 LUT + 9 BRAM and `axis_block_asm` 1,075 LUT are the next blocks to examine for restructuring.
