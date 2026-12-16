@@ -498,14 +498,14 @@ module tb_stage_seq
                 // input port (xelab refuses it, and it is right to). `row_mem[blk][img][pos]` is the plain truth.
                 $display("PEEK after fill %0d, (blk 1, pos 0) = %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d",
                          nfill,
-                         int'(dut.u_win.row_mem[1][0][0]),  int'(dut.u_win.row_mem[1][1][0]),
-                         int'(dut.u_win.row_mem[1][2][0]),  int'(dut.u_win.row_mem[1][3][0]),
-                         int'(dut.u_win.row_mem[1][4][0]),  int'(dut.u_win.row_mem[1][5][0]),
-                         int'(dut.u_win.row_mem[1][6][0]),  int'(dut.u_win.row_mem[1][7][0]),
-                         int'(dut.u_win.row_mem[1][8][0]),  int'(dut.u_win.row_mem[1][9][0]),
-                         int'(dut.u_win.row_mem[1][10][0]), int'(dut.u_win.row_mem[1][11][0]),
-                         int'(dut.u_win.row_mem[1][12][0]), int'(dut.u_win.row_mem[1][13][0]),
-                         int'(dut.u_win.row_mem[1][14][0]), int'(dut.u_win.row_mem[1][15][0]));
+                         int'(40'(dut.u_win.mem[64][  0 +: 40])), int'(40'(dut.u_win.mem[64][ 40 +: 40])),
+                         int'(40'(dut.u_win.mem[64][ 80 +: 40])), int'(40'(dut.u_win.mem[64][120 +: 40])),
+                         int'(40'(dut.u_win.mem[64][160 +: 40])), int'(40'(dut.u_win.mem[64][200 +: 40])),
+                         int'(40'(dut.u_win.mem[64][240 +: 40])), int'(40'(dut.u_win.mem[64][280 +: 40])),
+                         int'(40'(dut.u_win.mem[64][320 +: 40])), int'(40'(dut.u_win.mem[64][360 +: 40])),
+                         int'(40'(dut.u_win.mem[64][400 +: 40])), int'(40'(dut.u_win.mem[64][440 +: 40])),
+                         int'(40'(dut.u_win.mem[64][480 +: 40])), int'(40'(dut.u_win.mem[64][520 +: 40])),
+                         int'(40'(dut.u_win.mem[64][560 +: 40])), int'(40'(dut.u_win.mem[64][600 +: 40])));
                 $display("NOTE window %0d filled, selector %0d", nfill, int'(win_sel));
                 win_ack = 1'b1;
                 nfill++;
