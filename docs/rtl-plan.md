@@ -9777,3 +9777,34 @@ read port (simple dual port: 1 write + 1 read) or TWO (true dual port: R/W + R/W
 `stage_seq` own logic is 12,679 LUT (including a 88-LUT store): the encoder sequencing, the drain, the window fills.
 `train_step` minus `stage_seq` is ~11,300 LUT: `grad_rec` x2, `dz_chain` and `train_seq` (the optimiser). Target is
 10,640 for the whole top, so both halves must shrink: the walker's per-clock muxes and the optimiser's datapath.
+
+## 5.173 acc_store SIZED, TDP ROUTE FALSIFIED, 2026-12-09
+
+`acc_store` DEPTH 4096 -> 2048: the largest real answer set is dA over 128 images x 64 features = 8192 values = 2048
+words of four lanes. `SYN AREA stage_seq lut 12677 ff 6930 dsp 0 bram 110` (from 122: -12, as predicted). PASS:
+stage_seq 8968, mixed_top 3, bwd_walk 9216, tile_addr 2560.
+
+**TDP IS NOT A BRAM WIN — the 5.172 route 1 is false.** A true-dual-port RAMB36 gives 512 x 36 on BOTH ports from ONE
+36 kbit array: the ports share the storage. A 64-bit-wide word therefore needs two RAMB36 per depth slice in TDP
+(2 x 32 bits) where simple dual-port needs one (72 bits). So a TDP copy costs 2x the BRAM of an SDP copy: three TDP
+copies (6 SDP-equivalents) are WORSE than five SDP copies. The five reads per clock are not a port problem to tune away.
+
+### The BRAM arithmetic that does work: a WIDER word for the lanes
+
+The five reads are: one activation record and four lane records at **four consecutive banks of one tile**. A single
+1024·NT-bit copy with 64-bit words costs 15 BRAM at NT=512, and needs five copies because each read wants its own port.
+Pack four consecutive banks into ONE 256-bit word instead:
+
+- memory word = 4 banks x 16 codes = 256 bits, depth NT x 4 groups: same total bits (1024·NT), still **one read = four
+  lanes**, so the four lane copies collapse to ONE.
+- the activation read keeps its own 64-bit copy: 15 BRAM.
+- total 30 BRAM at NT=512 instead of 75.
+
+Requires the lane addresses to be four consecutive banks (true: lane k = lane 0 + k, bank group aligned to four) and
+touches the flat port of `tile_bank16` and `forward_seq`'s address expression. Then NT can fall by phase streaming.
+
+### Still true from 5.172
+
+- store copies: 75 BRAM at NT=512 (5 x 15), mask 4, scales small. With the lane-word packing 75 -> 30.
+- `NT=512` cannot hold a real 784-wide layer: A 392 + W 196 + Z 32 + dZ 32 = **652 tiles**; `train_step` gives
+  `TAW=10` (1024 addresses) with `NT=512` (512 words). Board integration needs phase streaming and one consistent size.

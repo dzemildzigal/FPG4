@@ -267,7 +267,7 @@ module stage_seq
         .ia(fs_ia), .iw(fs_iw), .sc_a(fs_sca), .sc_w(fs_scw), .p_exp(fs_p),
         .acc(as_wdata), .ovf(), .nan(), .acc_valid(), .acc_last(fs_acc_last));
 
-    acc_store #(.AW(FAW), .LANES(LANES), .DEPTH(4096)) u_as (
+    acc_store #(.AW(FAW), .LANES(LANES), .DEPTH(2048)) u_as (   // 128x64 answer set / 4 lanes = 2048 words
         .clk(clk), .wr_en(fs_acc_we), .wr_addr(fs_acc_addr), .wr_data(as_wdata),
         .rd_en(as_rd_en), .rd_addr(as_rd_addr), .rd_data(as_rdata));
 
