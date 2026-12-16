@@ -239,8 +239,8 @@ module stage_seq
         end
     end
 
-    // THE WALKER: ONE INSTANCE, TWO PASSES, THE SAME BLOCK INFERENCE RUNS.
-    forward_seq #(.LANES(LANES), .AW(FAW)) u_fs (
+    // THE HEART: ONE `engine_core` INSTANCE, THE SAME WALKER AND LANES THE INFERENCE PASS RUNS.
+    engine_core #(.FMT(SCALE_UE6M2), .LANES(LANES), .AW(FAW), .ACC_DEPTH(2048)) u_core (
         .clk(clk), .clr(clr), .start(fs_start),
         .kb_count(fs_kb), .n_count(fs_n), .m_count(dg_m),
         .ac_base(fs_ac_base), .wc_base(fs_wc_base),
@@ -250,26 +250,14 @@ module stage_seq
         // output elements is ONE flat block, because the group is the minor axis.
         .st_mode(1'b1), .ac_blk_st(FAW'(16) * fs_ka), .ac_row_st('0),
         .w_blk_st(FAW'(16) * fs_kw), .w_col_st(FAW'(1)),
-        // ONE GROUP IS ONE TILE, WHICH IS SIXTEEN FLAT BLOCKS. At one, feature sixteen read bank one of the SAME tile as
-        // feature zero: rows 0 to 15 of dW passed and row 16 was wrong.
         .ac_grp_st(FAW'(16)), .w_grp_st(FAW'(16)),
+        .acc_base('0), .p_exp(fs_p),
         .rd_en(fs_rd_en), .rd_addr_a(fs_rd_a), .rd_addr_w(fs_rd_w),
         .rd_block_a(fs_blk_a), .rd_scale_a(fs_sc_a),
         .rd_block_w(fs_blk_w), .rd_scale_w(fs_sc_w),
-        .lane_clr(fs_lane_clr), .lane_valid(fs_lane_valid), .lane_last(fs_lane_last),
-        .ia(fs_ia), .iw(fs_iw), .sc_a(fs_sca), .sc_w(fs_scw),
-        .acc_last(fs_acc_last), .acc_we(fs_acc_we), .acc_addr(fs_acc_addr), .acc_base('0),
+        .acc(as_wdata), .ovf(), .nan(), .acc_valid(), .acc_we(fs_acc_we), .acc_addr(fs_acc_addr),
+        .as_rd_en(as_rd_en), .as_rd_addr(as_rd_addr), .as_rd_data(as_rdata),
         .busy(fs_busy), .done(fs_done), .fires(fs_fires), .phase(fs_phase));
-
-    // THE LANES: THE SAME ARRAY THE INFERENCE PATH MULTIPLIES ON.
-    lane_array #(.LANES(LANES)) u_la (
-        .clk(clk), .clr(fs_lane_clr), .in_valid(fs_lane_valid), .in_last(fs_lane_last),
-        .ia(fs_ia), .iw(fs_iw), .sc_a(fs_sca), .sc_w(fs_scw), .p_exp(fs_p),
-        .acc(as_wdata), .ovf(), .nan(), .acc_valid(), .acc_last(fs_acc_last));
-
-    acc_store #(.AW(FAW), .LANES(LANES), .DEPTH(2048)) u_as (   // 128x64 answer set / 4 lanes = 2048 words
-        .clk(clk), .wr_en(fs_acc_we), .wr_addr(fs_acc_addr), .wr_data(as_wdata),
-        .rd_en(as_rd_en), .rd_addr(as_rd_addr), .rd_data(as_rdata));
 
     // THE DRAIN: the store is read back one word per clock in the record's order, rows outer and columns inner.
     // A VALID/READY HANDSHAKE, NOT A FREEZE. `hold` means the writer did not take the word that is on the port. The word
