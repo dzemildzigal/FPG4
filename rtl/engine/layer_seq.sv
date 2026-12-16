@@ -55,7 +55,8 @@ module layer_seq
     output logic [LAYER_W-1:0] layer,     // the descriptor entry, and the layer number
     output logic [15:0]       img,        // the image being run, for the activation offset
     output logic              img_adv,    // one pulse, this context's image counter moved
-    output logic              slot,       // which context the run in flight belongs to
+    output logic              slot,       // which context the run in flight belongs to (ack selects the new one)
+    output logic              ctx_q,      // the context register: the run in flight from the clock after the ack
     output logic              adv_slot,   // which context the pulse belongs to
     output logic [1:0]        img_step,   // images one context steps: one when one context runs, else two
     output logic              busy,
@@ -95,6 +96,12 @@ module layer_seq
     // answer for the CURRENT state (reset: both idle, the rule answers one) and `slot` is a two-to-one mux.
     logic        pick_q;
     logic        nx_pick;
+    // THE ORDER OF THE TWO IMAGES IS ONE BIT, NOT A SIXTEEN BIT COMPARE OF THE SUMS. `nx_im[0] <= nx_im[1]` put the
+    // image counters through the stride adder and a comparator and into `pick_q` (15 levels, worst path of build 5,
+    // -0.626 ns). The contexts start one image apart and each advances by the same stride, one at a time, so the older
+    // context is simply the one that did not advance last: the bit toggles on an advance and resets on start.
+    logic        older_q;
+    logic        nx_older;
     logic        adv_slot_q;
     logic        started_q;
     logic        img_adv_q;
@@ -135,6 +142,7 @@ module layer_seq
     // THE RUN IN FLIGHT BELONGS TO THE CONTEXT THE ACK TOOK, so the engine's live fields must name that one and not the
     // one being offered. `ack` is one clock wide and `want` is high on that clock, so `pick` is valid there.
     assign slot      = ack ? pick_q : sel_q;
+    assign ctx_q     = sel_q;
     assign img_adv   = img_adv_q;
     assign adv_slot  = adv_slot_q;
     assign stall     = stall_q;
@@ -221,9 +229,13 @@ module layer_seq
             if (nx_started && (nx_st[0] == S_IDLE) && (nx_st[1] == S_IDLE)) nx_done = 1'b1;
         end
         // The pick rule on the NEXT state. `st`/`im`/`pick_q` all load on the same edge, so this q equals the rule
-        // applied to the state it sits beside.
+        // applied to the state it sits beside. The order bit comes from `older_q`; the compare of the image counters
+        // is gone.
+        nx_older = older_q;
+        if (start)        nx_older = 1'b0;
+        else if (nx_adv)  nx_older = ~older_q;
         nx_pick = ((nx_st[0] == S_RUN) &&
-                   (!(nx_st[1] == S_RUN) || (nx_im[0] <= nx_im[1]))) ? 1'b0 : 1'b1;
+                   (!(nx_st[1] == S_RUN) || (nx_older == 1'b0))) ? 1'b0 : 1'b1;
     end
 
     always_ff @(posedge clk) begin
@@ -235,6 +247,7 @@ module layer_seq
             end
             sel_q      <= 1'b0;
             pick_q     <= 1'b1;
+            older_q    <= 1'b0;
             adv_slot_q <= 1'b0;
             started_q  <= 1'b0;
             img_adv_q  <= 1'b0;
@@ -250,6 +263,7 @@ module layer_seq
             end
             sel_q      <= nx_sel;
             pick_q     <= nx_pick;
+            older_q    <= nx_older;
             adv_slot_q <= nx_adv_slot;
             started_q  <= nx_started;
             img_adv_q  <= nx_adv;

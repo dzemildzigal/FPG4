@@ -54,7 +54,7 @@ module tb_layer_seq;
   layer_seq dut (
     .clk(clk), .clr(clr), .start(start), .model_en(model_en), .img_n(img_n), .desc_last(desc_last),
     .ack(ack), .run_done(run_done), .quiet(quiet),
-    .want(want), .layer(layer), .img(img), .img_adv(img_adv), .slot(slot), .adv_slot(adv_slot),
+    .want(want), .layer(layer), .img(img), .img_adv(img_adv), .slot(slot), .ctx_q(), .adv_slot(adv_slot),
     .img_step(img_step), .busy(busy), .done(done), .stall(stall));
 
   task automatic chk(input string what, input logic got, input logic want_v);

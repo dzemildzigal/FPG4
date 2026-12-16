@@ -309,7 +309,8 @@ module fwd_shell
     logic              w_relu[CTX], w_enc_en[CTX], w_enc_up[CTX];
     logic [AW-1:0]     w_bias_base[CTX], w_ac_base[CTX];
 
-    logic              slot;      // the context with the run in flight, from the loop
+    logic              slot;      // the context with the run in flight, from the loop (ack picks the new one)
+    logic              ctx_q;     // the loop's context register: equal to `slot` on every clock but the ack clock
     logic              adv_slot;  // the context the image pulse belongs to, from the loop
     logic [1:0]        img_step;  // images one context steps, from the loop
 
@@ -403,8 +404,8 @@ module fwd_shell
     // latch while it runs gives: live on the start edge, frozen for the whole run, frozen again during the walk after it.
     // Measured without the mux: `tb_fwd_model` read its layer zero activation from the base of the previous run and every
     // other element came back nought.
-    wire [AW-1:0]     ac_base_now = seq_busy ? w_ac_base[slot] : r_ac_base;
-    wire signed [8:0] p_exp_now   = seq_busy ? w_p_exp[slot]   : r_p_exp;
+    wire [AW-1:0]     ac_base_now = seq_busy ? w_ac_base[ctx_q] : r_ac_base;
+    wire signed [8:0] p_exp_now   = seq_busy ? w_p_exp[ctx_q]   : r_p_exp;
     assign ac_base_eff = ac_base_now + ((mlayer == 4'd0) ? ac_off[slot]
                                                        : (AW'(acc_region[slot]) * AW'(ENC_RGN)));
     assign ac_base_dbg = ac_base_eff;
@@ -617,7 +618,7 @@ module fwd_shell
         // twenty four were wanted. The count is read once per start, so it is on no timing path that matters.
         .clk(clk), .clr(clr), .start(start), .model_en(model_en), .img_n(d_img_n), .desc_last(r_last),
         .ack(run_start), .run_done(run_done), .quiet(quiet),
-        .want(want), .layer(mlayer), .img(), .img_adv(img_adv), .slot(slot), .adv_slot(adv_slot),
+        .want(want), .layer(mlayer), .img(), .img_adv(img_adv), .slot(slot), .ctx_q(ctx_q), .adv_slot(adv_slot),
         .img_step(img_step),
         .busy(layer_busy), .done(done), .stall(stall));
 
@@ -658,7 +659,7 @@ module fwd_shell
     // where an image ends.
     acc_store #(.AW(AW), .LANES(LANES), .DEPTH(BIAS_DEPTH)) u_bias (
         .clk(clk), .wr_en(bw_en), .wr_addr(bw_addr), .wr_data(bw_data), .rd_en(o_req),
-        .rd_addr(o_addr_in + w_bias_base[slot]), .rd_data(bias_rd));
+        .rd_addr(o_addr_in + w_bias_base[ctx_q]), .rd_data(bias_rd));
 
     assign acc_we_seen = acc_we;
 
@@ -671,7 +672,7 @@ module fwd_shell
     end
 
     out_path #(.AW(AW), .LANES(LANES)) u_out (
-        .clk(clk), .clr(clr), .relu_en(w_relu[slot]), .req(req_d), .req_addr(o_addr), .bias(bias_rd), .acc(acc_rd),
+        .clk(clk), .clr(clr), .relu_en(w_relu[ctx_q]), .req(req_d), .req_addr(o_addr), .bias(bias_rd), .acc(acc_rd),
         .o_valid(o_valid), .o_addr(o_addr_out), .o_data(o_data));
 
 
@@ -702,7 +703,7 @@ module fwd_shell
     // ONE LAYER IN ONE RUN IS NOT THE SAME AS THE LAST LAYER OF A MODEL. In one layer mode `model_en` is low and there
     // is no next layer either way, but that path has its own measured numbers and this select leaves them alone.
     logic                     feed_enc;
-    assign feed_enc = w_enc_en[slot] && !(model_en && run_last_q);
+    assign feed_enc = w_enc_en[ctx_q] && !(model_en && run_last_q);
 
     logic                     col_full, col_start, col_send, enc_done;
     logic signed [ACC_W-1:0]  col_q[BLOCK];
@@ -730,8 +731,8 @@ module fwd_shell
     logic signed [ACC_W-1:0] col_in[LANES];
     always_comb begin
         for (int k = 0; k < LANES; k++) begin
-            case (w_rq_mode[slot])
-                2'd1:    col_in[k] = $signed(o_data[k] & ~w_mask[slot]);
+            case (w_rq_mode[ctx_q])
+                2'd1:    col_in[k] = $signed(o_data[k] & ~w_mask[ctx_q]);
                 2'd2:    col_in[k] = $signed({ACC_W{o_data[k][ACC_W-1]}});
                 default: col_in[k] = o_data[k];
             endcase
@@ -739,7 +740,7 @@ module fwd_shell
     end
 
     collector #(.LANES(LANES), .BLOCK(BLOCK)) u_col (
-        .clk(clk), .clr(clr | ~w_enc_en[slot]), .v_valid(o_valid && feed_enc), .v_data(col_in),
+        .clk(clk), .clr(clr | ~w_enc_en[ctx_q]), .v_valid(o_valid && feed_enc), .v_data(col_in),
         .q(col_q), .qs(col_qs),
         .amax(col_amax), .amax_ok(col_amax_ok), .amax_take(enc_amax_take),
         .full(col_full), .start(col_start), .done(enc_done), .send(col_send),
@@ -754,7 +755,7 @@ module fwd_shell
     // constant makes the choice visible at the one place that has to change.
     logic [2*16-1:0] enc_draws;
     enc_block #(.FMT(FMT), .LANES(BLOCK)) u_enc (
-        .clk(clk), .clr(clr), .seed_bus(32'd0), .p_exp(w_p_exp[slot]), .start(col_start), .up(w_enc_up[slot]),
+        .clk(clk), .clr(clr), .seed_bus(32'd0), .p_exp(w_p_exp[ctx_q]), .start(col_start), .up(w_enc_up[ctx_q]),
         .v(col_q), .vs(col_qs),
         .amax(col_amax), .amax_ok(col_amax_ok), .amax_take(enc_amax_take),
         .p(enc_p), .scale(enc_scale_now), .clip(enc_clip_now), .nan(), .done(enc_done), .draw_dbg(enc_draws));
@@ -846,7 +847,7 @@ module fwd_shell
     // value arriving and the encoder finishing. The layer loop reads this to decide when the boundary is quiet, so that
     // gap let the boundary move on with a block still in flight. Measured: the block then landed under the next layer's
     // descriptor, at address nought.
-    assign enc_pend   = enc_pend_q | enc_running | (w_enc_en[slot] & (col_full | (col_groups != 2'd0)));
+    assign enc_pend   = enc_pend_q | enc_running | (w_enc_en[ctx_q] & (col_full | (col_groups != 2'd0)));
 
     // THE LANE'S OWN FIRST SUM. The store read back is the accumulator store, which is one stage later. This takes the
     // lane array's output on its first write, so a wrong number here is the lane and a right number here is the store.
