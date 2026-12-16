@@ -53,8 +53,10 @@ module tb_ans_store
                     wr_img = 4'(i);
                     wr_f0  = 6'(f);
                     for (int l = 0; l < LANES; l++) wr_v[l] = W'((b * BLOCK + i) * 1000 + f + l);
+                    @(negedge clk);
+                    while (!dut.ready) @(negedge clk);   // the take is four clocks of read-modify-write
+                    wr_en = 1'b0;
                 end
-        @(negedge clk);
         wr_en = 1'b0;
         @(negedge clk);
 
@@ -93,6 +95,7 @@ module tb_ans_store
         wr_en  = 1'b1; wr_blk = 3'd2; wr_img = 4'd5; wr_f0 = 6'd8;
         for (int l = 0; l < LANES; l++) wr_v[l] = W'(-7 - l);
         @(negedge clk);
+        while (!dut.ready) @(negedge clk);
         wr_en = 1'b0;
         @(negedge clk);
         @(negedge clk);

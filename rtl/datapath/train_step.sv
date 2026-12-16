@@ -79,6 +79,7 @@ module train_step
     output logic                     row_valid,
 
     // ---- the answer window: the reduction's activation-gradient takes go out, the rotation's reads come in
+    input  logic                     an_rdy,
     output logic                     an_wr_en,
     output logic [2:0]               an_wr_blk,       // which image block, from the answer's row
     output logic [3:0]               an_wr_img,       // which image inside it
@@ -205,9 +206,15 @@ module train_step
     // issues in one. The take is not dropped: the reduction is held while the writer for that stream is not ready, and the
     // answer stays on its ports until it is taken.
     logic hold;
+    logic dw_fire, da_fire;
+    // THE TWO CONSUMERS ACCEPT ON ONE CLOCK: a held take was accepted by the ready one and again by the other.
+    assign dw_fire = ss_dw_take && dw_rdy;
+    assign da_fire = ss_da_take && da_rdy && an_rdy;
 
     always_comb begin
-        hold = (ss_dw_take && !dw_rdy) || (ss_da_take && !da_rdy);
+        // THE ANSWER WINDOW IS A THIRD CONSUMER OF THE dA TAKE: the take is four features written over four clocks, so
+        // the stream is held until the window is ready to accept it.
+        hold = (ss_dw_take && !dw_rdy) || (ss_da_take && !(da_rdy && an_rdy));
     end
 
     // THE REDUCTION'S TAKES, gathered into the writer's four-lane shape.
@@ -242,7 +249,7 @@ module train_step
         .clk(clk), .clr(clr),
         .start(st == S_STAGE),
         .base(rec_base[lay]), .stride(rec_stride[lay]), .nrec(nrec_w[lay]), .goff(goff_w),
-        .vld(ss_dw_take), .lane_g(dw_lane_g),
+        .vld(dw_fire), .lane_g(dw_lane_g),
         .wr_en(dw_wr_en), .wr_addr(dw_wr_addr), .wr_data(dw_wr_data),
         .dbg_rec(dw_rec), .dbg_beat(dw_beat), .ready(dw_rdy), .busy(dw_busy), .done(dw_done));
 
@@ -252,12 +259,12 @@ module train_step
         .start(st == S_STAGE),
         .base(rec_base[lay] + after_w(rec_stride[lay], nrec_w[lay])), .stride(rec_stride[lay]),
         .nrec(nrec_a[lay]), .goff(goff_a),
-        .vld(ss_da_take), .lane_g(da_lane_g),
+        .vld(da_fire), .lane_g(da_lane_g),
         .wr_en(da_wr_en), .wr_addr(da_wr_addr), .wr_data(da_wr_data),
         .dbg_rec(da_rec), .dbg_beat(da_beat), .ready(da_rdy), .busy(da_busy), .done(da_done));
 
     // THE ANSWER WINDOW'S WRITE PORT IS THE REDUCTION'S OTHER CONSUMER: four features of one image, one take each clock.
-    assign an_wr_en  = ss_da_take;
+    assign an_wr_en  = da_fire;
     assign an_wr_blk = ss_da_m[7:4];
     assign an_wr_img = ss_da_m[3:0];
     assign an_wr_f0  = ss_da_n0[5:0];

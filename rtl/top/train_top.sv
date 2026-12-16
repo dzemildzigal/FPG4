@@ -99,12 +99,13 @@ module train_top
     logic signed [GW-1:0]    an_wr_v[LANES];
     logic signed [GW-1:0]    an_col_vec[BLOCK];
     logic                    an_col_valid;
+    logic                    an_rdy;
 
     ans_store #(.BLOCK(BLOCK), .LANES(LANES), .W(GW), .NB(NB), .NF(NF), .AW(6), .BAW(3)) u_ans (
         .clk(clk), .clr(clr),
         .wr_en(an_wr_en), .wr_blk(an_wr_blk), .wr_img(an_wr_img), .wr_f0(an_wr_f0), .wr_v(an_wr_v),
         .col_en(an_col_en), .col_blk(an_col_blk), .col_pos(an_col_pos),
-        .col_vec(an_col_vec), .col_valid(an_col_valid), .n_written());
+        .col_vec(an_col_vec), .col_valid(an_col_valid), .n_written(), .ready(an_rdy));
 
     // ---- the rotation's output, on to the next layer's operand window
     logic                     dz_en;
@@ -161,7 +162,7 @@ module train_top
         .wn_wr_en(win_wr_en), .wn_wr_blk(win_wr_blk), .wn_wr_img(win_wr_img), .wn_wr_pos(win_wr_pos),
         .wn_wr_val(win_wr_val),
         .rb_tile(10'd0), .rb_bank(4'd0), .rb_en(1'b0),
-        .an_wr_en(an_wr_en), .an_wr_blk(an_wr_blk), .an_wr_img(an_wr_img), .an_wr_f0(an_wr_f0), .an_wr_v(an_wr_v),
+        .an_rdy(an_rdy), .an_wr_en(an_wr_en), .an_wr_blk(an_wr_blk), .an_wr_img(an_wr_img), .an_wr_f0(an_wr_f0), .an_wr_v(an_wr_v),
         .an_col_en(an_col_en), .an_col_blk(an_col_blk), .an_col_pos(an_col_pos),
         .an_col_vec(an_col_vec), .an_col_valid(an_col_valid),
         .mk_en(mk_en), .mk_tile(mk_tile), .mk_bank(mk_bank), .mk_bits(mk_bits), .mk_valid(mk_valid),

@@ -48,45 +48,95 @@ module ans_store
     output logic signed [W-1:0]  col_vec[BLOCK],
     output logic                 col_valid,
 
-    output logic [31:0]          n_written
+    output logic [31:0]          n_written,
+    output logic                 ready
 );
 
-    // THE ARRAY IS AS LARGE AS ITS INDEX SPACE: one entry per (image, feature).
-    logic signed [W-1:0] mem [NB * BLOCK][NF];
+    // ONE WORD IS ONE COLUMN: sixteen images of one feature, 16 x 48 = 768 bits. The old shape kept one word per
+    // image and served the column with sixteen parallel reads of sixteen different words, and the write with four
+    // part-select writes in one clock: a block RAM has one read and one write, so Vivado dissolved 393,216 bits
+    // and crashed (EXCEPTION_ACCESS_VIOLATION, no message). One word per (block, feature) is 512 words = 11 RAMB36.
+    localparam int unsigned WW    = BLOCK * W;
+    localparam int unsigned DEPTH = NB * NF;
+    localparam int unsigned IW    = BAW + AW;
 
-    logic                col_v_q = 1'b0;
-    logic [BAW-1:0]      col_blk_q;
-    logic [AW-1:0]       col_pos_q;
-    logic [31:0]         cnt_q;
+    logic [WW-1:0] mem [0:DEPTH-1];
+    logic [WW-1:0] rd_q;
+
+    // THE WRITE IS SERIALISED: four lanes, one read-modify-write per clock, four clocks per take.
+    logic                 wr_busy;
+    logic [1:0]           lane_q;
+    logic [BAW-1:0]       blk_q;
+    logic [3:0]           img_q;
+    logic [AW-1:0]        f0_q;
+    logic signed [W-1:0]  vq [LANES];
+    logic signed [W-1:0]  vsel;
+    logic [IW-1:0]        waddr, raddr;
+    logic [31:0]          cnt_q;
+
+    assign waddr = IW'(blk_q) * IW'(NF) + IW'(f0_q) + IW'(lane_q);
+    assign raddr = wr_busy  ? IW'(blk_q) * IW'(NF) + IW'(f0_q) + IW'(lane_q) + IW'(1)
+                 : wr_en    ? IW'(wr_blk) * IW'(NF) + IW'(wr_f0)
+                 :            IW'(col_blk) * IW'(NF) + IW'(col_pos);
+
+    always_comb begin
+        case (lane_q)
+            2'd0:    vsel = vq[0];
+            2'd1:    vsel = vq[1];
+            2'd2:    vsel = vq[2];
+            default: vsel = vq[3];
+        endcase
+    end
+
+    function automatic [WW-1:0] ins(input [WW-1:0] w, input [3:0] k, input logic signed [W-1:0] v);
+        ins = w;
+        ins[int'(k) * W +: W] = v;
+    endfunction
 
     always_ff @(posedge clk) begin
+        rd_q <= mem[raddr];
         if (clr) begin
-            cnt_q <= '0;
+            cnt_q   <= '0;
+            wr_busy <= 1'b0;
+            lane_q  <= 2'd0;
+            blk_q   <= '0;
+            img_q   <= '0;
+            f0_q    <= '0;
+            for (int l = 0; l < LANES; l++) vq[l] <= '0;
+        end else if (wr_busy) begin
+            // rd_q holds the word for this lane, read on the clock the lane was presented
+            mem[waddr] <= ins(rd_q, img_q, vsel);
+            if (lane_q == 2'(LANES - 1)) begin
+                wr_busy <= 1'b0;
+                cnt_q   <= cnt_q + 32'(LANES);
+            end else begin
+                lane_q <= lane_q + 2'd1;
+            end
         end else if (wr_en) begin
-            for (int l = 0; l < LANES; l++)
-                mem[{wr_blk, wr_img}][AW'(wr_f0 + AW'(l))] <= wr_v[l];
-            cnt_q <= cnt_q + 32'(LANES);
+            wr_busy <= 1'b1;
+            lane_q  <= 2'd0;
+            blk_q   <= wr_blk;
+            img_q   <= wr_img;
+            f0_q    <= wr_f0;
+            for (int l = 0; l < LANES; l++) vq[l] <= wr_v[l];
         end
     end
 
     // THE READ IS REGISTERED, one clock, and the address travels with it: a caller that asks for (block, feature) on one
     // clock reads it on the next, and `col_valid` says when.
+    logic col_v_q;
     always_ff @(posedge clk) begin
-        if (clr) begin
-            col_v_q <= 1'b0;
-        end else begin
-            col_v_q   <= col_en;
-            col_blk_q <= col_blk;
-            col_pos_q <= col_pos;
-        end
+        if (clr) col_v_q <= 1'b0;
+        else     col_v_q <= col_en;
     end
 
     always_comb begin
         for (int i = 0; i < BLOCK; i++)
-            col_vec[i] = mem[{col_blk_q, 4'(i)}][col_pos_q];
+            col_vec[i] = $signed(rd_q[int'(i) * W +: W]);
     end
 
     assign col_valid = col_v_q;
     assign n_written = cnt_q;
+    assign ready     = !wr_busy;
 
 endmodule
