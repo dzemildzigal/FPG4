@@ -10147,3 +10147,40 @@ compiles to byte stores on the ARM; measured 5 AXI-Lite writes for one Python st
 
 NEXT: deploy bitstream 2 and run `tr_run.py` (training golden) and `run3b.py` (inference) on silicon; then build 3
 with this tree (expect 0 DSP and better WNS) and re-run the full gate.
+
+## 5.183 THE STREAMING PATH ON SILICON: THREE REGION BUGS AND A VALUE CHECK, 2026-12-16
+
+**Bitstream 2 on the board** (`0bade85`): training PASS (24 gradient record words exact, 0.032 s / 0.042 s a step, 768 then
+1536 record words, WIN_CNT 2048). Inference `run3b.py 12` FAILED: images 0..3 gave identical logits, 4..7 identical,
+8..11 identical. Two causes, one in the board's files and three in the RTL.
+
+**First: the board's fixture files were stale.** The board and Ryzen both held `store3.txt`, `bias3.txt`, `desc3.txt`,
+`want3.txt` from before the requantisation fix (`8684b14`). Their md5s differed from the repo's. Copied the repo's
+`store3.txt`, `bias3.txt`, `desc3.txt`, `want10k.txt` to Ryzen (`C:/Users/dzemi/fpg4/board/`) and to PYNQ. With fresh
+fixtures image 0 matched exactly and images 1..3 gave image 0's logits: the region bugs below.
+
+**Second: three RTL bugs the S1/S2 region work introduced and no bench caught.** All three sat in `fwd_shell`, all three
+came from the per image regions written for S2c (`4e73d5d`, `fa6e3e1`) and left switched on while the loop was serial.
+1. **Layer above nought read no region offset.** The encoder writes `enc_base + acc_region * ENC_RGN`; the engine read
+   `ac_base` as it stands. This is rtl-plan 5.81 step two, never done. Images whose region is not nought read region
+   nought's encoded blocks. Fix: `ac_base_eff = ac_base_now + (mlayer == 0 ? ac_off[slot] : acc_region[slot] * ENC_RGN)`.
+   Descriptor layout needs no change: region r spans 892 + 8r .. 899 + 8r (layer 1 input at 892 + 8r, layer 2 input at
+   896 + 8r), 32 blocks in all.
+2. **The read out base was latched only on the last layer.** `acc_write_base <= acc_img_off[slot]` had the condition
+   `model_en ? desc_last : 1`. The read out walk runs on EVERY run now, because the encoder gathers layers zero and one
+   from it, and every layer writes at `acc_img_off[slot]`. So image one's layer zero and one read out walked image zero's
+   region and encoded image zero's answers into image one's blocks. Fix: latch on every `run_start`.
+3. **The ring wrap was not modulo `win_n`.** `win_idx + img_step >= win_n ? 0 : ...` with `img_step` two: from slot 11 of
+   twelve the next slot is one (11 + 2 - 12), not zero. Images 13 and 15 of a sixteen image batch read windows 12 and 14.
+   `ac_off` wrapped with it. Fix: 6-bit sum, subtract `win_n`; the wrapped index is at most one, so the offset is zero or
+   one window. (Only a batch longer than the ring sees this; `run3b.py 12` with 12 slots does not.)
+
+**The bench that sees it.** `tb_board_path` counted beats and never read a value; it now compares every answer word
+against `want10k.txt` (`WANT` parameter) and fixes its own `write_bias`: it read biases into `int[4]`, and `v[k] >> 32`
+on a 32-bit int is zero in xsim, so every negative 48-bit bias became +4.29 G. With that fixed the bench reproduced
+silicon exactly (image 0 exact, image 1 = image 0's logits), then passed 16 images x 12 words exact after the three
+fixes. `arithmetic 881.0`, idle split unchanged. 197 checks. Nine bench gate PASS `GATES DONE` (board_path, fwd_engine,
+fwd_model, img_batch, ro_join, stage_fwd, train_top, engine_top, tile_addr).
+
+NEXT: bitstream 3 from this tree (`010b0df` + these) has 0 DSP (MAX_DSP 0 on the IP OOC runs) and `amax16p(UNITS=4)`;
+deploy and run `tr_run.py` and `run3b.py 12` on silicon.

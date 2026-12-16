@@ -31,6 +31,7 @@ module tb_board_path
     parameter string DESC  = "C:/Users/dzemi/fpg4/board/desc3.txt",
     parameter string BIAS  = "C:/Users/dzemi/fpg4/board/bias3.txt",
     parameter string ACT   = "C:/Users/dzemi/fpg4/board/act256.bin",
+    parameter string WANT  = "C:/Users/dzemi/fpg4/board/want10k.txt",
     parameter int unsigned NIMG   = 16,   // images in this run; the steady state is read from image four on
     parameter int unsigned NBATCH = 16,   // images per batch: the driver clears between batches
     parameter int unsigned NBATCH_MAX = 16,
@@ -46,6 +47,7 @@ module tb_board_path
   // never finished: the ring really starts at three hundred and four, right above the weight store, and the walk really
   // walks three addresses because the last layer answers ten values padded to twelve.
   localparam int unsigned STRIDE   = 3;      // accumulator addresses the walk reads: twelve words, three addresses
+  localparam int unsigned WPI      = STRIDE * LANES;  // answer words one image sends: 12
   localparam int unsigned WIN_BLK  = 49;     // blocks in one window
   localparam int unsigned WIN_N    = 12;     // windows in the ring
   localparam int unsigned WIN_BASE = 304;    // where the ring starts, above the weight store
@@ -102,10 +104,21 @@ module tb_board_path
   int checks = 0, fails = 0;
   int words_out = 0, last_beats = 0;
 
+  // EVERY ANSWER WORD THE STREAM SENDS IS COMPARED AGAINST THE GOLDEN. The bench counted beats and never looked at a
+  // value, so it passed while S1's encoder region offset (write side only, no read offset) made images one to three on
+  // silicon answer with image zero's logits. A bench that only counts words cannot see a wrong word.
+  int cap[0:NIMG*WPI-1];
+  int cap_n = 0;
+
   always @(posedge clk) begin
     if (!clr && m_tvalid && m_tready) begin
       words_out <= words_out + 1;
       if (m_tlast) last_beats <= last_beats + 1;
+      if (cap_n + 1 < NIMG * WPI) begin
+        cap[cap_n]     <= int'($signed(m_tdata[31:0]));
+        cap[cap_n + 1] <= int'($signed(m_tdata[63:32]));
+      end
+      cap_n <= cap_n + 2;
     end
   end
 
@@ -358,9 +371,27 @@ module tb_board_path
     $fclose(fd);
   endtask
 
+  // THE GOLDEN, from `python/model3_board.py`'s `want10k.txt`: one line per image of twelve words.
+  int wants[0:NIMG*WPI-1];
+
+  task automatic read_want();
+    int fd, got, v;
+    fd = $fopen(WANT, "r");
+    if (fd == 0) $fatal(1, "BOARD_PATH cannot open %s", WANT);
+    for (int i = 0; i < NIMG * WPI; i++) begin
+      got = $fscanf(fd, "%d", v);
+      if (got != 1) $fatal(1, "BOARD_PATH want file is short at word %0d", i);
+      wants[i] = v;
+    end
+    $fclose(fd);
+  endtask
+
+  // A BIAS IS A 48-BIT SIGNED VALUE IN TWO WRITES. `int v[4]` truncated it to 32 bits, and `v[k] >> 32` on a 32-bit
+  // int is zero in xsim, so every negative bias was written as its low 32 bits alone and read back as +4.29 G. The
+  // bench counted words and never looked at an answer, so it passed. `longint` keeps the sign for the high half.
   task automatic write_bias();
     int fd, base, got;
-    int v[4];
+    longint v[4];
     fd = $fopen(BIAS, "r");
     if (fd == 0) $fatal(1, "BOARD_PATH cannot open %s", BIAS);
     while (!$feof(fd)) begin
@@ -368,8 +399,8 @@ module tb_board_path
       if (got != 5) break;
       axil_wr(8'h80, 32'(base));
       for (int k = 0; k < LANES; k++) begin
-        axil_wr(8'h84 + 8'(8 * k), 32'(v[k] & 32'hFFFFFFFF));
-        axil_wr(8'h88 + 8'(8 * k), 32'((v[k] >> 32) & 32'hFFFF));
+        axil_wr(8'h84 + 8'(8 * k), 32'(v[k] & 64'hFFFFFFFF));
+        axil_wr(8'h88 + 8'(8 * k), 32'((v[k] >> 32) & 64'hFFFF));
       end
       axil_wr(8'hA4, 32'd1);
     end
@@ -459,6 +490,7 @@ module tb_board_path
     buf_b = new[NBLK * 17];
     read_store();
     read_desc();
+    read_want();
     fd_act = $fopen(ACT, "rb");
     if (fd_act == 0) $fatal(1, "BOARD_PATH cannot open %s", ACT);
 
@@ -537,6 +569,24 @@ module tb_board_path
     end
     checks++;
     if (last_beats !== 1) note_fail($sformatf("%0d last beats, want one", last_beats));
+
+    // THE VALUES. Two words a beat, low half first, in image order.
+    begin
+      int bad;
+      bad = 0;
+      for (int i = 0; i < NIMG; i++) begin
+        for (int w = 0; w < WPI; w++) begin
+          checks++;
+          if (cap[i * WPI + w] !== wants[i * WPI + w]) begin
+            if (bad < 6) $display("FAIL: BOARD_PATH image %0d word %0d is %0d, the golden says %0d",
+                                  i, w, cap[i * WPI + w], wants[i * WPI + w]);
+            bad++;
+          end
+        end
+      end
+      if (bad != 0) note_fail($sformatf("%0d of %0d answer words differ from the golden", bad, NIMG * WPI));
+      else $display("NOTE BOARD_PATH %0d images x %0d words exact against the golden", NIMG, WPI);
+    end
 
     // WHERE THE ANSWERS SIT, WHICH IS THE WHOLE VISIBLE EFFECT OF S1. Every layer of an image writes from the image's own
     // base, so the base must step by the WIDEST layer's word count (sixteen) and not by what the last layer walks (three).

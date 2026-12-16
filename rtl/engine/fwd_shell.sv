@@ -371,8 +371,11 @@ module fwd_shell
     end
 
     // THE ACTIVATION OF AN IMAGE. Layer zero reads the ring, so its base moves by one window per image. A layer above
-    // zero reads what the encoder wrote, which does not move, so its offset is zero and the descriptor's `ac_base` is
-    // used as it stands. One rule covers both, and `mlayer` is zero in single layer mode, so nothing changes there.
+    // zero reads what the encoder wrote, and the encoder writes per image region (`enc_base + region * ENC_RGN`), so
+    // the reader adds THE SAME region offset to the descriptor's `ac_base`. The offset was missing (rtl-plan 5.81 step
+    // two, S1 wrote the offset on the write side only): images with a region other than nought read region nought's
+    // blocks, so on silicon image one answered with image zero's logits and no bench saw it because none checked a
+    // value. `mlayer` is zero in single layer mode, so nothing changes there.
     // THE TWO FIELDS THE ARITHMETIC READS ON THE STARTING CLOCK ARE MUXED, AND THE LATCH IS ONE CLOCK LATE.
     // `forward_seq` latches `ac_base` on the same edge as `run_start`, and the lanes read `p_exp` while they fire, so on
     // that edge the register below has not been written yet. Reading the live value while the run is starting and the
@@ -381,7 +384,8 @@ module fwd_shell
     // other element came back nought.
     wire [AW-1:0]     ac_base_now = seq_busy ? w_ac_base[slot] : r_ac_base;
     wire signed [8:0] p_exp_now   = seq_busy ? w_p_exp[slot]   : r_p_exp;
-    assign ac_base_eff = ac_base_now + ((mlayer == 4'd0) ? ac_off[slot] : {AW{1'b0}});
+    assign ac_base_eff = ac_base_now + ((mlayer == 4'd0) ? ac_off[slot]
+                                                       : (AW'(acc_region[slot]) * AW'(ENC_RGN)));
     assign ac_base_dbg = ac_base_eff;
 
     // EVERY IMAGE KEEPS ITS OWN ANSWERS, IN BOTH MODES. In single layer mode this always stepped, because the answers of
@@ -392,6 +396,16 @@ module fwd_shell
     // With the read out started once per RUN and walking `img_n * acc_words` addresses flat, the two sides now agree:
     // image i's answers sit at `i * acc_words` and the stream reads address zero upward through the whole batch. The step
     // is one register and one add, and it happens on the clock the image finishes, so it never sits in an address path.
+    // THE RING WRAP IS MODULO `win_n`, NOT TO ZERO. The context step is two images, so from the last slot of an odd
+    // context (slot eleven of twelve) the next slot is one (11 + 2 - 12), not zero. Wrapping to zero read the wrong
+    // window: images 13 and 15 of a sixteen image batch answered with windows 12 and 14's answers (found by the value
+    // check in `tb_board_path`). The wrapped index is at most one, so its activation offset is zero or one window.
+    logic [5:0] widx_sum, widx_wrap;
+    logic       widx_ovf;
+    assign widx_sum  = {1'b0, win_idx[adv_slot]} + {4'b0, img_step};
+    assign widx_wrap = widx_sum - {1'b0, win_n};
+    assign widx_ovf  = (win_n != 5'd0) && (widx_sum >= {1'b0, win_n});
+
     always_ff @(posedge clk) begin
         if (clr || start) begin
             // AT THE START CONTEXT ZERO OWNS IMAGE ZERO AND CONTEXT ONE OWNS IMAGE ONE, one window and one region
@@ -406,10 +420,10 @@ module fwd_shell
             acc_region[1]  <= 2'd1;
         end else if (img_adv) begin
             // `win_n` OF ZERO MEANS THE RING IS OFF, and then the offset must never wrap.
-            win_idx[adv_slot] <= ((win_n != 5'd0) && ((win_idx[adv_slot] + 5'(img_step)) >= win_n))
-                                 ? 5'd0 : (win_idx[adv_slot] + 5'(img_step));
-            ac_off[adv_slot]  <= ((win_n != 5'd0) && ((win_idx[adv_slot] + 5'(img_step)) >= win_n))
-                                 ? '0 : (ac_off[adv_slot] + ((img_step == 2'd2) ? AW'(2 * win_blk) : AW'(win_blk)));
+            win_idx[adv_slot] <= widx_ovf ? widx_wrap[4:0] : widx_sum[4:0];
+            ac_off[adv_slot]  <= widx_ovf
+                                 ? ((widx_wrap[4:0] == 5'd0) ? {AW{1'b0}} : AW'(win_blk))
+                                 : (ac_off[adv_slot] + ((img_step == 2'd2) ? AW'(2 * win_blk) : AW'(win_blk)));
             // THE COUNTER MOVES HERE AND ONLY HERE, and nothing that writes reads it live: `acc_write_base` took its copy
             // at the start of the walk. A batch needs the step, a single layer always had it, and neither wants it under
             // a write that is still in flight.
@@ -473,9 +487,13 @@ module fwd_shell
     // A BATCH IS NOW LIMITED BY THE STORE AND NOT BY NOTHING: `img_n * acc_words` must fit, which is `acc_img_off` plus one
     // region. The flag is sticky and readable in `0xF0` bit 9, so a batch that is too big for the store says so instead of
     // quietly wrapping onto image zero.
+    // EVERY LAYER'S READ OUT NEEDS IT, NOT ONLY THE LAST LAYER'S. The read out walk runs on every run, because the
+    // encoder gathers layers zero and one from it. With the base latched only when `desc_last`, image one's layer zero
+    // read out started at image zero's region and encoded image zero's answers into image one's blocks. The engine
+    // writes EVERY layer at `acc_img_off[slot]` (eng_acc_base below), so the walk reads there on every run.
     always_ff @(posedge clk) begin
-        if (clr || start)                                 acc_write_base <= '0;
-        else if (run_start && (model_en ? desc_last : 1'b1)) acc_write_base <= acc_img_off[slot];
+        if (clr || start)    acc_write_base <= '0;
+        else if (run_start)  acc_write_base <= acc_img_off[slot];
     end
 
     // THE WALK READS WHERE THE ENGINE WROTE, so the base leaves this block on a wire and not as a live counter. It is the
