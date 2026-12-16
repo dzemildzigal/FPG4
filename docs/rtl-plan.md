@@ -9742,3 +9742,38 @@ store. To finish the rule:
 3. State records (weights, m, v, g) live in DDR per ADR-049; `rec_fetch`/`rec_buf` already name that contract. The
    tile window is sized from one layer's shapes (checked against a real 784 layer: 392 A + 196 W + 32 Z tiles > NT=512,
    so NT and the base map must be sized from the real layer before board integration).
+
+## 5.172 THE AREA MAP AFTER FEEDER=0, 2026-12-09
+
+| block | lut | ff | bram |
+| :--- | ---: | ---: | ---: |
+| `tile_bank16` FEEDER=0 | **88** | 3 | 89 |
+| `tile_bank16` FEEDER=1 | 15,818 | 121 | 121 |
+| `grad_window` | 1,631 | 724 | 9 |
+| `acc_store` | ~0 | ~0 | 24 |
+| `ans_store` | 989 | 239 | 11 |
+| `stage_seq` | 12,679 | 6,942 | 122 |
+| `train_step` | 24,022 | 28,093 | 122 |
+| **`train_top`** | **23,875** | **25,476** | **133** |
+
+`FEEDER=0` removed 15,730 LUT of 16:1 muxes from the store. BRAM now sums exactly across instances
+(89+11+9+24 = 133), so nothing is shared: **the store's five flat copies are 75 of the 133 BRAM.**
+
+### The BRAM fight, stated as one fact
+
+`tile_bank16`'s flat port is five independent read addresses per clock (activation + four lanes). A block RAM has ONE
+read port (simple dual port: 1 write + 1 read) or TWO (true dual port: R/W + R/W). So five reads cost five copies.
+**Three routes, in order of payoff:**
+
+1. **True dual port: two reads per copy.** Phase-exclusive writes let one RAMB36 pair serve 2 read addresses per clock:
+   5 copies (75 BRAM) -> 3 copies (45 BRAM), same clocks.
+2. **One layer's store, not three encodes at once.** A real 784-wide layer needs 392 A tiles + 196 W tiles + 32 Z tiles
+   = 620 > NT=512, so the store must be sized from one PHASE and refilled by the in-stream. NT 512 -> 256 halves every
+   copy: 45 -> 23 BRAM. Together those clear the 28 BRAM target.
+3. `acc_store` (24 BRAM at DEPTH=4096) must be sized to the walk's real word count.
+
+### The LUT fight
+
+`stage_seq` own logic is 12,679 LUT (including a 88-LUT store): the encoder sequencing, the drain, the window fills.
+`train_step` minus `stage_seq` is ~11,300 LUT: `grad_rec` x2, `dz_chain` and `train_seq` (the optimiser). Target is
+10,640 for the whole top, so both halves must shrink: the walker's per-clock muxes and the optimiser's datapath.
