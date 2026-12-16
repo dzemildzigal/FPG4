@@ -9635,3 +9635,35 @@ The window must read **one record per clock**, as one word:
 Expected after the fix: `grad_window` ~ 1k LUT / 1k FF / ~18 BRAM, `stage_seq` ~ 12k LUT / 7k FF, and `train_top`
 inside the target for LUT and FF. **Block RAM is the remaining question: 130 of 140 is 93 % of the chip's BRAM, and
 NT=512 with five copies is 73 of them.** The BRAM budget and the LUT budget are two separate fights.
+
+## 5.169 grad_window IS 200x SMALLER; 83 BENCHES GREEN; train_top STILL CRASHES VIVADO, 2026-12-08
+
+### Measured
+
+| block | before | after |
+| :--- | ---: | ---: |
+| `grad_window` (N=64, NB=8) | 104,783 lut / 328,321 ff / 0 bram | **1,631 lut / 724 ff / 9 bram** |
+| `stage_seq` (one layer) | 116,089 lut / 334,531 ff / 130 bram | **26,420 lut / 7,022 ff / 122 bram** |
+| `tile_bank16` (NT=512) | 1,652 lut / 39 ff / 108 bram | 15,818 lut / 121 ff / 121 bram |
+
+`grad_window` now holds one record per 640-bit word (512 words = 9 RAMB36). The fill is read-modify-write; the column read is
+one clock; the row read (`tr_en`) is a sixteen-read sweep with the result held until the next request, and the encoder waits
+for `win_valid` on its data clock so the slower answer costs clocks and not correctness. **The whole training datapath is now
+7,022 flip-flops, down from 334,531.**
+
+### tile_bank16 grew in LUT and BRAM, and why
+
+- three read copies (bkr, bkc, bkq) because `lane_feeder` reads row and quad in one clock and `da_feeder` reads col and
+  quad at two different tiles in one clock. In the walker only row and flat are used, so synthesis should trim two copies.
+- 121 BRAM at NT=512: 75 for the five flat copies, 45 for the three bank copies. **That is 86 % of the chip's 140 BRAM.**
+  The five copies are the four lanes plus the activation: those are real. The three bank copies are the old feeder ports.
+
+### What is still wrong
+
+1. **`train_top` synthesis crashes Vivado** (`EXCEPTION_ACCESS_VIOLATION`, no message) after the tile_bank16 change.
+   `stage_seq` and `tile_bank16` synthesise alone. The next step is a top-down bisect: `train_step`, then `train_top`.
+2. **`stage_seq` is 26,420 LUT against the 10,640 budget (20 %).** Most of it is `tile_bank16`'s 15,818: three bank
+   copies with sixteen-way 64-bit muxes. The walker path does not need bkc/bkq. Trimming or simplifying those muxes is the
+   next LUT reduction.
+3. **BRAM 122 of 140 (87 %).** Under-20 % needs NT to fall (512 is 8 layers' worth of headroom for one layer's ~200)
+   and the bank copies to go.
