@@ -10227,3 +10227,52 @@ Nine benchmark gates PASS `GATES DONE` (board_path, desc_ram 56, fwd_engine, fwd
 stage_fwd, train_top). Full 86-bench gate on `2b3c74b` before this change: **86 PASS, GATES DONE** (1082 s).
 
 NEXT: build bitstream 4 from this tree, deploy, run `tr_run.py`, `run3b.py 12` and `acc10k.py 10000` on silicon.
+
+## 5.185 BITSTREAM 4 ON SILICON: THE FULL MNIST TEST SET EXACT, 120,000 OF 120,000, 2026-12-16
+
+**Tree `de0dfbf`** = the requantisation fix of 5.184 (`558038d`, full 86-bench gate PASS `GATES DONE`, 1088 s) plus the
+build-3 timing fixes. Bitstream 4, md5 `1b1fa6b0f966b74df8b4b1f1abc38446`, deployed with `deploy.sh` (`DEPLOY OK`).
+
+**The timing fixes** (no multiply in any record address path; the requant mask latched per run):
+- `grad_rec`: `base + rec * stride + goff + wcnt` grew a multiplier under `-max_dsp 0` and was the worst path of build 3
+  (12 levels, 11.236 ns, `u_dw/wr_addr2 -> rec_mem ADDRARDADDR[14]`). Now a running `rec_base_q` stepped by `stride_q`
+  once per record and `addr_q` stepped by one per word; `wr_addr = addr_q` is a register. `goff_q` is constant per run.
+- `opt_seq`: the record's write base is `wbase_q`, stepped by `stride_q` per record.
+- `rec_buf`: the fetch address is `fbase_q + wcnt`, `fbase_q` stepped by `stride` per fetch.
+- `fwd_shell`: the requantisation mask was a subtract, a shift and a subtract in the data path every clock
+  (`req_shift/req_one/req_mask`, from the registered `w_p_next[slot]`/`w_p_exp[slot]`). Now it is computed once from the
+  registered points and latched at the run freeze: `w_mask[CTX]` (bits to clear), `w_rq_mode[CTX]` (0 pass-through,
+  1 mask, 2 sign fill). The data path is one AND gate per lane and a 2:1 mux.
+- The build-3 worst path `u_train/u_step/u_dw -> rec_mem` is gone from the failing list.
+
+**Build 4 numbers** (placed): **0 DSP48E1**, **18,279 LUT (34.36 %) / 17,508 FF (16.45 %) / 75.5 BRAM (53.93 %, 74
+RAMB36 + 3 RAMB18)**, WNS **-1.170 ns** (TNS -169.525, 467 failing endpoints of 43,129), WHS +0.012, THS 0, WPWS 3.750.
+The worst path is now `u_layers/im_reg[0][1]_replica/C -> u_engine/u_enc/scale_q_reg[0]/D`, 14 levels, 10.892 ns
+(logic 4.206, route 6.686): `im_reg -> sel_q` adder -> `pick` -> `slot` -> `w_p_exp` (RAMS32) -> `u_snap` (scale_snap)
+-> `scale_q`. Every one of the top ten paths starts at the same `im_reg` register; the next timing job is to break the
+`slot` select from the image arithmetic (the selected per-run fields should not be answered through a dynamic array
+index from `slot`) and to shorten the `scale_snap` chain.
+
+**A failed first build of the same tree.** The first `s_build.bat` after `558038d` failed at 2 minutes: the parallel IP
+OOC synth jobs were killed mid-run (`fwd_dma_0_synth_1` `runme.log` truncates with no error, `vivado.jou` ends at
+`source fwd_dma_0.tcl`, 75 GB RAM free, 101 GB disk free, and `bd_top.tcl` deletes and recreates `fwd_proj`). The gate
+was running beside it. Rerunning the build alone succeeded in 928 s. The rule stays: do not run a build beside a gate.
+
+**The 25-bench gate on `de0dfbf`**: PASS `GATES DONE` (13 benches: grad_rec 55,198, grad_walk 8,195, opt_seq 7,733,
+rec_buf 1,322, step_full 206,420, train_state 441,744, opt_engine 1,804, optim_loop 2,233, step_walk 25,486, train_seq 44,
+stage_seq 8,968, stage_fwd 1,538, train_top 7; then 12 benches: bwd_walk 9,216, board_path 128 images 1,541, fwd_engine 64,
+fwd_model 37, ro_join 25, img_batch 1,309, engine_top 213, tile_addr 5,120, store_step 275,326, store_project 227,041,
+step_fmt 234,272, grad_window 26,148). The first attempt of the gate listed a bench name `tb_train_step` that does not
+exist; the gate stopped on the missing design unit after the first 13.
+
+**On silicon, bitstream 4:**
+- `tr_run.py`: PASS, 24 of 24 gradient record words exact.
+- `run3b.py 12`: `1 BATCH OF TWELVE PASS`, all twelve images match the golden.
+- `acc10k.py 10000`: **`1 FULL TEST SET PASS, every logit exact and 9673 of 10000 classified correctly`**.
+  **LOGITS 120,000 of 120,000 values exact, 0 wrong. ACCURACY 9673 of 10000, 96.73 percent.**
+  Batch 0.114 s; arithmetic 8,810,000 clocks, **113,507.4 images per second** of arithmetic, 86,524.7 overall; idle split
+  253 clocks per image (ring wait 3.0, no request 248.0, encoder refusal 6.0); walk 199.0 per image; stalls 60,000;
+  counters blocks 80,000, groups 320,000, drops 0, lost 0, flags 0x0000ba00.
+
+NEXT: break the `im_reg -> slot -> w_p_exp -> scale_q` path (WNS -1.170), then area toward < 20 % (currently 34.36 % LUT,
+53.93 % BRAM, 16.45 % FF).
