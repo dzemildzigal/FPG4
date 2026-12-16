@@ -70,6 +70,7 @@ module fwd_engine
     input  logic [AW-1:0]           d_ac_base,
     input  logic [AW-1:0]           d_wc_base,
     input  logic signed [8:0]       d_p_exp,     // the layer point, from the descriptor
+    input  logic signed [8:0]       d_p_next,    // the next layer's point, for the requantisation between layers
     // HOW MANY IMAGES ONE START RUNS. Zero or one means one image per start, which is the old behaviour and every
     // existing script and bench keeps it. Above one the engine advances the activation window itself.
     // THE IMAGE COUNT IS SIXTEEN BITS. Eight bits made a batch of two hundred and fifty five the largest a single
@@ -179,6 +180,7 @@ module fwd_engine
         .win_base(win_base), .win_blk(win_blk), .win_n(win_n), .win_start(win_start),
         .win_credits(win_credits), .win_w(win_w), .win_bcnt(win_bcnt),
         .d_kb(d_kb), .d_n(d_n), .d_m(d_m), .d_ac_base(d_ac_base), .d_wc_base(d_wc_base), .d_p_exp(d_p_exp),
+        .d_p_next(d_p_next),
         .d_img_n(d_img_n), .d_acc_words(d_acc_words),
         .model_en(model_en), .desc_last(desc_last), .d_bias_base(d_bias_base), .quiet(quiet),
         .run_done(run_done), .img_done(img_done), .acc_base_o(acc_base_o),

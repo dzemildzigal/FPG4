@@ -88,6 +88,9 @@ module fwd_shell
     input  logic [AW-1:0]           d_ac_base,
     input  logic [AW-1:0]           d_wc_base,
     input  logic signed [8:0]       d_p_exp,     // the layer point, from the descriptor
+    // THE NEXT LAYER'S POINT, for the requantisation between layers (`rtl-plan` 5.89 option two). Equal to the layer's
+    // own point when there is no next layer, so the shift is zero there.
+    input  logic signed [8:0]       d_p_next,
     // HOW MANY IMAGES ONE START RUNS. Zero or one means one image per start, which is the old behaviour and every
     // existing script and bench keeps it. Above one the engine advances the activation window itself.
     // THE IMAGE COUNT IS SIXTEEN BITS. Eight bits made a batch of two hundred and fifty five the largest a single
@@ -301,6 +304,7 @@ module fwd_shell
     // is reading. They are the first precondition of the overlap, and they change nothing while the schedule is serial.
     // ONE SET OF FIELDS PER CONTEXT: a single set is safe only while a walk blocks every run.
     logic signed [8:0] w_p_exp[CTX];
+    logic signed [8:0] w_p_next[CTX];
     logic              w_relu[CTX], w_enc_en[CTX], w_enc_up[CTX];
     logic [AW-1:0]     w_bias_base[CTX], w_ac_base[CTX];
 
@@ -311,7 +315,7 @@ module fwd_shell
     logic [7:0]        r_kb, r_n, r_m;
     logic [15:0]       r_img_n;
     logic [AW-1:0]     r_ac_base, r_wc_base, r_acc_words, r_bias_base;
-    logic signed [8:0] r_p_exp;
+    logic signed [8:0] r_p_exp, r_p_next;
     logic              r_last;
     // EVERY FACT A RUN ACTS ON IS TAKEN ON ONE EDGE, THE EDGE THE RUN IS TAKEN, AND NOWHERE ELSE. `r_acc_words`,
     // `desc_last`, the encoder base and the accumulator region all follow the descriptor address, and that address is
@@ -345,6 +349,7 @@ module fwd_shell
         // for exactly the window in which a walk or a finished block needs the layer's fields.
         if (run_start || quiet) begin
             w_p_exp[slot]     <= r_p_exp;
+            w_p_next[slot]    <= r_p_next;
             w_relu[slot]      <= relu_en;
             w_enc_en[slot]    <= enc_en;
             w_enc_up[slot]    <= enc_up;
@@ -357,6 +362,7 @@ module fwd_shell
         r_ac_base    <= d_ac_base;
         r_wc_base    <= d_wc_base;
         r_p_exp      <= d_p_exp;
+        r_p_next     <= d_p_next;
         r_img_n      <= d_img_n;
         r_acc_words  <= d_acc_words;
         r_bias_base  <= d_bias_base;
@@ -695,8 +701,39 @@ module fwd_shell
     logic signed [ACC_W-1:0]  col_amax;
     logic                     col_amax_ok, enc_amax_take;
 
+    // THE REQUANTISATION BETWEEN LAYERS. The integer model moves a layer's answers to the NEXT layer's point before
+    // it encodes them (`fixp_train.forward_int`: `requant(a, p_prev, p, fmt)`), and for an increasing point that is an
+    // arithmetic right shift, which truncates. The encoder here encodes at THIS layer's point, and the reader's scale
+    // carries the point difference, so the codes are already right except for the bits the shift drops: a value that
+    // sits exactly on a payload midpoint after the drop rounds the other way. Measured on the board (image 122 of the
+    // MNIST test set): y = 30722, point 60 to 62, the dropped bits made 30720 exactly three quarters of the scale, the
+    // tie rule took the lower code and the fabric, without the drop, took the upper one. So drop the bits here:
+    // clearing the low d bits of a two's complement value is exactly `(y >>> d) << d` at any sign, and encoding that at
+    // the old point is bit for bit encoding `y >>> d` at the new point (`rtl-plan` 5.89 option two).
+    // A DECREASING POINT NEEDS NOTHING: the shift is a left shift, the ratio to the scale is unchanged, and the reader
+    // divides it out. A shift of forty eight or more leaves only the sign, which is what the arithmetic shift gives.
+    logic signed [9:0] req_shift;
+    logic [5:0]        req_amt;
+    logic [ACC_W-1:0]  req_one;
+    logic signed [ACC_W-1:0] req_mask;
+    logic signed [ACC_W-1:0] col_in[LANES];
+    assign req_shift   = $signed({w_p_next[slot][8], w_p_next[slot]}) - $signed({w_p_exp[slot][8], w_p_exp[slot]});
+    assign req_amt = (req_shift <= 10'sd0) ? 6'd0 : (req_shift >= 10'sd48) ? 6'd48 : 6'(req_shift);
+    assign req_one = {{(ACC_W-1){1'b0}}, 1'b1};
+    assign req_mask = (req_amt >= 6'd48) ? {ACC_W{1'b1}} : ((req_one << req_amt) - 1'b1);
+    always_comb begin
+        for (int k = 0; k < LANES; k++) begin
+            if (req_shift > 10'sd0) begin
+                if (req_shift >= 10'sd48) col_in[k] = o_data[k][ACC_W-1] ? {ACC_W{1'b1}} : {ACC_W{1'b0}};
+                else                  col_in[k] = o_data[k] & ~req_mask;
+            end else begin
+                col_in[k] = o_data[k];
+            end
+        end
+    end
+
     collector #(.LANES(LANES), .BLOCK(BLOCK)) u_col (
-        .clk(clk), .clr(clr | ~w_enc_en[slot]), .v_valid(o_valid && feed_enc), .v_data(o_data),
+        .clk(clk), .clr(clr | ~w_enc_en[slot]), .v_valid(o_valid && feed_enc), .v_data(col_in),
         .q(col_q), .qs(col_qs),
         .amax(col_amax), .amax_ok(col_amax_ok), .amax_take(enc_amax_take),
         .full(col_full), .start(col_start), .done(enc_done), .send(col_send),

@@ -30,11 +30,11 @@ module tb_board_path
     parameter string STORE = "C:/Users/dzemi/fpg4/board/store3.txt",
     parameter string DESC  = "C:/Users/dzemi/fpg4/board/desc3.txt",
     parameter string BIAS  = "C:/Users/dzemi/fpg4/board/bias3.txt",
-    parameter string ACT   = "C:/Users/dzemi/fpg4/board/act256.bin",
+    parameter string ACT   = "C:/Users/dzemi/fpg4/board/act10k.bin",
     parameter string WANT  = "C:/Users/dzemi/fpg4/board/want10k.txt",
-    parameter int unsigned NIMG   = 16,   // images in this run; the steady state is read from image four on
-    parameter int unsigned NBATCH = 16,   // images per batch: the driver clears between batches
-    parameter int unsigned NBATCH_MAX = 16,
+    parameter int unsigned NIMG   = 128,   // images in this run; the steady state is read from image four on
+    parameter int unsigned NBATCH = 128,   // images per batch: the driver clears between batches
+    parameter int unsigned NBATCH_MAX = 128,
     parameter int unsigned AW    = 12,
     parameter int unsigned DEPTH = 4096
 )();

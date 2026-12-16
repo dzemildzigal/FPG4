@@ -292,9 +292,17 @@ module engine_top
         .ro_go(ro_go), .ro_busy(ro_busy), .ro_sent(ro_sent));
 
     // ------------------------------------------------------------------ the descriptor and the run values
+    // THE NEXT LAYER'S POINT IS READ BESIDE THE CURRENT ENTRY, for the requantisation the encoder applies. When the
+    // current entry is the last one there is no next layer, and the encoder is off for it anyway; reading the entry
+    // itself keeps a written value on the port and no X.
+    logic signed [8:0] desc_p_next;
+    logic signed [8:0] e_p_next;
     desc_ram #(.ENTRIES(DESC_ENTRIES)) u_desc (
         .clk(clk), .we(desc_we), .wr_layer(desc_layer), .wr_word(desc_word), .wr_data(desc_data),
-        .rd_layer(mlayer), .q(desc_q));
+        .rd_layer(mlayer), .q(desc_q),
+        .rd_layer_n(desc_q.last ? mlayer : (mlayer + 4'd1)), .p_next(desc_p_next));
+    // ONE LAYER MODE HAS NO NEXT LAYER, so the encoder encodes at this layer's own point and the shift is zero.
+    assign e_p_next = model_en ? desc_p_next : e_p_exp;
 
     run_sel #(.AW(AW)) u_sel (
         .model_en(model_en), .desc(desc_q),
@@ -368,6 +376,7 @@ module engine_top
         .win_base(win_base), .win_blk(win_blk), .win_n(win_n), .win_start(img_done),
         .win_credits(win_credits), .win_w(win_w), .win_bcnt(win_bcnt),
         .d_kb(e_kb), .d_n(e_n), .d_m(e_m), .d_ac_base(e_ac), .d_wc_base(e_wc), .d_p_exp(e_p_exp),
+        .d_p_next(e_p_next),
         .d_img_n(img_n), .d_acc_words(acc_words),
         .model_en(model_en), .desc_last(desc_q.last), .d_bias_base(e_bias_base),
         .quiet(quiet_w), .mlayer(mlayer), .stall(layer_stall),

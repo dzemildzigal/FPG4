@@ -135,7 +135,7 @@ module tb_fwd_engine
   fwd_engine #(.AW(AW), .DEPTH(DEPTH), .LANES(LANES)) dut (
       .clk(clk), .clr(clr), .s_valid(s_valid), .s_block(s_block), .s_scale(s_scale), .s_ready(s_ready), .base_addr(base_addr),
       .words_loaded(words_loaded), .d_kb(d_kb), .d_n(d_n), .d_m(d_m), .d_ac_base(d_ac_base),
-      .d_wc_base(d_wc_base), .d_p_exp(P_EXP_CASE), .d_img_n(d_img_n), .run_done(run_done), .d_acc_words(acc_words),
+      .d_wc_base(d_wc_base), .d_p_exp(P_EXP_CASE), .d_p_next(P_EXP_CASE), .d_img_n(d_img_n), .run_done(run_done), .d_acc_words(acc_words),
       .acc_base_o(acc_base_w), .acc_over(acc_over_w),
       // THE LAYER WALK IS OFF IN THIS BENCH, and it has to be NAMED OFF. An unconnected input port reads X, and an X on
       // `quiet` or on `desc_last` would show up as a mysterious stall rather than as a missing connection.

@@ -10184,3 +10184,46 @@ fwd_model, img_batch, ro_join, stage_fwd, train_top, engine_top, tile_addr).
 
 NEXT: bitstream 3 from this tree (`010b0df` + these) has 0 DSP (MAX_DSP 0 on the IP OOC runs) and `amax16p(UNITS=4)`;
 deploy and run `tr_run.py` and `run3b.py 12` on silicon.
+
+## 5.184 BITSTREAM 3 ON SILICON: TRAINING PASS, INFERENCE EXACT, AND THE REQUANTISATION, 2026-12-16
+
+**Build 3** (tree `2b3c74b`): `-max_dsp 0` reached `synth_1` AND the IP OOC runs (`fwd_fwdtop_0_synth_1` command line
+shows `-max_dsp 0`), so the placed build holds **0 DSP48E1**, **18,092 LUT / 17,498 FF / 75.5 BRAM (74 RAMB36 + 3
+RAMB18)**, WNS **-2.061 ns** (TNS -110.18, 107 failing endpoints). The worst path is no longer the encoder: it is
+`u_train/u_step/u_dw` (grad_rec) write-address carry chain into engine_top's `rec_mem` `ADDRARDADDR[14]`, 12 levels,
+11.236 ns data path (logic 4.938, route 6.298).
+
+**On the board** (md5 `ece6caa54355719113f2b357b83e2e92`):
+- `tr_run.py`: PASS, 24 of 24 gradient record words exact.
+- `run3b.py 12`: **1 BATCH OF TWELVE PASS**, every image's logits equal to the golden.
+- `acc10k.py 10000`: **119,293 of 120,000 logits exact, 707 wrong, 96.73 percent accuracy**. 7 images of the first 1000
+  fail, at irregular indices [122, 266, 422, 427, 497, 814, 819], 9 to 12 words each. Deterministic, reproduced in
+  `tb_board_path` with the first 128 images of `act10k.bin` bit for bit (image 122, 9 words).
+
+**The cause is the requantisation between layers** (`rtl-plan` 5.89, the open decision). The integer model
+`fixp_train.forward_int` moves a layer's answers to the NEXT layer's point before encoding:
+`a2 = y1 >> (p2 - p1)` (an arithmetic right shift, which truncates), then `encode_blocks(a2, p2)`. The fabric encodes
+`y1` at `p1` and the reader's scale carries the point difference, so the codes agree except for the bits the shift
+drops: at image 122, layer 1 value 13, `y1 = 30722`, point 60 to 62, the dropped two low bits make 30720 exactly
+three quarters of the block scale (40960), the tie rule takes the lower code (1) and the fabric without the drop took
+the upper one (2). Measured in simulation: the collector's sixteen values equal `y1` exactly, the layer-0 encoded
+blocks equal Python bit for bit, and the only different nibble is index 13 of layer 1's block 0.
+
+**The fix, option two of 5.89: requantise in the encoder's write path.** For an increasing point the requant is a right
+shift by `d = p_next - p_cur`; clearing the low `d` bits of the two's complement value is exactly `(y >>> d) << d` at
+any sign, and encoding that at `p_cur` is bit for bit encoding `y >>> d` at `p_next` (the scale shifts by the same
+power of two). For a decreasing point nothing is needed: the left shift changes no ratio. A shift of 48 or more leaves
+only the sign, which is what the arithmetic shift gives.
+- `desc_ram`: a second read port for the next layer's point (`rd_layer_n`, `p_next`), a nine-bit distributed array
+  written with word 1. Nine lookup tables, not a second ninety-six bit port.
+- `engine_top`: `.rd_layer_n(desc_q.last ? mlayer : mlayer + 1)`; one-layer mode has no next layer so `e_p_next = e_p_exp`.
+- `fwd_shell`: `d_p_next` captured into `r_p_next` and per-context `w_p_next`, same freeze as the other run fields;
+  `col_in` = `o_data & ~mask` (mask `(1 << d) - 1` when `d > 0`, sign fill when `d >= 48`, pass-through when `d <= 0`)
+  feeds the collector, so `amax16p`, the magnitudes and the quantiser all see the requantised values.
+
+**The bench now sees it.** `tb_board_path` defaults to `NIMG = 128`, one batch of 128, `ACT = act10k.bin` (covers the
+ring wrap at image 12 and the tie at image 122): **PASS, 128 images x 12 words exact, 1541 checks**, arithmetic 881.0.
+Nine benchmark gates PASS `GATES DONE` (board_path, desc_ram 56, fwd_engine, fwd_model, ro_join, img_batch, engine_top,
+stage_fwd, train_top). Full 86-bench gate on `2b3c74b` before this change: **86 PASS, GATES DONE** (1082 s).
+
+NEXT: build bitstream 4 from this tree, deploy, run `tr_run.py`, `run3b.py 12` and `acc10k.py 10000` on silicon.

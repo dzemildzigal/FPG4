@@ -18,6 +18,7 @@ module tb_desc_ram;
   logic [1:0] wr_word;
   logic [31:0] wr_data;
   logic [3:0] rd_layer;
+  logic [3:0] rd_layer_n = 4'd0;
   desc_t      q;
 
   int checks = 0;
@@ -27,8 +28,9 @@ module tb_desc_ram;
   logic clk = 1'b0;
   always #5 clk = ~clk;
 
+  logic signed [8:0] p_next;
   desc_ram dut (.clk(clk), .we(we), .wr_layer(wr_layer), .wr_word(wr_word), .wr_data(wr_data),
-                .rd_layer(rd_layer), .q(q));
+                .rd_layer(rd_layer), .q(q), .rd_layer_n(rd_layer_n), .p_next(p_next));
 
   task automatic chk(input string what, input logic got, input logic want);
     checks++;
@@ -124,6 +126,17 @@ module tb_desc_ram;
         chk32("entry ac_base", {21'd0, q.ac_base}, 32'h0000_0000 + 32'(e));
         chk32("entry enc_base", {21'd0, q.enc_base}, 32'h0000_0000 + 32'(e));
       end
+    end
+    // THE NEXT-LAYER POINT PORT answers the entry `rd_layer_n` names, and only the point field: entry zero's point is
+    // -74, and every entry from one to seven holds word1 = 0x2000_0000 + e whose point field [30:22] is 0x80, which as a
+    // nine bit signed value is +128 and not -128.
+    rd_layer_n = 4'd0;
+    #1;
+    chk_s("p_next entry 0", p_next, -74);
+    for (int e = 1; e < 8; e++) begin
+      rd_layer_n = 4'(e);
+      #1;
+      chk_s("p_next entry", p_next, 128);
     end
 
     // ---------------------------------------------------------------------------------------------

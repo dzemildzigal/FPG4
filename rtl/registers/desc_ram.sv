@@ -43,7 +43,15 @@ module desc_ram
 
     // ------------------------------------------------------------------ the read port, addressed by the walk
     input  logic [3:0] rd_layer,    // the layer the walk is on, which is also the entry number
-    output desc_t      q            // the whole entry, in the field order the package declares
+    output desc_t      q,           // the whole entry, in the field order the package declares
+
+    // ------------------------------------------------------------------ the next layer's point
+    // THE REQUANTISATION BETWEEN LAYERS NEEDS THE NEXT LAYER'S POINT. It is a right shift by the difference, and the
+    // encoder masks those low bits off the value before it quantises. Only the nine point bits are needed, so this port
+    // has its own small distributed array and not a second copy of the whole entry: a read bit costs one lookup table at
+    // this depth, so nine bits are nine lookup tables, against ninety six for a second full port.
+    input  logic [3:0]        rd_layer_n,
+    output logic signed [8:0] p_next
 );
 
     // THE ADDRESS WIDTH IS THE ENTRY COUNT, NOT FOUR. `wr_layer` arrives at four bits because the register map and the
@@ -59,10 +67,16 @@ module desc_ram
     (* ram_style = "distributed" *) logic [31:0] bank1[ENTRIES];
     (* ram_style = "distributed" *) logic [31:0] bank2[ENTRIES];
 
+    // THE POINT FIELD OF WORD ONE, NINE BITS WIDE, in its own small array for the next-layer read port.
+    (* ram_style = "distributed" *) logic signed [8:0] pe_mem[ENTRIES];
+
     always_ff @(posedge clk) begin
         if (we) begin
             if (wr_word == 2'd0) bank0[wr_layer[LAW-1:0]] <= wr_data;
-            if (wr_word == 2'd1) bank1[wr_layer[LAW-1:0]] <= wr_data;
+            if (wr_word == 2'd1) begin
+                bank1[wr_layer[LAW-1:0]]  <= wr_data;
+                pe_mem[wr_layer[LAW-1:0]] <= signed'(wr_data[30:22]);
+            end
             if (wr_word == 2'd2) bank2[wr_layer[LAW-1:0]] <= wr_data;
         end
     end
@@ -71,5 +85,6 @@ module desc_ram
     assign q = desc_t'({bank2[rd_layer[LAW-1:0]],
                         bank1[rd_layer[LAW-1:0]],
                         bank0[rd_layer[LAW-1:0]]});
+    assign p_next = pe_mem[rd_layer_n[LAW-1:0]];
 
 endmodule

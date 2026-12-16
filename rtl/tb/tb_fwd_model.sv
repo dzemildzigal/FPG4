@@ -110,9 +110,11 @@ module tb_fwd_model
   logic signed [ACC_W-1:0] raw_acc;
   logic                     acc_we_seen;
 
+  logic signed [8:0] desc_p_next;
   desc_ram #(.ENTRIES(DESC_ENTRIES)) u_desc (
     .clk(clk), .we(desc_we), .wr_layer(desc_layer), .wr_word(desc_word), .wr_data(desc_data),
-    .rd_layer(mlayer), .q(desc_q));
+    .rd_layer(mlayer), .q(desc_q),
+    .rd_layer_n(desc_q.last ? mlayer : (mlayer + 4'd1)), .p_next(desc_p_next));
 
   // THE SINGLE LAYER REGISTERS ARE TIED OFF, because `model_en` is one for the whole file. Tying them off rather than
   // leaving them floating is what makes the mux's model side the only possible source of a run value.
@@ -132,6 +134,7 @@ module tb_fwd_model
     .s_valid(s_valid), .s_block(s_block), .s_scale(s_scale), .s_ready(s_ready), .base_addr(base_addr),
     .words_loaded(words_loaded),
     .d_kb(e_kb), .d_n(e_n), .d_m(e_m), .d_ac_base(e_ac), .d_wc_base(e_wc), .d_p_exp(e_p_exp),
+    .d_p_next(desc_p_next),
     .d_img_n(img_n_tb), .d_acc_words(e_acc_words),
     .model_en(model_en), .desc_last(e_last), .d_bias_base(e_bias), .quiet(quiet),
     .run_done(run_done), .img_done(img_done), .mlayer(mlayer), .stall(layer_stall),
