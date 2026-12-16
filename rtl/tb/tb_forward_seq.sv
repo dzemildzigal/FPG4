@@ -41,6 +41,7 @@ module tb_forward_seq
     logic clr = 1'b1, start = 1'b0;
     logic [7:0] kb_count = 8'd4, n_count = 8'd8, m_count = 8'd2;
     logic [AW-1:0] ac_base = '0, wc_base = 8'd128, acc_base = '0;
+    logic w_stream = 1'b0;
 
     logic          rd_en;
     logic [AW-1:0] rd_addr_a;
@@ -63,7 +64,7 @@ module tb_forward_seq
     forward_seq #(.LANES(LANES), .AW(AW)) dut (
         .clk(clk), .clr(clr), .start(start), .kb_count(kb_count), .n_count(n_count), .m_count(m_count),
         .ac_base(ac_base), .wc_base(wc_base),
-        .w_swap(1'b0), .w_nst_in('0), .st_mode(1'b0), .ac_blk_st('0), .ac_row_st('0),
+        .w_swap(1'b0), .w_stream(w_stream), .w_nst_in('0), .st_mode(1'b0), .ac_blk_st('0), .ac_row_st('0),
         .w_blk_st('0), .w_col_st('0), .ac_grp_st('0), .w_grp_st('0),
         .rd_en(rd_en), .rd_addr_a(rd_addr_a), .rd_addr_w(rd_addr_w),
         .rd_block_a(rd_block_a), .rd_scale_a(rd_scale_a),
@@ -76,12 +77,12 @@ module tb_forward_seq
 
     // ---------------------------------------------------------------- the memory model, one clock of read latency
     logic [AW-1:0] m_a = '0;                 // the address of the block on the wires right now
-    logic [AW-1:0] m_w = '0;                 // the first weight address of the block on the wires right now
+    logic [AW-1:0] m_w [LANES];              // the four weight addresses of the block on the wires right now
 
     always_ff @(posedge clk) begin
         if (rd_en) begin
             m_a <= rd_addr_a;
-            m_w <= rd_addr_w[0];
+            for (int k = 0; k < LANES; k++) m_w[k] <= rd_addr_w[k];
             for (int i = 0; i < BLOCK; i++) begin
                 rd_block_a[i] <= payload_t'(4'(rd_addr_a[3:0]) + 4'(i));
                 for (int k = 0; k < LANES; k++) begin
@@ -98,7 +99,7 @@ module tb_forward_seq
     logic rst_cnt = 1'b0;
     int   fire_n, we_n, busy_n;
     logic [AW-1:0] rec_a [MAXFIRE];
-    logic [AW-1:0] rec_w [MAXFIRE];
+    logic [AW-1:0] rec_w [LANES][MAXFIRE];
     logic          rec_last [MAXFIRE];
     logic [AW-1:0] wrote_at [MAXFIRE];
 
@@ -110,7 +111,7 @@ module tb_forward_seq
         end else begin
             if (lane_valid && fire_n < MAXFIRE) begin
                 rec_a[fire_n]    <= m_a;
-                rec_w[fire_n]    <= m_w;
+                for (int k = 0; k < LANES; k++) rec_w[k][fire_n] <= m_w[k];
                 rec_last[fire_n] <= lane_last;
                 fire_n++;
             end
@@ -150,6 +151,7 @@ module tb_forward_seq
         $display("INFO: FORWARD_SEQ case kb %0d n %0d m %0d, %0d elements, %0d blocks", kb_c, n_c, m_c, elem_n, block_n);
 
         // ---- reset the walk and the recorders, then set the shape
+        w_stream = 1'b0;
         kb_count = 8'(kb_c); n_count = 8'(n_c); m_count = 8'(m_c);
         clr = 1'b1; rst_cnt = 1'b1;
         repeat (3) @(negedge clk);
@@ -186,9 +188,9 @@ module tb_forward_seq
                     ok = (rec_a[i] == AW'(m * kb_c + kb));
                     check(ok, $sformatf("case kb %0d n %0d m %0d fire %0d activation %0d, expected %0d",
                                         kb_c, n_c, m_c, i, rec_a[i], m * kb_c + kb));
-                    ok = (rec_w[i] == AW'(expect_w));
+                    ok = (rec_w[0][i] == AW'(expect_w));
                     check(ok, $sformatf("case kb %0d n %0d m %0d fire %0d weight %0d, expected %0d",
-                                        kb_c, n_c, m_c, i, rec_w[i], expect_w));
+                                        kb_c, n_c, m_c, i, rec_w[0][i], expect_w));
                     ok = (rec_last[i] == (kb == kb_c - 1));
                     check(ok, $sformatf("case kb %0d n %0d m %0d fire %0d marker %0b, expected %0b",
                                         kb_c, n_c, m_c, i, rec_last[i], kb == kb_c - 1));
@@ -214,6 +216,83 @@ module tb_forward_seq
         $display("INFO: FORWARD_SEQ case kb %0d n %0d m %0d: %0d clocks, %0d fires, %0d words", kb_c, n_c, m_c, busy_n, fire_n, we_n);
     endtask
 
+    // ---------------------------------------------------------------- the batched streamed-weight walk
+    // N0 OUTER, M INNER, weights in a compact two-buffer window. The walk visits group g, then image m, then block kb.
+    // The weight address is `wc_base + (g&1)*kb*4 + kb*4 + lane`; the activation address is `m*kb + kb`; the answer word
+    // is `base + m*(n/4) + g`.
+    task automatic run_batch_case(input int kb_c, input int n_c, input int m_c);
+        automatic int groups = n_c / LANES;
+        automatic int block_n = groups * m_c * kb_c;
+        automatic int elem_n = groups * m_c;
+        automatic int expect_w, p;
+        automatic int g, m, kb, idx, e;
+        automatic bit ok;
+
+        $display("INFO: FORWARD_SEQ batch kb %0d n %0d m %0d, %0d groups, %0d blocks", kb_c, n_c, m_c, groups, block_n);
+
+        w_stream = 1'b1;
+        kb_count = 8'(kb_c); n_count = 8'(n_c); m_count = 8'(m_c);
+        clr = 1'b1; rst_cnt = 1'b1;
+        repeat (3) @(negedge clk);
+        clr = 1'b0; rst_cnt = 1'b0;
+        repeat (2) @(negedge clk);
+
+        start = 1'b1;
+        @(negedge clk);
+        start = 1'b0;
+
+        fork : guard
+            begin
+                wait (done === 1'b1);
+                disable guard;
+            end
+            begin
+                repeat (block_n * 4 + 400) @(negedge clk);
+                check(1'b0, $sformatf("batch kb %0d n %0d m %0d never finished: fires %0d busy %0b", kb_c, n_c, m_c, fires, busy));
+                disable guard;
+            end
+        join
+        repeat (2) @(negedge clk);
+
+        check(fire_n == block_n, $sformatf("batch kb %0d n %0d m %0d fired %0d blocks, the walk has %0d", kb_c, n_c, m_c, fire_n, block_n));
+        for (g = 0; g < groups; g++) begin
+            p = g % 2;
+            for (m = 0; m < m_c; m++) begin
+                for (kb = 0; kb < kb_c; kb++) begin
+                    idx = ((g * m_c + m) * kb_c) + kb;
+                    if (idx < fire_n) begin
+                        expect_w = 128 + (p * kb_c * LANES) + kb * LANES;
+                        ok = (rec_a[idx] == AW'(m * kb_c + kb));
+                        check(ok, $sformatf("batch kb %0d n %0d m %0d fire %0d group %0d img %0d kb %0d activation %0d, expected %0d",
+                                            kb_c, n_c, m_c, idx, g, m, kb, rec_a[idx], m * kb_c + kb));
+                        for (int k = 0; k < LANES; k++) begin
+                            ok = (rec_w[k][idx] == AW'(expect_w + k));
+                            check(ok, $sformatf("batch kb %0d n %0d m %0d fire %0d lane %0d weight %0d, expected %0d",
+                                                kb_c, n_c, m_c, idx, k, rec_w[k][idx], expect_w + k));
+                        end
+                        ok = (rec_last[idx] == (kb == kb_c - 1));
+                        check(ok, $sformatf("batch kb %0d n %0d m %0d fire %0d marker %0b, expected %0b",
+                                            kb_c, n_c, m_c, idx, rec_last[idx], kb == kb_c - 1));
+                    end
+                end
+            end
+        end
+        check(we_n == elem_n, $sformatf("batch kb %0d n %0d m %0d wrote %0d words, the walk has %0d elements", kb_c, n_c, m_c, we_n, elem_n));
+        for (g = 0; g < groups; g++) begin
+            for (m = 0; m < m_c; m++) begin
+                e = g * m_c + m;
+                if (e < we_n) begin
+                    ok = (wrote_at[e] == AW'(m * groups + g));
+                    check(ok, $sformatf("batch kb %0d n %0d m %0d write %0d landed at %0d, expected %0d",
+                                        kb_c, n_c, m_c, e, wrote_at[e], m * groups + g));
+                end
+            end
+        end
+        check(busy_n == block_n + 7, $sformatf("batch kb %0d n %0d m %0d took %0d clocks, and %0d blocks with one of fill and six of lane is %0d",
+                                               kb_c, n_c, m_c, busy_n, block_n, block_n + 7));
+        $display("INFO: FORWARD_SEQ batch kb %0d n %0d m %0d: %0d clocks, %0d fires, %0d words", kb_c, n_c, m_c, busy_n, fire_n, we_n);
+    endtask
+
     initial begin
         repeat (2) @(negedge clk);
         // THE SMALLEST, then the shapes the engine actually runs: a short reduction, a long one, a row of many elements,
@@ -223,11 +302,15 @@ module tb_forward_seq
         run_case(4, 64, 1);
         run_case(49, 8, 1);
         run_case(49, 64, 1);
+        // THE BATCHED STREAMED-WEIGHT WALK
+        run_batch_case(2, 8, 2);
+        run_batch_case(3, 8, 4);
+        run_batch_case(4, 12, 3);
 
         if (fails == 0) begin
             // THE LEADING SPACE IS THE HOUSE STYLE AND IT IS LOAD BEARING: `gate.bat` looks for the string " PASS: " to
             // prove a bench reached its summary, so a summary without it fails the gate while the bench passes.
-            $display(" PASS: FORWARD_SEQ five shapes, order and words and clocks exact, %0d checks", checks);
+            $display(" PASS: FORWARD_SEQ five shapes and three batch shapes, order and words and clocks exact, %0d checks", checks);
         end else begin
             $display("Fatal: FORWARD_SEQ: %0d of %0d checks failed", fails, checks);
         end

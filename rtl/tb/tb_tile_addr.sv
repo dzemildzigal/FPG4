@@ -50,7 +50,7 @@ module tb_tile_addr;
         .clk(clk), .clr(clr), .start(start),
         .kb_count(kb_count), .n_count(n_count), .m_count(m_count),
         .ac_base(ac_base), .wc_base(wc_base),
-        .w_swap(1'b0), .w_nst_in('0), .st_mode(st_mode),
+        .w_swap(1'b0), .w_stream(1'b0), .w_nst_in('0), .st_mode(st_mode),
         .ac_blk_st(AW'(16)), .ac_row_st('0), .w_blk_st(AW'(16)), .w_col_st(AW'(1)),
         .ac_grp_st(AC_GRP), .w_grp_st(WC_GRP),
         .rd_en(rd_en), .rd_addr_a(rd_addr_a), .rd_addr_w(rd_addr_w),

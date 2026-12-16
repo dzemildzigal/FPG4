@@ -41,7 +41,7 @@ module tb_stage_fwd;
         .n_img(16'd0), .n_feat(16'd0), .n_cls(16'd0), .nb_a(16'd0), .ng_a(16'd0), .ng_w(16'd0),
         .base_a(16'd0), .base_z(16'd0), .base_w(16'd0),
         .fwd_mode(fwd_mode), .fwd_kb(fwd_kb), .fwd_n(fwd_n), .fwd_m(fwd_m),
-        .fwd_ac_base(fwd_ac_base), .fwd_wc_base(fwd_wc_base), .fwd_p(fwd_p),
+        .fwd_ac_base(fwd_ac_base), .fwd_wc_base(fwd_wc_base), .fwd_p(fwd_p), .fwd_wstream(1'b0),
         .fwd_acc_base('0), .fwd_ext_rd(1'b0), .ext_rd_en(1'b0), .ext_rd_addr('0), .ext_rd_data(),
         .dbg_en(1'b0), .dbg_addr('0), .dbg_word(), .dbg_lane_valid(), .dbg_acc_we(), .dbg_acc_addr(),
         .dbg_acc0(), .dbg_first_fire(), .dbg_fires(), .dbg_phase(), .walk_busy(),

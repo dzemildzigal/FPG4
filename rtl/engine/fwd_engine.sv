@@ -159,6 +159,7 @@ module fwd_engine
     // benches drive the same shell the shipped top uses, and the engine they exercise is the one engine.
     logic                     eng_start, eng_rd_en, eng_busy, eng_done;
     logic [7:0]               eng_kb, eng_n, eng_m;
+    logic                     eng_wstream;
     logic [AW-1:0]            eng_ac_base, eng_wc_base;
     logic [14:0]              eng_acc_base, eng_rd_addr;
     logic signed [8:0]        eng_p_exp;
@@ -203,7 +204,8 @@ module fwd_engine
         .s_valid(s_valid), .s_block(s_block), .s_scale(s_scale), .s_ready(s_ready), .base_addr(base_addr),
         .win_base(win_base), .win_blk(win_blk), .win_n(win_n), .win_start(win_start),
         .win_credits(win_credits), .win_w(win_w), .win_bcnt(win_bcnt),
-        .d_kb(d_kb), .d_n(d_n), .d_m(d_m), .d_ac_base(d_ac_base), .d_wc_base(d_wc_base), .d_p_exp(d_p_exp),
+        .d_kb(d_kb), .d_n(d_n), .d_m(d_m), .d_ac_base(d_ac_base), .d_wc_base(d_wc_base), .d_wstream(1'b0),
+        .d_p_exp(d_p_exp),
         .d_p_next(d_p_next),
         .d_img_n(d_img_n), .d_acc_words(d_acc_words),
         .model_en(model_en), .desc_last(desc_last), .d_bias_base(d_bias_base), .quiet(quiet),
@@ -220,7 +222,7 @@ module fwd_engine
         .tick32(tick32), .last_run_at(last_run_at), .done_at(done_at), .ac_base_dbg(ac_base_dbg),
         .enc_en(enc_en), .enc_up(enc_up), .enc_base(enc_base), .enc_blocks(enc_blocks), .enc_clips(enc_clips),
         .enc_drops(enc_drops), .enc_groups(enc_groups), .enc_lost(enc_lost), .enc_hold(enc_hold), .enc_pend(enc_pend),
-        .eng_start(eng_start), .eng_kb(eng_kb), .eng_n(eng_n), .eng_m(eng_m),
+        .eng_start(eng_start), .eng_kb(eng_kb), .eng_n(eng_n), .eng_m(eng_m), .eng_wstream(eng_wstream),
         .eng_ac_base(eng_ac_base), .eng_wc_base(eng_wc_base), .eng_acc_base(eng_acc_base), .eng_p_exp(eng_p_exp),
         .eng_busy(eng_busy), .eng_done(eng_done), .eng_walk_busy(tap_walk_busy),
         .eng_rd_en(eng_rd_en), .eng_rd_addr(eng_rd_addr), .eng_rd_data(ext_rd_data),
@@ -239,7 +241,7 @@ module fwd_engine
     train_top #(.NLAYER(2), .BLOCK(BLOCK), .LANES(LANES), .DW(40), .GW(48), .PW(7), .NT(256), .TAW(8), .NB(8), .NF(64), .RAW(32))
     u_train (
         .clk(clk), .clr(clr), .start(1'b0), .mode(1'b0), .rec_stall(1'b0),
-        .fwd_start(eng_start), .fwd_kb(eng_kb), .fwd_n(eng_n), .fwd_m(eng_m),
+        .fwd_start(eng_start), .fwd_kb(eng_kb), .fwd_n(eng_n), .fwd_m(eng_m), .fwd_wstream(eng_wstream),
         .fwd_ac_base(14'(eng_ac_base)), .fwd_wc_base(14'(eng_wc_base)), .fwd_p(eng_p_exp),
         .fwd_acc_base(eng_acc_base), .fwd_ext_rd(1'b1),
         .ext_rd_en(eng_rd_en), .ext_rd_addr(eng_rd_addr), .ext_rd_data(ext_rd_data),

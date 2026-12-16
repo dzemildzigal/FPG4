@@ -45,6 +45,7 @@ module train_top
     input  logic [7:0]               fwd_kb, fwd_n, fwd_m,
     input  logic [TAW+3:0]           fwd_ac_base, fwd_wc_base,
     input  logic signed [8:0]        fwd_p,
+    input  logic                     fwd_wstream,
     input  logic [14:0]              fwd_acc_base,
     input  logic                     fwd_ext_rd,
     input  logic                     ext_rd_en,
@@ -175,7 +176,7 @@ module train_top
     u_step (
         .clk(clk), .clr(clr), .start(start & mode), .rec_stall(rec_stall),
         .fwd_start(fwd_start), .fwd_kb(fwd_kb), .fwd_n(fwd_n), .fwd_m(fwd_m),
-        .fwd_ac_base(fwd_ac_base), .fwd_wc_base(fwd_wc_base), .fwd_p(fwd_p),
+        .fwd_ac_base(fwd_ac_base), .fwd_wc_base(fwd_wc_base), .fwd_p(fwd_p), .fwd_wstream(fwd_wstream),
         .fwd_acc_base(fwd_acc_base), .fwd_ext_rd(fwd_ext_rd),
         .ext_rd_en(ext_rd_en), .ext_rd_addr(ext_rd_addr), .ext_rd_data(ext_rd_data),
         .dbg_en(dbg_en), .dbg_addr(dbg_addr), .dbg_word(dbg_word),

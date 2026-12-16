@@ -54,6 +54,10 @@ module forward_seq
     // it was, bit for bit, which is what every existing bench and the board run depend on.
     input  logic                    w_swap,    // high: the two strides are exchanged, which is the dW walk
     input  logic [AW-1:0]           w_nst_in,  // the stride of one output column when swapped: the image block count
+    // THE BATCHED STREAMED-WEIGHT WALK. High: the output groups are outer and the images inner (n0 outer, m inner), and
+    // the weights sit in a compact two-buffer window instead of the full store: group g at `wc_base + (g&1)*kb*LANES`,
+    // block (kb, lane k) at that base + kb*LANES + k. Only for the 1-D forward walk; the 2-D training walk ignores it.
+    input  logic                    w_stream,
     // THE TRAINING MODE'S OWN STRIDES, ONE NUMBER PER ADDRESS AXIS. A tile store holds a tile's scale ONCE for its sixteen
     // banks, so a "block of sixteen values" in that store is one BANK of one TILE and consecutive reduction blocks are
     // sixteen flat addresses apart, not one. Four numbers express every layout this design has:
@@ -167,6 +171,14 @@ module forward_seq
     logic [AW-1:0]         w_nst_q;
     logic [AW-1:0]         n_off;
 
+    // THE BATCHED WALK'S OWN STATE, LATCHED AT THE START: the mode, the compact group length (kb_count * LANES), the
+    // current group's base and the buffer parity (0: buffer 0 at wc_base, 1: buffer 1 at wc_base + wgrp).
+    localparam int unsigned LSH = $clog2(LANES);
+    logic                  w_stream_q;
+    logic [AW-1:0]         wgrp_q;
+    logic [AW-1:0]         wg_base_q;
+    logic                  wtgl_q;
+
     // THE 2-D ADDRESS MULTIPLIES ARE RUNNING BASES TOO. The tiled form is
     //   ac  = ac_base + (m >> 4) * ac_grp_st + (m & 15) + kb * ac_blk_st
     //   wc  = wc_base + (n0 >> 4) * w_grp_st + (n0 & 15 + k) + kb * w_blk_st
@@ -271,6 +283,9 @@ module forward_seq
             if (st_mode_q) begin
                 // the same 2-D form, with the output element `n0 + k` in place of the row
                 rd_addr_w[k] = wc_base_r + w_grp + AW'(n0 & 8'd15) + AW'(k) + w_kb;
+            end else if (w_stream_q) begin
+                // compact streamed window: w_row already holds the group base plus kb*LANES
+                rd_addr_w[k] = w_row + AW'(k);
             end else begin
                 rd_addr_w[k] = w_swap_q ? (w_row + n_off + AW'(k) * w_nst_q)
                                         : (w_row + AW'(n0) + AW'(k));
@@ -307,6 +322,10 @@ module forward_seq
             w_kst_q   <= AW'(1);
             w_nst_q   <= AW'(1);
             w_swap_q  <= 1'b0;
+            w_stream_q  <= 1'b0;
+            wgrp_q      <= '0;
+            wg_base_q   <= '0;
+            wtgl_q      <= 1'b0;
             st_mode_q <= 1'b0;
             ac_blk_st_q <= AW'(1);
             w_blk_st_q  <= AW'(1);
@@ -392,6 +411,11 @@ module forward_seq
                     // therefore walked with the reset values: mode nought, every stride one. `tb_tile_addr` read address
                     // 1 where the tiled form says 16 — the forward expression, with `st_mode_q` stuck at nought.
                     st_mode_q   <= st_mode;
+                    // the batched streamed-weight walk is a 1-D forward mode only; the 2-D training walk never enters it
+                    w_stream_q  <= w_stream && !st_mode;
+                    wgrp_q      <= AW'(kb_count) << LSH;
+                    wg_base_q   <= wc_base;
+                    wtgl_q      <= 1'b0;
                     ac_blk_st_q <= ac_blk_st;
                     // THE WEIGHT BLOCK STEP WAS LATCHED ONLY IN THE RESET. It stayed at one for every run, so the walk
                     // read bank after bank of ONE tile instead of a block of sixteen addresses per reduction step: kb 1
@@ -430,35 +454,65 @@ module forward_seq
                     // THE BLOCK STEP: the inference walk steps by a whole output row, the swapped walk by one, the
                     // tile store by sixteen.
                     w_row <= st_mode_q ? (w_row + w_kst_q)
-                           : (w_swap_q ? (w_row + AW'(1)) : (w_row + AW'(n_q)));
+                           : (w_stream_q ? (w_row + AW'(LANES))
+                           : (w_swap_q ? (w_row + AW'(1)) : (w_row + AW'(n_q))));
                 end else begin
                     kb    <= 8'd0;
                     ac_kb <= '0;
                     w_kb  <= '0;
-                    w_row <= wc_q;
-                    if ((n0 + 8'(LANES)) < n_q) begin
-                        n0    <= n0 + 8'(LANES);
-                        if ((n0 & 8'd15) == 8'd12) w_grp <= w_grp + w_grp_st_q;
-                        if (w_swap_q) n_off <= n_off + AW'(LANES) * w_nst_q;
-                    end else begin
-                        // THE COLUMN OFFSET WRAPS WITH THE COLUMN. `n_off` carries `n0 * w_nst` so the multiply stays out
-                        // of the memory's path; leaving it standing when `n0` wrapped walked the next row at the end of
-                        // the previous one, which is how `tb_fwd_engine` read 355 where the model says 39.
-                        n0    <= 8'd0;
-                        n_off <= '0;
-                        w_grp <= '0;
+                    if (w_stream_q) begin
+                        // N0 OUTER, M INNER. One output group of four columns stays in its compact buffer while every
+                        // image of the batch walks the reduction axis with it; the two buffers alternate by group.
                         if ((m + 8'd1) < m_q) begin
                             m       <= m + 8'd1;
-                            if ((m & 8'd15) == 8'd15) ac_grp <= ac_grp + ac_grp_st_q;
-                            ac_row  <= (st_mode_q ? (ac_row + ac_row_st_q) : (ac_row + AW'(kb_q)));
-                            // THE SAME CLOCK AS `m`, SO THE TWO CANNOT DRIFT. `addr_c` samples them both before this
-                            // edge, so the element being written uses the row it was computed in, not the next one.
+                            ac_row  <= ac_row + AW'(kb_q);
                             row_off <= row_off + 16'(n_q);
+                            w_row   <= wg_base_q;             // the same weight group again, for the next image
                         end else begin
-                            // ONLY THE FINAL ELEMENT raises the flag that holds `done` back until the write lands.
-                            // Setting it on every element made `done` rise after the first one: measured, 2 fires and
-                            // 1 accumulator write where the case needs 12 and 6.
-                            running <= 1'b0;
+                            m       <= 8'd0;
+                            ac_row  <= ac_base_r;
+                            row_off <= '0;
+                            if ((n0 + 8'(LANES)) < n_q) begin
+                                n0        <= n0 + 8'(LANES);
+                                if ((n0 & 8'd15) == 8'd12) w_grp <= w_grp + w_grp_st_q;
+                                wg_base_q <= wc_base_r + (wtgl_q ? '0 : wgrp_q);
+                                wtgl_q    <= ~wtgl_q;
+                                w_row     <= wc_base_r + (wtgl_q ? '0 : wgrp_q);
+                            end else begin
+                                n0        <= 8'd0;
+                                n_off     <= '0;
+                                w_grp     <= '0;
+                                wg_base_q <= wc_base_r;
+                                wtgl_q    <= 1'b0;
+                                running   <= 1'b0;
+                            end
+                        end
+                    end else begin
+                        w_row <= wc_q;
+                        if ((n0 + 8'(LANES)) < n_q) begin
+                            n0    <= n0 + 8'(LANES);
+                            if ((n0 & 8'd15) == 8'd12) w_grp <= w_grp + w_grp_st_q;
+                            if (w_swap_q) n_off <= n_off + AW'(LANES) * w_nst_q;
+                        end else begin
+                            // THE COLUMN OFFSET WRAPS WITH THE COLUMN. `n_off` carries `n0 * w_nst` so the multiply stays out
+                            // of the memory's path; leaving it standing when `n0` wrapped walked the next row at the end of
+                            // the previous one, which is how `tb_fwd_engine` read 355 where the model says 39.
+                            n0    <= 8'd0;
+                            n_off <= '0;
+                            w_grp <= '0;
+                            if ((m + 8'd1) < m_q) begin
+                                m       <= m + 8'd1;
+                                if ((m & 8'd15) == 8'd15) ac_grp <= ac_grp + ac_grp_st_q;
+                                ac_row  <= (st_mode_q ? (ac_row + ac_row_st_q) : (ac_row + AW'(kb_q)));
+                                // THE SAME CLOCK AS `m`, SO THE TWO CANNOT DRIFT. `addr_c` samples them both before this
+                                // edge, so the element being written uses the row it was computed in, not the next one.
+                                row_off <= row_off + 16'(n_q);
+                            end else begin
+                                // ONLY THE FINAL ELEMENT raises the flag that holds `done` back until the write lands.
+                                // Setting it on every element made `done` rise after the first one: measured, 2 fires and
+                                // 1 accumulator write where the case needs 12 and 6.
+                                running <= 1'b0;
+                            end
                         end
                     end
                 end

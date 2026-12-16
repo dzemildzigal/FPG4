@@ -10479,3 +10479,46 @@ width is kept.
 - LUT: `lane_array` 2,608, `enc_block` 1,525, `grad_rec` 2,050, `grad_window` 1,627, `axis_block_asm` 1,075,
   `tile_encode` 16 `mag48` 1,152, `enc_share` 2,564 (500 of it input muxes). Sharing the magnitude units that
   `amax16p` recomputes beside `collector` and `tile_encode` would save about 576 LUT with no throughput cost.
+
+## 5.190 THE BATCHED STREAMED-WEIGHT WALK IN `forward_seq` (TASK 3b, STEP 1)
+
+`forward_seq` now has a second 1-D forward loop order, selected by a new one-bit input `w_stream` (latched at `start`
+as `w_stream_q <= w_stream && !st_mode`). It is the first executable piece of §5.189; the store split, the layer-major
+`fwd_shell` schedule and the weight delivery path are not built yet.
+
+- **Order.** The old 1-D order is m outer, n0 middle, kb inner (one image finishes all its output groups before the next
+  image starts). The streamed order is **n0 outer, m inner, kb innermost**: one output group of four columns stays in a
+  compact weight buffer while every image of the batch walks the reduction axis with it. Every element still ends on
+  its closing `kb`, raises `lane_last`, and the final element of the whole walk lowers `running`, so `done`,
+  `closing_last` and the clock-cost rule (blocks + 1 fill + 6 lane clocks) do not change.
+- **Weight window addressing.** `wgrp_q = kb_count << log2(LANES)` is one group's size. Group `g` uses buffer
+  `g & 1`: base `wc_base` for even groups, `wc_base + wgrp_q` for odd groups (`wg_base_q`, parity `wtgl_q`). Inside a
+  block the four lanes read `w_row + k`, and `w_row` steps by `LANES` on every `kb` advance, so block `(kb, lane k)`
+  sits at `base + kb*LANES + k`. On an image advance `w_row` returns to `wg_base_q` (the same group's base again). On
+  a group advance `wg_base_q` and `w_row` take the next buffer's base and the parity toggles. On the group wrap both
+  return to `wc_base` and parity 0, so the next run is not affected.
+- **Activation addressing.** `ac_row` starts at `ac_base` (image 0's row), steps by `kb_q` on an image advance, and
+  resets to `ac_base_r` on the batch wrap. `row_off` steps by `n_q` on an image advance and resets to zero on the
+  wrap. The answer address formula is unchanged: word `(m*n_q + n0)/4` relative to `acc_base`, so with `rows_word`
+  the same `acc_addr` path writes image `m`'s word `(n0>>2)` at `acc_base + m*(n_q>>2) + (n0>>2)`.
+- **Descriptor bits.** `run_sel` drives `e_wstream = model_en ? (desc.wsrc & desc.order) : 1'b0`, using the two
+  reserved descriptor bits already in `fpg4_pkg.sv`: `order` (bit 31 of word 0, N outermost) and `wsrc` (bit 28 of
+  word 0, weights streamed). Both set enables the batched walk; the single-layer register path and the training path
+  tie the bit to zero. The bit is plumbed through `fwd_shell` (`d_wstream` / `eng_wstream`, frozen with the other run
+  fields), `train_top`, `train_step`, `stage_seq` (latched as `lws` at the forward start) and `engine_core` to
+  `forward_seq.w_stream`.
+- **No arithmetic change.** The lanes, the multiplier-free dot product, the collector, the encoder and the answer store
+  are untouched. Only which block pair the walker addresses on which clock changes.
+- **Bench.** `tb_forward_seq` captures all four lane weight addresses per fire and adds three batch cases:
+  `kb 2, n 8, m 2`, `kb 3, n 8, m 4` and `kb 4, n 12, m 3` (three groups exercises parity wrap 0→1→0 and an `n` that
+  is not a power of two). Each case checks fire count, activation address order, all four weight lane addresses,
+  markers, answer write order and the clock count (`block_n + 7`). Measured: 15 / 31 / 43 clocks for 8 / 24 / 36
+  blocks, all entries exact (3,419 checks).
+- **Gate:** `tb_forward_seq` 3419, `tb_tile_addr` 5120, `tb_bwd_walk` 9216, `tb_fwd_model` 37, `tb_ro_join` 25,
+  `tb_img_batch` 1309, `tb_board_path` 1541, `tb_engine_top` 217, `tb_fwd_engine` 64, `tb_stage_fwd` 1538,
+  `tb_stage_seq` 8968, `tb_train_top` 7 — `GATES DONE`.
+- **Full gate before this change** (tree `dfbcc92`, 87 benches): 87 ` PASS: ` lines, `GATES DONE`, 1089 s.
+- **Not done in this step:** the store split (`tile_bank16` region split with weight-window copies), the layer-major
+  `fwd_shell` batch schedule (G-image walk → G-image read-out/encode → next layer), the weight prefetch path and
+  `order`/`wsrc` host descriptor setup. The old 1-D order stays available by clearing either bit, so the bitstream
+  does not change behaviour until the host sets both bits.

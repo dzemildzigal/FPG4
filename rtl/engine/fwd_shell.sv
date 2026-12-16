@@ -87,6 +87,7 @@ module fwd_shell
     input  logic [7:0]              d_m,
     input  logic [AW-1:0]           d_ac_base,
     input  logic [AW-1:0]           d_wc_base,
+    input  logic                    d_wstream,   // batched streamed-weight walk for this run
     input  logic signed [8:0]       d_p_exp,     // the layer point, from the descriptor
     // THE NEXT LAYER'S POINT, for the requantisation between layers (`rtl-plan` 5.89 option two). Equal to the layer's
     // own point when there is no next layer, so the shift is zero there.
@@ -194,6 +195,7 @@ module fwd_shell
     // ---------------------------------------------------------------- THE ONE ENGINE
     output logic                    eng_start,
     output logic [7:0]              eng_kb, eng_n, eng_m,
+    output logic                    eng_wstream,
     output logic [AW-1:0]           eng_ac_base, eng_wc_base,
     output logic [14:0]             eng_acc_base,
     output logic signed [8:0]       eng_p_exp,
@@ -338,6 +340,7 @@ module fwd_shell
     logic [1:0]        img_step;  // images one context steps, from the loop
 
     logic [7:0]        r_kb, r_n, r_m;
+    logic              r_wstream;
     logic [15:0]       r_img_n;
     logic [AW-1:0]     r_ac_base, r_wc_base, r_acc_words, r_bias_base;
     logic signed [8:0] r_p_exp, r_p_next;
@@ -398,6 +401,7 @@ module fwd_shell
         r_kb         <= d_kb;
         r_n          <= d_n;
         r_m          <= d_m;
+        r_wstream    <= d_wstream;
         r_ac_base    <= d_ac_base;
         r_wc_base    <= d_wc_base;
         r_p_exp      <= d_p_exp;
@@ -657,6 +661,7 @@ module fwd_shell
     assign eng_kb       = r_kb;
     assign eng_n        = r_n;
     assign eng_m        = r_m;
+    assign eng_wstream  = r_wstream;
     assign eng_ac_base  = ac_base_eff;
     assign eng_wc_base  = r_wc_base;
     assign eng_acc_base = 15'(acc_img_off[slot]);

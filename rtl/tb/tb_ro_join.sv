@@ -129,7 +129,7 @@ module tb_ro_join
     .r_kb(8'd0), .r_n(8'd0), .r_m(8'd0), .r_ac({AW{1'b0}}), .r_wc({AW{1'b0}}),
     .r_acc_words({AW{1'b0}}), .r_p_exp(9'sd0), .r_relu(1'b0), .r_enc(1'b0), .r_up(1'b0),
     .e_kb(e_kb), .e_n(e_n), .e_m(e_m), .e_ac(e_ac), .e_wc(e_wc), .e_bias(e_bias),
-    .e_acc_words(e_acc_words), .e_p_exp(e_p_exp), .e_relu(e_relu), .e_enc(e_enc), .e_up(e_up), .e_last(e_last));
+    .e_acc_words(e_acc_words), .e_p_exp(e_p_exp), .e_relu(e_relu), .e_enc(e_enc), .e_up(e_up), .e_last(e_last), .e_wstream());
 
   assign enc_base_w = desc_q.enc_base;
   assign enc_en     = e_enc;

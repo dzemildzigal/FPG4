@@ -58,6 +58,7 @@ module stage_seq
     input  logic [7:0]                fwd_kb, fwd_n, fwd_m,
     input  logic [TAW+3:0]            fwd_ac_base, fwd_wc_base,
     input  logic signed [8:0]         fwd_p,
+    input  logic                      fwd_wstream,   // batched streamed-weight walk (1-D forward only)
     input  logic                      blk_we,
     input  logic [TAW+3:0]            blk_addr,
     input  payload_t                  blk_data[BLOCK],
@@ -224,6 +225,7 @@ module stage_seq
     logic [7:0]        lkb, ln, lm;
     logic [FAW-1:0]    lac, lwc, laccb;
     logic              lext;
+    logic              lws;
     logic signed [8:0] lp;
     logic [31:0] clk_q;
     logic [31:0] t_a, t_z, t_w;
@@ -348,7 +350,7 @@ module stage_seq
         .clk(clk), .clr(clr), .start(fs_start),
         .kb_count(fs_kb), .n_count(fs_n), .m_count(dg_m),
         .ac_base(fs_ac_base), .wc_base(fs_wc_base),
-        .w_swap(fwd_mode_q ? 1'b0 : !mode_w), .w_nst_in(fwd_mode_q ? '0 : FAW'(nb_a)),
+        .w_swap(fwd_mode_q ? 1'b0 : !mode_w), .w_stream(lws), .w_nst_in(fwd_mode_q ? '0 : FAW'(nb_a)),
         // THE STRIDES ARE THE ENCODER'S OWN NUMBERING: `tile = base + image_block * n_groups + group`, bank = position.
         // So one step along the reduction is a whole row of tiles, `16 * n_groups` flat blocks, and one step along the
         // output elements is ONE flat block, because the group is the minor axis.
@@ -485,6 +487,7 @@ module stage_seq
             dr_go      <= 1'b0;
             fwd_mode_q <= 1'b0;
             lkb <= '0; ln <= '0; lm <= '0; lac <= '0; lwc <= '0; laccb <= '0; lp <= '0; lext <= 1'b0;
+            lws <= 1'b0;
             t_a        <= '0;
             t_z        <= '0;
             t_w        <= '0;
@@ -511,6 +514,7 @@ module stage_seq
                         lp    <= fwd_p;
                         laccb <= FAW'(fwd_acc_base);
                         lext  <= fwd_ext_rd;
+                        lws   <= fwd_wstream;
                     end
                     st <= fwd_mode ? S_FWD : S_ASK_A;
                 end

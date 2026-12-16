@@ -178,6 +178,7 @@ module engine_top
     logic [AW-1:0]    e_ac, e_wc, e_enc_base, e_bias_base, e_acc_words;
     logic signed [8:0] e_p_exp;
     logic             e_relu, e_enc, e_up, e_last;
+    logic             e_wstream;
 
     logic          ro_start;
     logic [31:0]   ro_clocks_busy;
@@ -199,6 +200,7 @@ module engine_top
     // THE SHELL <-> THE ONE ENGINE
     logic                     sh_start, sh_rd_en, sh_busy, sh_done, sh_walk_busy;
     logic [7:0]               sh_kb, sh_n, sh_m;
+    logic                     sh_wstream;
     logic [AW-1:0]            sh_ac_base, sh_wc_base;
     logic [14:0]              sh_acc_base, sh_rd_addr;
     logic signed [8:0]        sh_p_exp;
@@ -354,7 +356,8 @@ module engine_top
         .r_kb(d_kb), .r_n(d_n), .r_m(d_m), .r_ac(d_ac_base), .r_wc(d_wc_base), .r_acc_words(acc_words),
         .r_p_exp(d_p_exp), .r_relu(relu_en), .r_enc(enc_en), .r_up(enc_up),
         .e_kb(e_kb), .e_n(e_n), .e_m(e_m), .e_ac(e_ac), .e_wc(e_wc), .e_bias(e_bias_base),
-        .e_acc_words(e_acc_words), .e_p_exp(e_p_exp), .e_relu(e_relu), .e_enc(e_enc), .e_up(e_up), .e_last(e_last));
+        .e_acc_words(e_acc_words), .e_p_exp(e_p_exp), .e_relu(e_relu), .e_enc(e_enc), .e_up(e_up), .e_last(e_last),
+        .e_wstream(e_wstream));
 
     assign e_enc_base = model_en ? desc_q.enc_base : enc_base;
 
@@ -420,7 +423,8 @@ module engine_top
         .s_valid(s_valid), .s_block(gb_block), .s_scale(gb_scale), .s_ready(s_ready), .base_addr('0),
         .win_base(win_base), .win_blk(win_blk), .win_n(win_n), .win_start(img_done),
         .win_credits(win_credits), .win_w(win_w), .win_bcnt(win_bcnt),
-        .d_kb(e_kb), .d_n(e_n), .d_m(e_m), .d_ac_base(e_ac), .d_wc_base(e_wc), .d_p_exp(e_p_exp),
+        .d_kb(e_kb), .d_n(e_n), .d_m(e_m), .d_ac_base(e_ac), .d_wc_base(e_wc), .d_wstream(e_wstream),
+        .d_p_exp(e_p_exp),
         .d_p_next(e_p_next),
         .d_img_n(img_n), .d_acc_words(acc_words),
         .model_en(model_en), .desc_last(desc_q.last), .d_bias_base(e_bias_base),
@@ -441,7 +445,7 @@ module engine_top
         .relu_en(e_relu), .enc_en(e_enc), .enc_up(e_up), .enc_base(e_enc_base),
         .enc_blocks(enc_blocks), .enc_clips(enc_clips), .enc_drops(enc_drops),
         .enc_groups(enc_groups), .enc_lost(enc_lost), .enc_hold(enc_hold), .enc_pend(enc_pend_w),
-        .eng_start(sh_start), .eng_kb(sh_kb), .eng_n(sh_n), .eng_m(sh_m),
+        .eng_start(sh_start), .eng_kb(sh_kb), .eng_n(sh_n), .eng_m(sh_m), .eng_wstream(sh_wstream),
         .eng_ac_base(sh_ac_base), .eng_wc_base(sh_wc_base), .eng_acc_base(sh_acc_base), .eng_p_exp(sh_p_exp),
         .eng_busy(sh_busy), .eng_done(sh_done), .eng_walk_busy(sh_walk_busy),
         .eng_rd_en(sh_rd_en), .eng_rd_addr(sh_rd_addr), .eng_rd_data(sh_rd_data),
@@ -666,7 +670,7 @@ module engine_top
     // The forward pass is driven by `fwd_shell` above; the training step by the host window (`go` / `h_mode`).
     train_top #(.NLAYER(NLAYER), .BLOCK(16), .LANES(LANES), .DW(40), .GW(48), .PW(PW), .NT(256), .TAW(TAW), .RAW(RAW)) u_train (
         .clk(clk), .clr(clr), .start(go), .mode(h_mode), .rec_stall(rec_stall),
-        .fwd_start(sh_start), .fwd_kb(sh_kb), .fwd_n(sh_n), .fwd_m(sh_m),
+        .fwd_start(sh_start), .fwd_kb(sh_kb), .fwd_n(sh_n), .fwd_m(sh_m), .fwd_wstream(sh_wstream),
         .fwd_ac_base((TAW+4)'(sh_ac_base)), .fwd_wc_base((TAW+4)'(sh_wc_base)), .fwd_p(sh_p_exp),
         .fwd_acc_base(sh_acc_base), .fwd_ext_rd(1'b1),
         .ext_rd_en(sh_rd_en), .ext_rd_addr(sh_rd_addr), .ext_rd_data(sh_rd_data),

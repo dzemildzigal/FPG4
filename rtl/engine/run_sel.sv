@@ -64,7 +64,10 @@ module run_sel
     output logic              e_relu,
     output logic              e_enc,
     output logic              e_up,
-    output logic              e_last
+    output logic              e_last,
+    // THE BATCHED STREAMED-WEIGHT WALK: both reserved descriptor bits set (`order` N outermost, `wsrc` weights in a
+    // compact streamed window). The single-layer register path has no batch bit and stays nought.
+    output logic              e_wstream
 );
 
     // ONE BLOCK IS FOUR STORE WORDS, so the read out's word count is the block count shifted by two. Shifting by two is
@@ -91,5 +94,6 @@ module run_sel
     assign e_enc       = model_en ? desc.enc_en    : r_enc;
     assign e_up        = model_en ? desc.enc_up    : r_up;
     assign e_last      = model_en ? desc.last      : 1'b1;
+    assign e_wstream   = model_en ? (desc.wsrc & desc.order) : 1'b0;
 
 endmodule
