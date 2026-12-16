@@ -151,22 +151,22 @@ module tile_bank16
     // sixteen banks at once (col), four banks (quad) and one bank (row) is four read ports and cannot be a block RAM;
     // Vivado dissolved it into 524,288 bits and failed ([Synth 8-3391]). Only one of the three reads is ever enabled at
     // a time, so they share one read address and one register stage.
-    logic [RW-1:0] bk0  [0:NT-1];
-    logic [RW-1:0] bk1  [0:NT-1];
-    logic [RW-1:0] bk2  [0:NT-1];
-    logic [RW-1:0] bk3  [0:NT-1];
-    logic [RW-1:0] bk4  [0:NT-1];
-    logic [RW-1:0] bk5  [0:NT-1];
-    logic [RW-1:0] bk6  [0:NT-1];
-    logic [RW-1:0] bk7  [0:NT-1];
-    logic [RW-1:0] bk8  [0:NT-1];
-    logic [RW-1:0] bk9  [0:NT-1];
-    logic [RW-1:0] bk10 [0:NT-1];
-    logic [RW-1:0] bk11 [0:NT-1];
-    logic [RW-1:0] bk12 [0:NT-1];
-    logic [RW-1:0] bk13 [0:NT-1];
-    logic [RW-1:0] bk14 [0:NT-1];
-    logic [RW-1:0] bk15 [0:NT-1];
+    logic [RW-1:0] bkc0  [0:NT-1];
+    logic [RW-1:0] bkc1  [0:NT-1];
+    logic [RW-1:0] bkc2  [0:NT-1];
+    logic [RW-1:0] bkc3  [0:NT-1];
+    logic [RW-1:0] bkc4  [0:NT-1];
+    logic [RW-1:0] bkc5  [0:NT-1];
+    logic [RW-1:0] bkc6  [0:NT-1];
+    logic [RW-1:0] bkc7  [0:NT-1];
+    logic [RW-1:0] bkc8  [0:NT-1];
+    logic [RW-1:0] bkc9  [0:NT-1];
+    logic [RW-1:0] bkc10 [0:NT-1];
+    logic [RW-1:0] bkc11 [0:NT-1];
+    logic [RW-1:0] bkc12 [0:NT-1];
+    logic [RW-1:0] bkc13 [0:NT-1];
+    logic [RW-1:0] bkc14 [0:NT-1];
+    logic [RW-1:0] bkc15 [0:NT-1];
     logic [RW-1:0] bkr0 [0:NT-1];
     logic [RW-1:0] bkr1 [0:NT-1];
     logic [RW-1:0] bkr2 [0:NT-1];
@@ -183,7 +183,24 @@ module tile_bank16
     logic [RW-1:0] bkr13 [0:NT-1];
     logic [RW-1:0] bkr14 [0:NT-1];
     logic [RW-1:0] bkr15 [0:NT-1];
-    logic [RW-1:0] bk_q [16];
+        logic [RW-1:0] bkq0 [0:NT-1];
+    logic [RW-1:0] bkq1 [0:NT-1];
+    logic [RW-1:0] bkq2 [0:NT-1];
+    logic [RW-1:0] bkq3 [0:NT-1];
+    logic [RW-1:0] bkq4 [0:NT-1];
+    logic [RW-1:0] bkq5 [0:NT-1];
+    logic [RW-1:0] bkq6 [0:NT-1];
+    logic [RW-1:0] bkq7 [0:NT-1];
+    logic [RW-1:0] bkq8 [0:NT-1];
+    logic [RW-1:0] bkq9 [0:NT-1];
+    logic [RW-1:0] bkq10 [0:NT-1];
+    logic [RW-1:0] bkq11 [0:NT-1];
+    logic [RW-1:0] bkq12 [0:NT-1];
+    logic [RW-1:0] bkq13 [0:NT-1];
+    logic [RW-1:0] bkq14 [0:NT-1];
+    logic [RW-1:0] bkq15 [0:NT-1];
+    logic [RW-1:0] q_q [16];
+    logic [RW-1:0] col_w_q [16];
     logic [RW-1:0] row_word_q;
     logic [TAW-1:0] bk_raddr;
     logic [3:0]  row_bank_q, quad_bank_q[4];
@@ -218,22 +235,22 @@ module tile_bank16
         if (wr_en) begin
             // ONE WORD, ONE WRITE, ONE BANK ENABLED.
             case (wr_bank)
-                4'd0: begin bk0[wr_tile] <= flat_pack; bkr0[wr_tile] <= flat_pack; end
-                4'd1: begin bk1[wr_tile] <= flat_pack; bkr1[wr_tile] <= flat_pack; end
-                4'd2: begin bk2[wr_tile] <= flat_pack; bkr2[wr_tile] <= flat_pack; end
-                4'd3: begin bk3[wr_tile] <= flat_pack; bkr3[wr_tile] <= flat_pack; end
-                4'd4: begin bk4[wr_tile] <= flat_pack; bkr4[wr_tile] <= flat_pack; end
-                4'd5: begin bk5[wr_tile] <= flat_pack; bkr5[wr_tile] <= flat_pack; end
-                4'd6: begin bk6[wr_tile] <= flat_pack; bkr6[wr_tile] <= flat_pack; end
-                4'd7: begin bk7[wr_tile] <= flat_pack; bkr7[wr_tile] <= flat_pack; end
-                4'd8: begin bk8[wr_tile] <= flat_pack; bkr8[wr_tile] <= flat_pack; end
-                4'd9: begin bk9[wr_tile] <= flat_pack; bkr9[wr_tile] <= flat_pack; end
-                4'd10: begin bk10[wr_tile] <= flat_pack; bkr10[wr_tile] <= flat_pack; end
-                4'd11: begin bk11[wr_tile] <= flat_pack; bkr11[wr_tile] <= flat_pack; end
-                4'd12: begin bk12[wr_tile] <= flat_pack; bkr12[wr_tile] <= flat_pack; end
-                4'd13: begin bk13[wr_tile] <= flat_pack; bkr13[wr_tile] <= flat_pack; end
-                4'd14: begin bk14[wr_tile] <= flat_pack; bkr14[wr_tile] <= flat_pack; end
-                default: begin bk15[wr_tile] <= flat_pack; bkr15[wr_tile] <= flat_pack; end
+                4'd0: begin bkc0[wr_tile] <= flat_pack; bkr0[wr_tile] <= flat_pack; bkq0[wr_tile] <= flat_pack; end
+                4'd1: begin bkc1[wr_tile] <= flat_pack; bkr1[wr_tile] <= flat_pack; bkq1[wr_tile] <= flat_pack; end
+                4'd2: begin bkc2[wr_tile] <= flat_pack; bkr2[wr_tile] <= flat_pack; bkq2[wr_tile] <= flat_pack; end
+                4'd3: begin bkc3[wr_tile] <= flat_pack; bkr3[wr_tile] <= flat_pack; bkq3[wr_tile] <= flat_pack; end
+                4'd4: begin bkc4[wr_tile] <= flat_pack; bkr4[wr_tile] <= flat_pack; bkq4[wr_tile] <= flat_pack; end
+                4'd5: begin bkc5[wr_tile] <= flat_pack; bkr5[wr_tile] <= flat_pack; bkq5[wr_tile] <= flat_pack; end
+                4'd6: begin bkc6[wr_tile] <= flat_pack; bkr6[wr_tile] <= flat_pack; bkq6[wr_tile] <= flat_pack; end
+                4'd7: begin bkc7[wr_tile] <= flat_pack; bkr7[wr_tile] <= flat_pack; bkq7[wr_tile] <= flat_pack; end
+                4'd8: begin bkc8[wr_tile] <= flat_pack; bkr8[wr_tile] <= flat_pack; bkq8[wr_tile] <= flat_pack; end
+                4'd9: begin bkc9[wr_tile] <= flat_pack; bkr9[wr_tile] <= flat_pack; bkq9[wr_tile] <= flat_pack; end
+                4'd10: begin bkc10[wr_tile] <= flat_pack; bkr10[wr_tile] <= flat_pack; bkq10[wr_tile] <= flat_pack; end
+                4'd11: begin bkc11[wr_tile] <= flat_pack; bkr11[wr_tile] <= flat_pack; bkq11[wr_tile] <= flat_pack; end
+                4'd12: begin bkc12[wr_tile] <= flat_pack; bkr12[wr_tile] <= flat_pack; bkq12[wr_tile] <= flat_pack; end
+                4'd13: begin bkc13[wr_tile] <= flat_pack; bkr13[wr_tile] <= flat_pack; bkq13[wr_tile] <= flat_pack; end
+                4'd14: begin bkc14[wr_tile] <= flat_pack; bkr14[wr_tile] <= flat_pack; bkq14[wr_tile] <= flat_pack; end
+                default: begin bkc15[wr_tile] <= flat_pack; bkr15[wr_tile] <= flat_pack; bkq15[wr_tile] <= flat_pack; end
             endcase
             msk_mem[int'(wr_tile)*16 + int'(wr_bank)] <= wr_msk;
             // EVERY COPY TAKES THE SAME WRITE, so five copies cannot disagree. A pack of the record once, then five
@@ -276,16 +293,10 @@ module tile_bank16
         end
     end
 
-    // ------------------------------------------------------------------ ONE READ PATH, THREE PORT VIEWS
-    // The row, column and quad reads never run in the same clock, so they share one read address per bank array: one
-    // read port per block RAM. The data is registered once and each port takes its own bank afterwards.
-    // THE ROW PORT HAS ITS OWN COPY OF THE BANKS (bkr): the feeder reads a row and a quad in the SAME clock, and
-    // one read address per array cannot serve both.
-    always_comb begin
-        if (col_en)       bk_raddr = col_tile;
-        else              bk_raddr = quad_tile;
-    end
-
+    // ------------------------------------------------------------------ THREE PORT VIEWS, EACH ITS OWN COPY
+    // The feeder reads a row and a quad in the same clock (lane_feeder) and a col and a quad at TWO DIFFERENT TILES
+    // in the same clock (da_feeder). So each port has its own copy of the bank arrays: bkr, bkc, bkq. In the walker
+    // only the row (mask) and the flat ports are used, and synthesis removes the copies nobody reads.
     always_ff @(posedge clk) begin
         if (clr) begin
             row_v_q     <= 1'b0;
@@ -297,30 +308,12 @@ module tile_bank16
             quad_sc_q   <= '0;
             col_nib_q   <= '0;
             row_bank_q  <= '0;
-            for (int b = 0; b < 16; b++) bk_q[b] <= '0;
+            for (int b = 0; b < 16; b++) begin q_q[b] <= '0; col_w_q[b] <= '0; end
             for (int l = 0; l < 4; l++) quad_bank_q[l] <= '0;
         end else begin
             row_v_q  <= row_en;
             col_v_q  <= col_en;
             quad_v_q <= quad_en;
-            if (col_en || quad_en) begin
-                bk_q[0]  <= bk0 [bk_raddr];
-                bk_q[1]  <= bk1 [bk_raddr];
-                bk_q[2]  <= bk2 [bk_raddr];
-                bk_q[3]  <= bk3 [bk_raddr];
-                bk_q[4]  <= bk4 [bk_raddr];
-                bk_q[5]  <= bk5 [bk_raddr];
-                bk_q[6]  <= bk6 [bk_raddr];
-                bk_q[7]  <= bk7 [bk_raddr];
-                bk_q[8]  <= bk8 [bk_raddr];
-                bk_q[9]  <= bk9 [bk_raddr];
-                bk_q[10] <= bk10[bk_raddr];
-                bk_q[11] <= bk11[bk_raddr];
-                bk_q[12] <= bk12[bk_raddr];
-                bk_q[13] <= bk13[bk_raddr];
-                bk_q[14] <= bk14[bk_raddr];
-                bk_q[15] <= bk15[bk_raddr];
-            end
             if (row_en) begin
                 row_bank_q <= row_bank;
                 case (row_bank)
@@ -359,7 +352,7 @@ module tile_bank16
                     4'd14: row_sc_q <= scm14[row_tile];
                     default: row_sc_q <= scm15[row_tile];
                 endcase
-                row_msk_q  <= msk_mem[int'(row_tile)*16 + int'(row_bank)];
+                row_msk_q <= msk_mem[int'(row_tile)*16 + int'(row_bank)];
             end
             if (col_en) begin
                 col_nib_q <= col_nib;
@@ -381,6 +374,22 @@ module tile_bank16
                     4'd14: col_sc_q <= scm14[col_tile];
                     default: col_sc_q <= scm15[col_tile];
                 endcase
+                col_w_q[0] <= bkc0[col_tile];
+                col_w_q[1] <= bkc1[col_tile];
+                col_w_q[2] <= bkc2[col_tile];
+                col_w_q[3] <= bkc3[col_tile];
+                col_w_q[4] <= bkc4[col_tile];
+                col_w_q[5] <= bkc5[col_tile];
+                col_w_q[6] <= bkc6[col_tile];
+                col_w_q[7] <= bkc7[col_tile];
+                col_w_q[8] <= bkc8[col_tile];
+                col_w_q[9] <= bkc9[col_tile];
+                col_w_q[10] <= bkc10[col_tile];
+                col_w_q[11] <= bkc11[col_tile];
+                col_w_q[12] <= bkc12[col_tile];
+                col_w_q[13] <= bkc13[col_tile];
+                col_w_q[14] <= bkc14[col_tile];
+                col_w_q[15] <= bkc15[col_tile];
             end
             if (quad_en) begin
                 for (int l = 0; l < 4; l++) quad_bank_q[l] <= quad_bank[l];
@@ -402,6 +411,22 @@ module tile_bank16
                     4'd14: quad_sc_q <= scm14[quad_tile];
                     default: quad_sc_q <= scm15[quad_tile];
                 endcase
+                q_q[0] <= bkq0[quad_tile];
+                q_q[1] <= bkq1[quad_tile];
+                q_q[2] <= bkq2[quad_tile];
+                q_q[3] <= bkq3[quad_tile];
+                q_q[4] <= bkq4[quad_tile];
+                q_q[5] <= bkq5[quad_tile];
+                q_q[6] <= bkq6[quad_tile];
+                q_q[7] <= bkq7[quad_tile];
+                q_q[8] <= bkq8[quad_tile];
+                q_q[9] <= bkq9[quad_tile];
+                q_q[10] <= bkq10[quad_tile];
+                q_q[11] <= bkq11[quad_tile];
+                q_q[12] <= bkq12[quad_tile];
+                q_q[13] <= bkq13[quad_tile];
+                q_q[14] <= bkq14[quad_tile];
+                q_q[15] <= bkq15[quad_tile];
             end
         end
     end
@@ -409,9 +434,9 @@ module tile_bank16
     // ------------------------------------------------------------------ unpack the records onto the ports
     always_comb begin
         for (int i = 0; i < BLOCK; i++) row_block[i]  = row_word_q[i*PW +: PW];
-        for (int b = 0; b < BLOCK; b++) col_block[b]  = bk_q[b][int'(col_nib_q)*PW +: PW];
+        for (int b = 0; b < BLOCK; b++) col_block[b]  = col_w_q[b][int'(col_nib_q)*PW +: PW];
         for (int l = 0; l < 4; l++)
-            for (int i = 0; i < BLOCK; i++) quad_vec[l][i] = bk_q[quad_bank_q[l]][i*PW +: PW];
+            for (int i = 0; i < BLOCK; i++) quad_vec[l][i] = q_q[quad_bank_q[l]][i*PW +: PW];
     end
 
     assign row_scale = row_sc_q;
