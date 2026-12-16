@@ -44,11 +44,13 @@ module tb_tile_addr;
     localparam logic [AW-1:0] AC_GRP = AW'(16 * 8);   // eight image blocks of sixteen
     localparam logic [AW-1:0] WC_GRP = AW'(16 * 8);
 
+    logic st_mode = 1'b1;
+
     forward_seq #(.LANES(LANES), .AW(AW)) dut (
         .clk(clk), .clr(clr), .start(start),
         .kb_count(kb_count), .n_count(n_count), .m_count(m_count),
         .ac_base(ac_base), .wc_base(wc_base),
-        .w_swap(1'b0), .w_nst_in('0), .st_mode(1'b1),
+        .w_swap(1'b0), .w_nst_in('0), .st_mode(st_mode),
         .ac_blk_st(AW'(16)), .ac_row_st('0), .w_blk_st(AW'(16)), .w_col_st(AW'(1)),
         .ac_grp_st(AC_GRP), .w_grp_st(WC_GRP),
         .rd_en(rd_en), .rd_addr_a(rd_addr_a), .rd_addr_w(rd_addr_w),
@@ -117,9 +119,25 @@ module tb_tile_addr;
             $display("FAIL: the tiled walk never finished: %0d fires, phase %0d", fires, phase);
             nfail = nfail + 1;
         end
-        $display("NOTE the walk presented %0d block reads, %0d clocks of fires", fires, seen);
+        $display("NOTE the tiled walk presented %0d block reads, %0d clocks of fires", fires, seen);
+
+        // ---- SECOND WALK, SAME INSTANCE, THE OTHER FORM: st_mode low is the forward 1-D blocking
+        // `ac_row` advances by kb_count per row and `w_row` by n_count, and the lanes read w_row + n0 + l.
+        st_mode = 1'b0;
+        ac_base = AW'(100);
+        wc_base = AW'(200);
+        @(negedge clk);
+        start = 1'b1;
+        @(posedge clk);
+        @(negedge clk);
+        start = 1'b0;
+        for (int t = 0; t < 4000 && !done; t++) @(posedge clk);
+        if (!done) begin
+            $display("FAIL: the 1-D walk never finished: %0d fires, phase %0d", fires, phase);
+            nfail = nfail + 1;
+        end
         if (nfail == 0)
-            $display(" PASS: tile_addr the 2-D tiled address form, %0d checks, 0 failures", ncheck);
+            $display(" PASS: tile_addr both address forms on one instance, 2-D tiled and 1-D forward, %0d checks, 0 failures", ncheck);
         else
             $display("FAIL: tile_addr %0d checks, %0d failures", ncheck, nfail);
         $finish;
@@ -128,7 +146,9 @@ module tb_tile_addr;
     // ---- check each PRESENTED address against the formula, from the walk's own counters read at the same clock
     always_ff @(posedge clk) begin
         if (rd_en && !busy === 1'b0) begin
-            automatic logic [AW-1:0] want_a = ac_base + AW'(dut.m >> 4) * AC_GRP + AW'(dut.m & 15) + AW'(dut.kb) * AW'(16);
+            automatic logic [AW-1:0] want_a = dut.st_mode_q
+                ? (ac_base + AW'(dut.m >> 4) * AC_GRP + AW'(dut.m & 15) + AW'(dut.kb) * AW'(16))
+                : (ac_base + AW'(dut.m) * AW'(kb_count) + AW'(dut.kb));
             ncheck = ncheck + 1;
             if (rd_addr_a !== want_a) begin
                 nfail = nfail + 1;
@@ -137,8 +157,10 @@ module tb_tile_addr;
                              dut.m, dut.kb, rd_addr_a, want_a);
             end
             for (int l = 0; l < LANES; l++) begin
-                automatic logic [AW-1:0] want_w = wc_base + AW'((dut.n0 + 8'(l)) >> 4) * WC_GRP
-                                                + AW'((dut.n0 + 8'(l)) & 15) + AW'(dut.kb) * AW'(16);
+                automatic logic [AW-1:0] want_w = dut.st_mode_q
+                    ? (wc_base + AW'((dut.n0 + 8'(l)) >> 4) * WC_GRP
+                             + AW'((dut.n0 + 8'(l)) & 15) + AW'(dut.kb) * AW'(16))
+                    : (wc_base + AW'(dut.kb) * AW'(n_count) + AW'(dut.n0) + AW'(l));
                 ncheck = ncheck + 1;
                 if (rd_addr_w[l] !== want_w) begin
                     nfail = nfail + 1;
