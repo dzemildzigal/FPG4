@@ -55,7 +55,12 @@ module tb_stage_fwd;
         .mk_en(1'b0), .mk_tile('0), .mk_bank('0), .mk_bits(),
         .rb_tile('0), .rb_bank('0), .rb_en(1'b0),
         .row_block(), .row_scale(), .row_msk(), .row_valid(),
-        .tiles_a(), .tiles_z(), .tiles_w(), .clocks());
+        .tiles_a(), .tiles_z(), .tiles_w(), .clocks(),
+        // THE SHARED ENCODER IS NOT USED BY THIS BENCH: the forward pass never encodes. Tie its inputs off.
+        .tenc_start(), .tenc_p_exp(), .tenc_up(), .tenc_v(), .tenc_vs(), .tenc_amax(), .tenc_amax_ok(),
+        .tenc_p('{default:'0}), .tenc_scale('0), .tenc_clip(1'b0), .tenc_done(1'b0),
+        .tmax_start(), .tmax_valid(), .tmax_last(), .tmax_v(),
+        .tmax_mag('0), .tmax_done(1'b0));
 
     int M, N, KB, PEXP, ACB, WCB;
     int dummy1, dummy2, vtmp;

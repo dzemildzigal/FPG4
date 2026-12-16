@@ -168,6 +168,29 @@ module fwd_shell
     output logic                    enc_hold,   // the collector is full, so the read out must wait
     output logic                    enc_pend,   // a finished block is waiting to be written
 
+    // ---------------------------------------------------------------- THE SHARED ENCODER AND MAXIMUM UNIT
+    // ONE `enc_block` AND ONE `amax16p` SERVE THIS PATH AND THE TRAINING STAGE (`encoder/enc_share.sv`). These ports
+    // carry the collector's block, its maximum, and the encoder's answer.
+    output logic signed [8:0]        sh_enc_p_exp,
+    output logic                     sh_enc_start,
+    output logic                     sh_enc_up,
+    output logic signed [ACC_W-1:0]  sh_enc_v[BLOCK],
+    output logic                     sh_enc_vs[BLOCK],
+    output logic signed [ACC_W-1:0]  sh_enc_amax,
+    output logic                     sh_enc_amax_ok,
+    input  logic                     sh_enc_amax_take,
+    input  payload_t                 sh_enc_p[BLOCK],
+    input  scale_t                   sh_enc_scale,
+    input  logic                     sh_enc_clip,
+    input  logic                     sh_enc_done,
+    output logic                     sh_max_start,
+    output logic                     sh_max_valid,
+    output logic                     sh_max_last,
+    output logic signed [ACC_W-1:0]  sh_max_v[LANES],
+    output logic                     sh_max_clr,
+    input  logic signed [ACC_W-1:0]  sh_amax_mag,
+    input  logic                     sh_amax_done,
+
     // ---------------------------------------------------------------- THE ONE ENGINE
     output logic                    eng_start,
     output logic [7:0]              eng_kb, eng_n, eng_m,
@@ -711,11 +734,10 @@ module fwd_shell
     // quantiser has no magnitude circuit of its own. One bit per value, sixteen in all.
     logic                     col_qs[BLOCK];
     logic [1:0]               col_groups;
-    // THE MAXIMUM IS MEASURED IN THE COLLECTOR, while it waits for the read out, and handed to the encoder with the
-    // sixteen values. `col_amax_ok` says it is final. `enc_amax_take` says the encoder copied it, which is what lets
-    // the collector clear the flag without racing a fast read out.
-    logic signed [ACC_W-1:0]  col_amax;
-    logic                     col_amax_ok, enc_amax_take;
+    // THE MAXIMUM IS MEASURED BY THE SHARED MAXIMUM UNIT (`enc_share`) WHILE THE COLLECTOR WAITS FOR THE READ OUT.
+    // `col_amax_ok` says it is final. The encoder's `amax_take` says it copied it, which is what lets the collector
+    // clear the flag without racing a fast read out.
+    logic                     col_amax_ok;
 
     // THE REQUANTISATION BETWEEN LAYERS. The integer model moves a layer's answers to the NEXT layer's point before
     // it encodes them (`fixp_train.forward_int`: `requant(a, p_prev, p, fmt)`), and for an increasing point that is an
@@ -742,23 +764,35 @@ module fwd_shell
     collector #(.LANES(LANES), .BLOCK(BLOCK)) u_col (
         .clk(clk), .clr(clr | ~w_enc_en[ctx_q]), .v_valid(o_valid && feed_enc), .v_data(col_in),
         .q(col_q), .qs(col_qs),
-        .amax(col_amax), .amax_ok(col_amax_ok), .amax_take(enc_amax_take),
-        .full(col_full), .start(col_start), .done(enc_done), .send(col_send),
+        .amax(sh_amax_mag), .amax_ok(col_amax_ok), .amax_take(sh_enc_amax_take), .amax_done(sh_amax_done),
+        .max_start(sh_max_start), .max_valid(sh_max_valid), .max_last(sh_max_last), .max_v(sh_max_v),
+        .full(col_full), .start(col_start), .done(sh_enc_done), .send(col_send),
         .groups(col_groups), .drops(enc_drops));
+
+    // THE COLLECTOR'S BLOCK, ITS MAXIMUM AND THE ENCODER'S ANSWER GO OUT TO `enc_share`, which holds the one
+    // `enc_block` and the one `amax16p` for the whole chip. This side never draws, so the seed bus there is tied off.
+    assign sh_enc_p_exp   = w_p_exp[ctx_q];
+    assign sh_enc_start   = col_start;
+    assign sh_enc_up      = w_enc_up[ctx_q];
+    assign sh_enc_amax    = sh_amax_mag;
+    assign sh_enc_amax_ok = col_amax_ok;
+    assign sh_max_clr     = clr | ~w_enc_en[ctx_q];
+    always_comb begin
+        for (int k = 0; k < BLOCK; k++) begin
+            sh_enc_v[k]  = col_q[k];
+            sh_enc_vs[k] = col_qs[k];
+        end
+    end
 
     payload_t enc_p[BLOCK];
     scale_t   enc_scale_now;
     logic     enc_clip_now;
-
-    // THE DRAW AND ITS SEED ARE TIED OFF HERE, because this engine is the inference path and it never draws. The
-    // stochastic build turns them into real ports and this connection becomes a run header field; until then a
-    // constant makes the choice visible at the one place that has to change.
-    logic [2*16-1:0] enc_draws;
-    enc_block #(.FMT(FMT), .LANES(BLOCK)) u_enc (
-        .clk(clk), .clr(clr), .seed_bus(32'd0), .p_exp(w_p_exp[ctx_q]), .start(col_start), .up(w_enc_up[ctx_q]),
-        .v(col_q), .vs(col_qs),
-        .amax(col_amax), .amax_ok(col_amax_ok), .amax_take(enc_amax_take),
-        .p(enc_p), .scale(enc_scale_now), .clip(enc_clip_now), .nan(), .done(enc_done), .draw_dbg(enc_draws));
+    always_comb begin
+        for (int k = 0; k < BLOCK; k++) enc_p[k] = sh_enc_p[k];
+    end
+    assign enc_scale_now = sh_enc_scale;
+    assign enc_clip_now  = sh_enc_clip;
+    assign enc_done      = sh_enc_done;
 
     // THE BLOCK IS HELD UNTIL IT LANDS. `enc_done` latches the encoder's answer and raises `enc_pend`. `enc_we` clears
     // the pend and advances the address, so a block is written exactly once and the next one goes to the next address.

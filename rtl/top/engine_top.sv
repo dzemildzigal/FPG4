@@ -193,6 +193,30 @@ module engine_top
     logic [7:0]               tap_fires;
     logic [2:0]               tap_phase;
 
+    // THE SHARED ENCODER AND MAXIMUM UNIT: the streaming shell's side (sh_*) and the training stage's side
+    // (tenc_*/tmax_*). `enc_share` below is the one instance of both blocks for the whole chip.
+    logic signed [8:0]        sh_enc_p_exp;
+    logic                     sh_enc_start, sh_enc_up, sh_enc_amax_ok;
+    logic signed [ACC_W-1:0]  sh_enc_v[BLOCK];
+    logic                     sh_enc_vs[BLOCK];
+    logic signed [ACC_W-1:0]  sh_enc_amax, sh_amax_mag;
+    logic                     sh_enc_amax_take, sh_enc_clip, sh_enc_done;
+    payload_t                 sh_enc_p[BLOCK];
+    scale_t                   sh_enc_scale;
+    logic                     sh_max_start, sh_max_valid, sh_max_last, sh_max_clr, sh_amax_done;
+    logic signed [ACC_W-1:0]  sh_max_v[LANES];
+
+    logic signed [8:0]        tenc_p_exp;
+    logic                     tenc_start, tenc_up, tenc_amax_ok;
+    logic signed [ACC_W-1:0]  tenc_v[BLOCK];
+    logic                     tenc_vs[BLOCK];
+    logic signed [ACC_W-1:0]  tenc_amax, tmax_mag;
+    payload_t                 tenc_p[BLOCK];
+    scale_t                   tenc_scale;
+    logic                     tenc_clip, tenc_done;
+    logic                     tmax_start, tmax_valid, tmax_last, tmax_done;
+    logic signed [ACC_W-1:0]  tmax_v[4];
+
     // the handshake wires of the inference window
     logic        f_awready, f_wready, f_bvalid, f_arready, f_rvalid;
     logic [1:0]  f_bresp, f_rresp;
@@ -403,7 +427,14 @@ module engine_top
         .st_we(sh_st_we), .st_addr(sh_st_addr), .st_block(sh_st_block), .st_scale(sh_st_scale),
         .tap_lane_valid(tap_lane_valid), .tap_lane_last(tap_lane_last), .tap_acc_we(tap_acc_we),
         .tap_acc_addr(tap_acc_addr), .tap_acc0(tap_acc0), .tap_first_fire(tap_first_fire),
-        .tap_fires(tap_fires), .tap_phase(tap_phase));
+        .tap_fires(tap_fires), .tap_phase(tap_phase),
+        .sh_enc_p_exp(sh_enc_p_exp), .sh_enc_start(sh_enc_start), .sh_enc_up(sh_enc_up),
+        .sh_enc_v(sh_enc_v), .sh_enc_vs(sh_enc_vs), .sh_enc_amax(sh_enc_amax), .sh_enc_amax_ok(sh_enc_amax_ok),
+        .sh_enc_amax_take(sh_enc_amax_take), .sh_enc_p(sh_enc_p), .sh_enc_scale(sh_enc_scale),
+        .sh_enc_clip(sh_enc_clip), .sh_enc_done(sh_enc_done),
+        .sh_max_start(sh_max_start), .sh_max_valid(sh_max_valid), .sh_max_last(sh_max_last),
+        .sh_max_v(sh_max_v), .sh_max_clr(sh_max_clr),
+        .sh_amax_mag(sh_amax_mag), .sh_amax_done(sh_amax_done));
 
     // ============================================================================================================================
     // THE TRAINING WINDOW (addresses 0x100 and above) AND THE ONE ENGINE
@@ -623,6 +654,28 @@ module engine_top
         .opt_nblk(opt_nblk), .opt_P(opt_P), .opt_pg(opt_pg), .opt_ct(opt_ct), .opt_at(opt_at),
         .opt_layer(opt_layer), .opt_phase(opt_phase),
         .opt_w_done(opt_w_done_q), .opt_b_done(opt_b_done_q),
-        .layer_q(layer_q), .clocks(train_clocks), .busy(t_busy), .done(t_done));
+        .layer_q(layer_q), .clocks(train_clocks), .busy(t_busy), .done(t_done),
+        .tenc_start(tenc_start), .tenc_p_exp(tenc_p_exp), .tenc_up(tenc_up),
+        .tenc_v(tenc_v), .tenc_vs(tenc_vs), .tenc_amax(tenc_amax), .tenc_amax_ok(tenc_amax_ok),
+        .tenc_p(tenc_p), .tenc_scale(tenc_scale), .tenc_clip(tenc_clip), .tenc_done(tenc_done),
+        .tmax_start(tmax_start), .tmax_valid(tmax_valid), .tmax_last(tmax_last), .tmax_v(tmax_v),
+        .tmax_mag(tmax_mag), .tmax_done(tmax_done));
+
+    // ------------------------------------------------------------------ one encoder, one maximum unit
+    // THE TWO PATHS NEVER RUN IN THE SAME CLOCK: the training step's `busy` selects its side, and while it is low the
+    // streaming read-out path owns the encoder. Saves a second `enc_block` (1,525 LUT) and a second `amax16p` (538).
+    enc_share #(.FMT(SCALE_UE6M2), .LANES(BLOCK), .QUNITS(2), .UNITS(LANES)) u_enc (
+        .clk(clk), .clr(clr), .s_clr(eng_clr), .s_max_clr(sh_max_clr), .sel_train(t_busy),
+        .s_p_exp(sh_enc_p_exp), .s_start(sh_enc_start), .s_up(sh_enc_up),
+        .s_v(sh_enc_v), .s_vs(sh_enc_vs), .s_amax(sh_enc_amax), .s_amax_ok(sh_enc_amax_ok),
+        .s_amax_take(sh_enc_amax_take), .s_p(sh_enc_p), .s_scale(sh_enc_scale),
+        .s_clip(sh_enc_clip), .s_done(sh_enc_done),
+        .s_max_start(sh_max_start), .s_max_valid(sh_max_valid), .s_max_last(sh_max_last),
+        .s_max_v(sh_max_v), .s_amax_mag(sh_amax_mag), .s_amax_done(sh_amax_done),
+        .t_p_exp(tenc_p_exp), .t_start(tenc_start), .t_up(tenc_up),
+        .t_v(tenc_v), .t_vs(tenc_vs), .t_amax(tenc_amax), .t_amax_ok(tenc_amax_ok),
+        .t_p(tenc_p), .t_scale(tenc_scale), .t_clip(tenc_clip), .t_done(tenc_done),
+        .t_max_start(tmax_start), .t_max_valid(tmax_valid), .t_max_last(tmax_last),
+        .t_max_v(tmax_v), .t_amax_mag(tmax_mag), .t_amax_done(tmax_done));
 
 endmodule

@@ -95,15 +95,42 @@ module tb_tile_encode
     logic [TAW-1:0] base = '0;
     logic [31:0] tiles, clips;
 
-    tile_encode #(.DW(DW), .AW(AW), .BAW(BAW), .GAW(GAW), .TAW(TAW), .QU(2), .STOCH(1'b0)) dut (
+    // ---- THE ENCODER AND THE MAXIMUM UNIT, WHICH LIVE IN `enc_share` IN THE CHIP. The bench attaches one of each
+    // the way the top does: the encoder reads the tile encoder's ports and answers them; the maximum unit does the same.
+    logic signed [ACC_W-1:0]  enc_v[BLOCK];
+    logic                     enc_vs[BLOCK];
+    logic signed [ACC_W-1:0]  enc_amax, amax_mag;
+    logic                     enc_start, enc_up, enc_amax_ok, enc_clip, enc_done;
+    logic signed [8:0]        enc_p_exp;
+    payload_t                 enc_p[BLOCK];
+    scale_t                   enc_scale;
+    logic                     amax_start, amax_valid, amax_last, amax_done;
+    logic signed [ACC_W-1:0]  amax_v[4];
+
+
+    enc_block #(.FMT(SCALE_UE6M2), .LANES(BLOCK), .QUNITS(2), .STOCH(1'b0)) u_eblock (
+        .clk(clk), .clr(clr), .seed_bus(32'd0), .p_exp(enc_p_exp), .start(enc_start), .up(enc_up),
+        .v(enc_v), .vs(enc_vs), .amax(enc_amax), .amax_ok(enc_amax_ok), .amax_take(),
+        .p(enc_p), .scale(enc_scale), .clip(enc_clip), .nan(), .done(enc_done), .draw_dbg());
+
+    amax16p #(.UNITS(4)) u_amax (
+        .clk(clk), .clr(clr), .start(amax_start), .in_valid(amax_valid), .in_last(amax_last),
+        .v(amax_v), .mag(amax_mag), .done(amax_done));
+
+    tile_encode #(.DW(DW), .AW(AW), .BAW(BAW), .GAW(GAW), .TAW(TAW)) dut (
         .clk(clk), .clr(clr), .start(start), .p_exp(p_exp), .up(up),
-        .n_groups(n_groups), .n_blocks(n_blocks), .base(base), .seed_bus('0),
+        .n_groups(n_groups), .n_blocks(n_blocks), .base(base),
         .busy(busy), .done(done),
         .win_en(win_en), .win_blk(win_blk), .win_pos(win_pos), .win_vec(win_vec), .win_valid(win_valid),
         .tw_en(tw_en), .tw_tile(tw_tile), .tw_bank(tw_bank), .tw_block(tw_block),
         .tw_msk_en(tw_msk_en), .tw_msk(tw_msk),
         .tw_sc_en(tw_sc_en), .tw_sc_code(tw_sc_code),
-        .tiles(tiles), .clips(clips));
+        .tiles(tiles), .clips(clips),
+        .enc_start_o(enc_start), .enc_p_exp_o(enc_p_exp), .enc_up_o(enc_up),
+        .enc_v_o(enc_v), .enc_vs_o(enc_vs), .enc_amax_o(enc_amax), .enc_amax_ok_o(enc_amax_ok),
+        .enc_p_i(enc_p), .enc_scale_i(enc_scale), .enc_clip_i(enc_clip), .enc_done_i(enc_done),
+        .amax_start_o(amax_start), .amax_valid_o(amax_valid), .amax_last_o(amax_last), .amax_v_o(amax_v),
+        .amax_mag_i(amax_mag), .amax_done_i(amax_done));
 
     // ------------------------------------------------------------------ the vectors
     int nop = 0, nfile = 0;
@@ -146,8 +173,8 @@ module tb_tile_encode
     // forty seven other benches; set it to one when a tile fails and it prints the machine state by state.
     localparam bit TRACE = 1'b0;
     logic amax_done_probe, enc_done_probe;
-    assign amax_done_probe = dut.amax_done;
-    assign enc_done_probe  = dut.enc_done;
+    assign amax_done_probe = amax_done;
+    assign enc_done_probe  = enc_done;
 
     initial begin
         load();
@@ -206,7 +233,7 @@ module tb_tile_encode
                 for (int k = 0; k < 60; k++) begin
                     $display("NOTE trace clk=%0d st=%0d k=%0d fg=%0d blk=%0d phi=%b amax_done=%b enc_done=%b amax=%0d sc=%0d tiles=%0d",
                              k, int'(dut.st), int'(dut.k_q), int'(dut.fg_q), int'(dut.blk_q),
-                             dut.phi, amax_done_probe, enc_done_probe, longint'(dut.amax_mag),
+                             dut.phi, amax_done_probe, enc_done_probe, longint'(amax_mag),
                              int'(dut.sc_q), tiles);
                     @(negedge clk);
                 end

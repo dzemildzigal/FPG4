@@ -107,7 +107,26 @@ module train_top
     output logic [3:0]               layer_q,
     output logic [31:0]              clocks,
     output logic                     busy,
-    output logic                     done
+    output logic                     done,
+
+    // THE SHARED ENCODER AND MAXIMUM UNIT (`encoder/enc_share.sv`), passed through to `stage_seq`.
+    output logic                     tenc_start,
+    output logic signed [8:0]        tenc_p_exp,
+    output logic                     tenc_up,
+    output logic signed [ACC_W-1:0]  tenc_v[BLOCK],
+    output logic                     tenc_vs[BLOCK],
+    output logic signed [ACC_W-1:0]  tenc_amax,
+    output logic                     tenc_amax_ok,
+    input  payload_t                 tenc_p[BLOCK],
+    input  scale_t                   tenc_scale,
+    input  logic                     tenc_clip,
+    input  logic                     tenc_done,
+    output logic                     tmax_start,
+    output logic                     tmax_valid,
+    output logic                     tmax_last,
+    output logic signed [ACC_W-1:0]  tmax_v[4],
+    input  logic signed [ACC_W-1:0]  tmax_mag,
+    input  logic                     tmax_done
 );
 
     // ---- THE STORE IS INSIDE `stage_seq`, and so is the window. This top owns the two memories the parent cannot address,
@@ -188,6 +207,11 @@ module train_top
         .opt_start(opt_start), .opt_nblk(opt_nblk), .opt_P(opt_P), .opt_pg(opt_pg),
         .opt_ct(opt_ct), .opt_at(opt_at), .opt_layer(opt_layer), .opt_phase(opt_phase),
         .opt_w_done(opt_w_done), .opt_b_done(opt_b_done),
-        .layer_q(layer_q), .clocks(clocks), .busy(busy), .done(done));
+        .layer_q(layer_q), .clocks(clocks), .busy(busy), .done(done),
+        .tenc_start(tenc_start), .tenc_p_exp(tenc_p_exp), .tenc_up(tenc_up),
+        .tenc_v(tenc_v), .tenc_vs(tenc_vs), .tenc_amax(tenc_amax), .tenc_amax_ok(tenc_amax_ok),
+        .tenc_p(tenc_p), .tenc_scale(tenc_scale), .tenc_clip(tenc_clip), .tenc_done(tenc_done),
+        .tmax_start(tmax_start), .tmax_valid(tmax_valid), .tmax_last(tmax_last), .tmax_v(tmax_v),
+        .tmax_mag(tmax_mag), .tmax_done(tmax_done));
 
 endmodule

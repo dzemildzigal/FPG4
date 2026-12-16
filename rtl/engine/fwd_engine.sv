@@ -174,6 +174,30 @@ module fwd_engine
     logic [7:0]               tap_fires;
     logic [2:0]               tap_phase;
 
+    // THE SHARED ENCODER AND MAXIMUM UNIT (`encoder/enc_share.sv`). The training side never runs here (`start` tied
+    // low), so `sel_train` is tied low; its wires still connect so no port is left open.
+    logic signed [8:0]        sh_enc_p_exp;
+    logic                     sh_enc_start, sh_enc_up, sh_enc_amax_ok;
+    logic signed [ACC_W-1:0]  sh_enc_v[BLOCK];
+    logic                     sh_enc_vs[BLOCK];
+    logic signed [ACC_W-1:0]  sh_enc_amax, sh_amax_mag;
+    logic                     sh_enc_amax_take, sh_enc_clip, sh_enc_done;
+    payload_t                 sh_enc_p[BLOCK];
+    scale_t                   sh_enc_scale;
+    logic                     sh_max_start, sh_max_valid, sh_max_last, sh_max_clr, sh_amax_done;
+    logic signed [ACC_W-1:0]  sh_max_v[LANES];
+
+    logic signed [8:0]        tenc_p_exp;
+    logic                     tenc_start, tenc_up, tenc_amax_ok;
+    logic signed [ACC_W-1:0]  tenc_v[BLOCK];
+    logic                     tenc_vs[BLOCK];
+    logic signed [ACC_W-1:0]  tenc_amax, tmax_mag;
+    payload_t                 tenc_p[BLOCK];
+    scale_t                   tenc_scale;
+    logic                     tenc_clip, tenc_done;
+    logic                     tmax_start, tmax_valid, tmax_last, tmax_done;
+    logic signed [ACC_W-1:0]  tmax_v[4];
+
     fwd_shell #(.AW(AW), .ACC_DEPTH(ACC_DEPTH), .ACC_RGN(ACC_RGN), .ENC_RGN(ENC_RGN), .LANES(LANES), .FMT(FMT)) u_shell (
         .clk(clk), .clr(clr),
         .s_valid(s_valid), .s_block(s_block), .s_scale(s_scale), .s_ready(s_ready), .base_addr(base_addr),
@@ -203,7 +227,14 @@ module fwd_engine
         .st_we(st_we), .st_addr(st_addr), .st_block(st_block), .st_scale(st_scale),
         .tap_lane_valid(tap_lane_valid), .tap_lane_last(tap_lane_last), .tap_acc_we(tap_acc_we),
         .tap_acc_addr(tap_acc_addr), .tap_acc0(tap_acc0), .tap_first_fire(tap_first_fire),
-        .tap_fires(tap_fires), .tap_phase(tap_phase));
+        .tap_fires(tap_fires), .tap_phase(tap_phase),
+        .sh_enc_p_exp(sh_enc_p_exp), .sh_enc_start(sh_enc_start), .sh_enc_up(sh_enc_up),
+        .sh_enc_v(sh_enc_v), .sh_enc_vs(sh_enc_vs), .sh_enc_amax(sh_enc_amax), .sh_enc_amax_ok(sh_enc_amax_ok),
+        .sh_enc_amax_take(sh_enc_amax_take), .sh_enc_p(sh_enc_p), .sh_enc_scale(sh_enc_scale),
+        .sh_enc_clip(sh_enc_clip), .sh_enc_done(sh_enc_done),
+        .sh_max_start(sh_max_start), .sh_max_valid(sh_max_valid), .sh_max_last(sh_max_last),
+        .sh_max_v(sh_max_v), .sh_max_clr(sh_max_clr),
+        .sh_amax_mag(sh_amax_mag), .sh_amax_done(sh_amax_done));
 
     train_top #(.NLAYER(2), .BLOCK(BLOCK), .LANES(LANES), .DW(40), .GW(48), .PW(7), .NT(256), .TAW(8), .NB(8), .NF(64), .RAW(32))
     u_train (
@@ -232,6 +263,25 @@ module fwd_engine
         .dwr_en(), .dwr_addr(), .dwr_data(),
         .opt_start(), .opt_w_start(), .opt_b_start(), .opt_nblk(), .opt_P(), .opt_pg(), .opt_ct(), .opt_at(),
         .opt_layer(), .opt_phase(), .opt_w_done(1'b0), .opt_b_done(1'b0),
-        .layer_q(), .clocks(), .busy(), .done());
+        .layer_q(), .clocks(), .busy(), .done(),
+        .tenc_start(tenc_start), .tenc_p_exp(tenc_p_exp), .tenc_up(tenc_up),
+        .tenc_v(tenc_v), .tenc_vs(tenc_vs), .tenc_amax(tenc_amax), .tenc_amax_ok(tenc_amax_ok),
+        .tenc_p(tenc_p), .tenc_scale(tenc_scale), .tenc_clip(tenc_clip), .tenc_done(tenc_done),
+        .tmax_start(tmax_start), .tmax_valid(tmax_valid), .tmax_last(tmax_last), .tmax_v(tmax_v),
+        .tmax_mag(tmax_mag), .tmax_done(tmax_done));
+
+    enc_share #(.FMT(FMT), .LANES(BLOCK), .QUNITS(2), .UNITS(LANES)) u_enc (
+        .clk(clk), .clr(clr), .s_clr(clr), .s_max_clr(sh_max_clr), .sel_train(1'b0),
+        .s_p_exp(sh_enc_p_exp), .s_start(sh_enc_start), .s_up(sh_enc_up),
+        .s_v(sh_enc_v), .s_vs(sh_enc_vs), .s_amax(sh_enc_amax), .s_amax_ok(sh_enc_amax_ok),
+        .s_amax_take(sh_enc_amax_take), .s_p(sh_enc_p), .s_scale(sh_enc_scale),
+        .s_clip(sh_enc_clip), .s_done(sh_enc_done),
+        .s_max_start(sh_max_start), .s_max_valid(sh_max_valid), .s_max_last(sh_max_last),
+        .s_max_v(sh_max_v), .s_amax_mag(sh_amax_mag), .s_amax_done(sh_amax_done),
+        .t_p_exp(tenc_p_exp), .t_start(tenc_start), .t_up(tenc_up),
+        .t_v(tenc_v), .t_vs(tenc_vs), .t_amax(tenc_amax), .t_amax_ok(tenc_amax_ok),
+        .t_p(tenc_p), .t_scale(tenc_scale), .t_clip(tenc_clip), .t_done(tenc_done),
+        .t_max_start(tmax_start), .t_max_valid(tmax_valid), .t_max_last(tmax_last),
+        .t_max_v(tmax_v), .t_amax_mag(tmax_mag), .t_amax_done(tmax_done));
 
 endmodule

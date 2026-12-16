@@ -38,9 +38,7 @@ module tile_encode
     parameter int unsigned AW  = 6,       // log2 of the window's position count
     parameter int unsigned BAW = 3,       // log2 of the window's block count
     parameter int unsigned GAW = 2,       // log2 of the number of tiles along the positions
-    parameter int unsigned TAW = 8,       // the tile store's address width
-    parameter int unsigned QU    = 2,      // payload units inside `enc_block`, which sets the seed bus width (2 = eight clocks a record, 16 parallel units cost 14 extra payload_quant blocks, 3,200 LUT)
-    parameter bit          STOCH = 1'b0   // the payload draw, off for a nearest encode
+    parameter int unsigned TAW = 8        // the tile store's address width
 )(
     input  logic                     clk,
     input  logic                     clr,
@@ -55,7 +53,6 @@ module tile_encode
     input  logic [GAW:0]             n_groups,    // tiles along the positions
     input  logic [BAW:0]             n_blocks,    // groups of sixteen images
     input  logic [TAW-1:0]           base,        // the first tile index of this operand
-    input  logic [16*QU-1:0]         seed_bus,
     output logic                     busy,
     output logic                     done,
 
@@ -79,7 +76,27 @@ module tile_encode
     output logic                     tw_msk_en,
     output logic [BLOCK-1:0]         tw_msk,
     output logic [31:0]              tiles,
-    output logic [31:0]              clips
+    output logic [31:0]              clips,
+
+    // THE SHARED ENCODER AND MAXIMUM UNIT (`encoder/enc_share.sv`). ONE `enc_block` AND ONE `amax16p` SERVE THIS BLOCK
+    // AND THE STREAMING READ-OUT PATH, because the one engine runs one of the two paths at a time.
+    output logic                     enc_start_o,
+    output logic signed [8:0]        enc_p_exp_o,
+    output logic                     enc_up_o,
+    output logic signed [ACC_W-1:0]  enc_v_o[BLOCK],
+    output logic                     enc_vs_o[BLOCK],
+    output logic signed [ACC_W-1:0]  enc_amax_o,
+    output logic                     enc_amax_ok_o,
+    input  payload_t                 enc_p_i[BLOCK],
+    input  scale_t                   enc_scale_i,
+    input  logic                     enc_clip_i,
+    input  logic                     enc_done_i,
+    output logic                     amax_start_o,
+    output logic                     amax_valid_o,
+    output logic                     amax_last_o,
+    output logic signed [ACC_W-1:0]  amax_v_o[4],
+    input  logic signed [ACC_W-1:0]  amax_mag_i,
+    input  logic                     amax_done_i
 );
 
     typedef enum logic [2:0] {S_IDLE, S_AMAX, S_AWAIT, S_COL, S_CODE, S_WRITE, S_NEXT, S_DONE} state_e;
@@ -115,35 +132,21 @@ module tile_encode
     // UNITS=16 the fold is three 48-bit comparators deep in one clock and the routed build measured it at 11.1 ns
     // (WNS -1.33 ns on bitstream 2, the worst path in the chip). UNITS=4 is one comparator deep, costs a third of
     // the LUTs and half the registers, and the max pass takes four clocks per column instead of one.
-    logic signed [ACC_W-1:0]  amax_v[4];
     logic [1:0]               amax_grp;
     logic [3:0]               amax_base;
 
     always_comb begin
         amax_grp  = 2'(amc - 3'd2);             // amc 2..5 -> group 0..3
         amax_base = {amax_grp, 2'b00};          // base 0, 4, 8, 12
-        for (int i = 0; i < 4; i++) amax_v[i] = ACC_W'(win_vec[amax_base + 4'(i)]);
+        for (int i = 0; i < 4; i++) amax_v_o[i] = ACC_W'(win_vec[amax_base + 4'(i)]);
     end
 
-    logic                     amax_start, amax_valid, amax_last;
-    logic [ACC_W-1:0]         amax_mag;
-    logic                     amax_done;
-
-    assign amax_valid = (st == S_AMAX) && (amc >= 3'd2);
-    assign amax_last  = amax_valid && (amc == 3'd5) && (k_q == 4'd15);
-    assign amax_start = amax_valid && (amc == 3'd2) && (k_q == 4'd0);
-
-    amax16p #(.UNITS(4)) u_amax (
-        .clk(clk), .clr(clr), .start(amax_start), .in_valid(amax_valid), .in_last(amax_last),
-        .v(amax_v), .mag(amax_mag), .done(amax_done));
+    assign amax_valid_o = (st == S_AMAX) && (amc >= 3'd2);
+    assign amax_last_o  = amax_valid_o && (amc == 3'd5) && (k_q == 4'd15);
+    assign amax_start_o = amax_valid_o && (amc == 3'd2) && (k_q == 4'd0);
 
     // ------------------------------------------------------------------ the block coder
-    logic signed [ACC_W-1:0]  enc_v[BLOCK];
-    logic                     enc_vs[BLOCK];
-    logic                     enc_start, enc_amax_ok, enc_amax_take;
-    payload_t                 enc_p[BLOCK];
-    scale_t                   enc_scale;
-    logic                     enc_clip, enc_nan, enc_done;
+    logic                     enc_start;
 
     // `enc_block` WANTS THE MAGNITUDE AND THE SIGN SEPARATELY, not a signed value. Its port comment says "the sixteen
     // magnitudes at the layer point, from the collector", and the collector runs `mag48` on each value first. This file
@@ -160,8 +163,8 @@ module tile_encode
 
     always_comb begin
         for (int i = 0; i < BLOCK; i++) begin
-            enc_v[i]  = ACC_W'(enc_mag[i]);      // the magnitude, which is never negative
-            enc_vs[i] = win_vec[i][DW-1];        // and its sign
+            enc_v_o[i]  = ACC_W'(enc_mag[i]);    // the magnitude, which is never negative
+            enc_vs_o[i] = win_vec[i][DW-1];      // and its sign
         end
     end
 
@@ -176,16 +179,12 @@ module tile_encode
         end
     end
 
-    assign enc_start   = (st == S_COL) && phi && win_valid;
-    assign enc_amax_ok = 1'b1;                   // the maximum is already held: the first pass found it
-
-    enc_block #(.QUNITS(QU), .STOCH(STOCH)) u_enc (
-        .clk(clk), .clr(clr), .seed_bus(seed_bus),
-        .p_exp(pe_q), .start(enc_start), .up(up_q),
-        .v(enc_v), .vs(enc_vs),
-        .amax(amax_mag), .amax_ok(enc_amax_ok), .amax_take(enc_amax_take),
-        .p(enc_p), .scale(enc_scale), .clip(enc_clip), .nan(enc_nan), .done(enc_done),
-        .draw_dbg());
+    assign enc_start     = (st == S_COL) && phi && win_valid;
+    assign enc_start_o   = enc_start;
+    assign enc_p_exp_o   = pe_q;
+    assign enc_up_o      = up_q;
+    assign enc_amax_o    = amax_mag_i;
+    assign enc_amax_ok_o = 1'b1;                 // the maximum is already held: the first pass found it
 
     // ------------------------------------------------------------------ the write port
     assign tw_en      = (st == S_WRITE);
@@ -201,7 +200,7 @@ module tile_encode
     assign tw_msk     = msk_q;
 
     always_comb begin
-        for (int i = 0; i < BLOCK; i++) tw_block[i] = enc_p[i];
+        for (int i = 0; i < BLOCK; i++) tw_block[i] = enc_p_i[i];
     end
 
     assign busy = (st != S_IDLE) && (st != S_DONE);
@@ -261,18 +260,18 @@ module tile_encode
                         amc <= amc + 3'd1;
                     end
                 end
-                S_AWAIT: if (amax_done) st <= S_COL;
+                S_AWAIT: if (amax_done_i) st <= S_COL;
                 S_COL: if (!phi) reqed <= 1'b1;
                        else if (win_valid && reqed) begin
                            reqed <= 1'b0;
                            st <= S_CODE;                        // `enc_start` is combinational on this clock
                        end
-                S_CODE: if (enc_done) begin
-                    if (enc_clip) clips <= clips + 32'd1;
+                S_CODE: if (enc_done_i) begin
+                    if (enc_clip_i) clips <= clips + 32'd1;
                     // THE TILE'S SCALE IS LATCHED HERE, one clock BEFORE the write that carries it. Latching it in the
                     // write state put the PREVIOUS tile's scale on the port, because a non-blocking assignment does not
                     // take effect in the clock that makes it.
-                    sc_q <= enc_scale;
+                    sc_q <= enc_scale_i;
                     st   <= S_WRITE;
                 end
                 S_WRITE: begin

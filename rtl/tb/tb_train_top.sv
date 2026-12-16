@@ -80,6 +80,25 @@ module tb_train_top
 
     // ---- the answer store, as a model
 
+    // THE SHARED ENCODER AND MAXIMUM UNIT (`encoder/enc_share.sv`): the chip puts it in the top; this bench attaches it
+    // here with the training side selected and the streaming side tied off.
+    logic                     tenc_start, tenc_up, tenc_amax_ok;
+    logic signed [8:0]        tenc_p_exp;
+    logic signed [ACC_W-1:0]  tenc_v[BLOCK];
+    logic                     tenc_vs[BLOCK];
+    logic signed [ACC_W-1:0]  tenc_amax, tmax_mag;
+    payload_t                 tenc_p[BLOCK];
+    scale_t                   tenc_scale;
+    logic                     tenc_clip, tenc_done;
+    logic                     tmax_start, tmax_valid, tmax_last, tmax_done;
+    logic signed [ACC_W-1:0]  tmax_v[4];
+    logic signed [ACC_W-1:0]  s_v_zero[BLOCK], s_max_v_zero[4];
+    logic                     s_vs_zero[BLOCK];
+    always_comb begin
+        for (int i = 0; i < BLOCK; i++) begin s_v_zero[i] = '0; s_vs_zero[i] = 1'b0; end
+        for (int i = 0; i < 4; i++) s_max_v_zero[i] = '0;
+    end
+
     train_top #(.NLAYER(NL), .BLOCK(BLOCK), .LANES(LANES), .DW(40), .GW(W), .NT(256), .TAW(8), .NB(8), .NF(NFEAT),
                 .PW(7), .RAW(32))
     dut (
@@ -105,7 +124,24 @@ module tb_train_top
         .opt_start(opt_start), .opt_nblk(opt_nblk), .opt_P(opt_P), .opt_pg(opt_pg),
         .opt_ct(opt_ct), .opt_at(opt_at), .opt_layer(opt_layer), .opt_phase(opt_phase),
         .opt_w_done(opt_w_done), .opt_b_done(opt_b_done),
-        .layer_q(layer_q), .clocks(clocks), .busy(busy), .done(done));
+        .layer_q(layer_q), .clocks(clocks), .busy(busy), .done(done),
+        .tenc_start(tenc_start), .tenc_p_exp(tenc_p_exp), .tenc_up(tenc_up),
+        .tenc_v(tenc_v), .tenc_vs(tenc_vs), .tenc_amax(tenc_amax), .tenc_amax_ok(tenc_amax_ok),
+        .tenc_p(tenc_p), .tenc_scale(tenc_scale), .tenc_clip(tenc_clip), .tenc_done(tenc_done),
+        .tmax_start(tmax_start), .tmax_valid(tmax_valid), .tmax_last(tmax_last), .tmax_v(tmax_v),
+        .tmax_mag(tmax_mag), .tmax_done(tmax_done));
+
+    enc_share #(.FMT(SCALE_UE6M2), .LANES(BLOCK), .QUNITS(2), .UNITS(LANES)) u_enc (
+        .clk(clk), .clr(clr), .s_clr(1'b0), .s_max_clr(1'b0), .sel_train(1'b1),
+        .s_p_exp('0), .s_start(1'b0), .s_up(1'b0), .s_v(s_v_zero), .s_vs(s_vs_zero),
+        .s_amax('0), .s_amax_ok(1'b0), .s_amax_take(), .s_p(), .s_scale(), .s_clip(), .s_done(),
+        .s_max_start(1'b0), .s_max_valid(1'b0), .s_max_last(1'b0), .s_max_v(s_max_v_zero),
+        .s_amax_mag(), .s_amax_done(),
+        .t_p_exp(tenc_p_exp), .t_start(tenc_start), .t_up(tenc_up),
+        .t_v(tenc_v), .t_vs(tenc_vs), .t_amax(tenc_amax), .t_amax_ok(tenc_amax_ok),
+        .t_p(tenc_p), .t_scale(tenc_scale), .t_clip(tenc_clip), .t_done(tenc_done),
+        .t_max_start(tmax_start), .t_max_valid(tmax_valid), .t_max_last(tmax_last),
+        .t_max_v(tmax_v), .t_amax_mag(tmax_mag), .t_amax_done(tmax_done));
 
 
     // ---- bookkeeping: what the sequencer did, in order

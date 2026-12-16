@@ -46,9 +46,14 @@ module collector
     input  logic signed [ACC_W-1:0] v_data[LANES],
     output logic signed [ACC_W-1:0] q[BLOCK],     // the sixteen gathered magnitudes, unsigned bits in a signed carrier
     output logic                    qs[BLOCK],    // the sign of each of the sixteen, bit 47 of the arriving value
-    output logic signed [ACC_W-1:0] amax,         // the largest magnitude of the sealed block
+    input  logic signed [ACC_W-1:0] amax,         // the largest magnitude of the sealed block, from the shared maximum unit
     output logic                    amax_ok,      // `amax` is final and has not been taken yet
     input  logic                    amax_take,    // one clock: the encoder copied `amax`
+    input  logic                    amax_done,    // one clock: `amax` is the answer for this block
+    output logic                    max_start,    // the shared maximum unit: first group of a block
+    output logic                    max_valid,    // a group arrived
+    output logic                    max_last,     // this group is the last of the block
+    output logic signed [ACC_W-1:0] max_v[LANES], // the group, raw
     output logic                    full,         // a complete block is waiting for the encoder to copy it
     output logic                    start,        // one clock, the encoder may copy the block now
     input  logic                    done,         // the encoder has finished with the block
@@ -77,15 +82,19 @@ module collector
     logic                        free_q;          // one clock after `start`, when the copy has certainly happened
     logic [1:0]                  g;                // groups gathered
     logic                        accept;
-    logic signed [ACC_W-1:0]     amax_i;          // the maximum unit's answer
-    logic                        amax_done;
     logic                        amax_ok_q;
 
     assign accept  = v_valid && !sealed;
     assign full    = sealed;
     assign groups  = g;
-    assign amax    = amax_i;
     assign amax_ok = amax_ok_q;
+
+    // THE MAXIMUM UNIT IS SHARED AND LIVES IN `enc_share`. These are the group strobes it needs, exactly the ones the
+    // unit took when it sat inside this file.
+    assign max_start = accept && (g == 2'd0);
+    assign max_valid = accept;
+    assign max_last  = accept && (g == 2'(GROUPS - 1));
+    always_comb for (int k = 0; k < LANES; k++) max_v[k] = v_data[k];
 
     always_comb for (int i = 0; i < BLOCK; i++) q[i] = shelf[i];
     always_comb for (int i = 0; i < BLOCK; i++) qs[i] = shelf_s[i];
@@ -103,17 +112,8 @@ module collector
 
     always_comb for (int k = 0; k < LANES; k++) vsgn[k] = v_data[k][ACC_W-1];
 
-    // ================================================================================================================
-    // THE MAXIMUM, TAKEN GROUP BY GROUP AS THEY ARRIVE. `start` clears the running maxima with the first group of a
-    // block, and `in_last` marks the fourth group so the fold runs once.
-    amax16p #(.UNITS(LANES)) u_max (
-        .clk(clk), .clr(clr),
-        .start(accept && (g == 2'd0)),
-        .in_valid(accept),
-        .in_last(accept && (g == 2'(GROUPS - 1))),
-        .v(v_data),
-        .mag(amax_i),
-        .done(amax_done));
+    // THE MAXIMUM UNIT: `max_start`, `max_valid`, `max_last` and `max_v` above drive it; `amax` and `amax_done`
+    // come back from it.
 
     always_ff @(posedge clk) begin
         if (clr) begin

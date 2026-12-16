@@ -125,7 +125,27 @@ module stage_seq
     output logic                      row_valid,
 
     output logic [31:0]               tiles_a, tiles_z, tiles_w,
-    output logic [31:0]               clocks
+    output logic [31:0]               clocks,
+
+    // THE SHARED ENCODER AND MAXIMUM UNIT (`encoder/enc_share.sv`): the top owns the one instance, because the
+    // streaming path also uses it. `tile_encode` drives these and receives its answer.
+    output logic                      tenc_start,
+    output logic signed [8:0]         tenc_p_exp,
+    output logic                      tenc_up,
+    output logic signed [ACC_W-1:0]   tenc_v[BLOCK],
+    output logic                      tenc_vs[BLOCK],
+    output logic signed [ACC_W-1:0]   tenc_amax,
+    output logic                      tenc_amax_ok,
+    input  payload_t                  tenc_p[BLOCK],
+    input  scale_t                    tenc_scale,
+    input  logic                      tenc_clip,
+    input  logic                      tenc_done,
+    output logic                      tmax_start,
+    output logic                      tmax_valid,
+    output logic                      tmax_last,
+    output logic signed [ACC_W-1:0]   tmax_v[4],
+    input  logic signed [ACC_W-1:0]   tmax_mag,
+    input  logic                      tmax_done
 );
 
     // ------------------------------------------------------------------ declarations precede use
@@ -223,15 +243,20 @@ module stage_seq
         endcase
     end
 
-    tile_encode #(.DW(DW), .AW(AW), .BAW(BAW), .GAW(GAW), .TAW(TAW), .QU(2), .STOCH(1'b0)) u_enc (
+    tile_encode #(.DW(DW), .AW(AW), .BAW(BAW), .GAW(GAW), .TAW(TAW)) u_enc (
         .clk(clk), .clr(clr), .start(enc_start), .p_exp(enc_p), .up(1'b1),
-        .n_groups(enc_ng), .n_blocks(enc_nb), .base(enc_base), .seed_bus('0),
+        .n_groups(enc_ng), .n_blocks(enc_nb), .base(enc_base),
         .busy(enc_busy), .done(enc_done),
         .win_en(win_en), .win_blk(win_blk), .win_pos(win_pos), .win_vec(win_vec), .win_valid(win_valid),
         .tw_en(tw_en), .tw_tile(tw_tile), .tw_bank(tw_bank), .tw_block(tw_block),
         .tw_sc_en(tw_sc_en), .tw_sc_code(tw_sc),
         .tw_msk_en(tw_msk_en), .tw_msk(tw_msk),
-        .tiles(enc_tiles), .clips(enc_clips));
+        .tiles(enc_tiles), .clips(enc_clips),
+        .enc_start_o(tenc_start), .enc_p_exp_o(tenc_p_exp), .enc_up_o(tenc_up),
+        .enc_v_o(tenc_v), .enc_vs_o(tenc_vs), .enc_amax_o(tenc_amax), .enc_amax_ok_o(tenc_amax_ok),
+        .enc_p_i(tenc_p), .enc_scale_i(tenc_scale), .enc_clip_i(tenc_clip), .enc_done_i(tenc_done),
+        .amax_start_o(tmax_start), .amax_valid_o(tmax_valid), .amax_last_o(tmax_last), .amax_v_o(tmax_v),
+        .amax_mag_i(tmax_mag), .amax_done_i(tmax_done));
 
     // ------------------------------------------------------------------ the store
     // THREE OWNERS, exclusive by phase: the mask read while the rotation runs, the reduction's readback, the feeders.

@@ -32,16 +32,28 @@ module tb_collector;
     logic signed [W-1:0] v_data [LANES];
     logic signed [W-1:0] q [BLOCK];
     logic                qs [BLOCK];
-    logic [W-1:0]        amax;
-    logic                amax_ok, amax_take = 1'b0;
+    logic [W-1:0]        amax_mag;
+    logic signed [W-1:0] amax;
+    logic                amax_ok, amax_take = 1'b0, amax_done;
+    logic                max_start, max_valid, max_last;
+    logic signed [W-1:0] max_v[LANES];
     logic                full, start, send;
     logic [1:0]          groups;
     logic [31:0]         drops;
     logic                done = 1'b0;
 
+    // THE MAXIMUM UNIT LIVES IN `enc_share` IN THE CHIP, so the bench attaches its own here, the same way the chip
+    // does: the collector offers the group strobes, the unit answers `amax_mag` and `amax_done`.
+    assign amax = $signed(amax_mag);
+
+    amax16p #(.UNITS(LANES)) u_max (
+        .clk(clk), .clr(clr), .start(max_start), .in_valid(max_valid), .in_last(max_last),
+        .v(max_v), .mag(amax_mag), .done(amax_done));
+
     collector #(.LANES(LANES), .BLOCK(BLOCK)) dut (
         .clk(clk), .clr(clr), .v_valid(v_valid), .v_data(v_data), .q(q), .qs(qs),
-        .amax(amax), .amax_ok(amax_ok), .amax_take(amax_take),
+        .amax(amax), .amax_ok(amax_ok), .amax_take(amax_take), .amax_done(amax_done),
+        .max_start(max_start), .max_valid(max_valid), .max_last(max_last), .max_v(max_v),
         .full(full), .start(start), .done(done), .send(send), .groups(groups), .drops(drops));
 
     int fd, n, checks = 0, fails = 0, blocks = 0;
