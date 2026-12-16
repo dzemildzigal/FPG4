@@ -38,6 +38,20 @@ module train_top
     input  logic                     start,
     input  logic                     mode,            // one trains, nought leaves the pipeline idle
 
+    // ---- THE FORWARD PASS: the same engine, 1-D blocking. The parent loads blocks and drains the answers.
+    input  logic                     fwd_start,
+    input  logic [7:0]               fwd_kb, fwd_n, fwd_m,
+    input  logic [10+3:0]            fwd_ac_base, fwd_wc_base,
+    input  logic signed [8:0]        fwd_p,
+    input  logic                     blk_we,
+    input  logic [10+3:0]            blk_addr,
+    input  payload_t                 blk_data[BLOCK],
+    input  scale_t                   blk_scale,
+    input  logic [BLOCK-1:0]         blk_msk,
+    output logic                     fw_take,
+    output logic signed [GW-1:0]     fw_acc[LANES],
+    output logic                     fwd_busy, fwd_done,
+
     // ---- the layer descriptors, as the host writes them
     input  logic signed [8:0]        p_a[NLAYER], p_z[NLAYER], p_w[NLAYER], p_g_dw[NLAYER], p_g_da[NLAYER],
     input  logic [15:0]              n_img[NLAYER], n_feat[NLAYER], n_cls[NLAYER],
@@ -148,6 +162,10 @@ module train_top
                  .NT(NT), .GW(GW), .PW(PW), .RAW(RAW))
     u_step (
         .clk(clk), .clr(clr), .start(start & mode),
+        .fwd_start(fwd_start), .fwd_kb(fwd_kb), .fwd_n(fwd_n), .fwd_m(fwd_m),
+        .fwd_ac_base(fwd_ac_base), .fwd_wc_base(fwd_wc_base), .fwd_p(fwd_p),
+        .blk_we(blk_we), .blk_addr(blk_addr), .blk_data(blk_data), .blk_scale(blk_scale), .blk_msk(blk_msk),
+        .fw_take(fw_take), .fw_acc(fw_acc), .fwd_busy(fwd_busy), .fwd_done(fwd_done),
         .p_a(p_a), .p_z(p_z), .p_w(p_w), .p_g_dw(p_g_dw), .p_g_da(p_g_da),
         .n_img(n_img), .n_feat(n_feat), .n_cls(n_cls),
         .nb_a(nb_a), .ng_a(ng_a), .ng_w(ng_w),

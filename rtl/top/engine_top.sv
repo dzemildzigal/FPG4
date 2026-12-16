@@ -1,21 +1,18 @@
 `timescale 1ns/1ps
-
-// mixed_top: the inference engine and the training engine in one bitstream, with one host window and one switch.
+// engine_top: THE machine. ONE engine, the forward pass as its heart, and the training mechanisms attached to the same
+// engine instance.
 //
-// THE TWO ENGINES ARE SEPARATE ON PURPOSE. `fwd_top` is a streaming engine: descriptors in, logits out, no state that a step
-// depends on. The training engine is a tile store, an answer store and a sequencer. Joining their datapaths would be a second
-// copy of each; what they share is the tile FORMAT and the numbering blocks, which is why both fit in one fabric.
+// ONE HEART. `stage_seq` owns one `engine_core` (one `forward_seq`, one `lane_array`, one `acc_store`) and one tile store.
+// The forward pass is a walk of that core with the 1-D blocking (`st_mode = 0`); the weight gradient `dW` and the
+// activation gradient `dA` are walks of the SAME core with the 16x16 tiled blocking (`st_mode = 1`). There is no second
+// engine beside the forward pass: the encoder, the gradient window, the record writers, the rotation and the optimizer
+// are mechanisms around the one engine, selected by mode and by phase.
 //
-// THE SWITCH IS AN ADDRESS BIT. `s_axil_awaddr[8]` selects the training window and everything below it goes to the inference
-// registers unchanged. The host starts one engine or the other by writing its own start word; neither engine has a start it
-// did not receive, so there is no arbitration to get wrong.
+// THE HOST WINDOW IS ONE. `s_axil_awaddr[8]` selects the training window (descriptors and record read back); the forward
+// pass has its own small port set (descriptor, block load, answer drain) that the streaming front end drives.
 //
-// THE RECORDS GO TO A BUFFER, NOT TO DDR, in this first build. A record is 32 words of 64 bits (ADR-049) and a step's
-// records are a hundred and forty kilobytes, so a buffer answers the question the board run has to answer: what did the
-// fabric write. The buffer is read back over the training window, so the host reads the exact words the fabric stored, in the
-// order it stored them, with no DMA to poison and no bridge to reset.
-
-module mixed_top
+// THE RECORDS GO TO A BUFFER, NOT TO DDR, in this first build, so the host reads back the exact words the fabric stored.
+module engine_top
   import fpg4_pkg::*;
   #(
     parameter int unsigned NLAYER = 2,
@@ -51,20 +48,19 @@ module mixed_top
     output logic        s_axil_rvalid,
     input  logic        s_axil_rready,
 
-    // ---- the inference engine's ports, unchanged
-    output logic [63:0] m_axis_result_tdata,
-    output logic        m_axis_result_tvalid,
-    input  logic        m_axis_result_tready,
-    output logic        m_axis_result_tlast,
-
-    // ---- the inference engine's stream, unchanged
-    input  logic [63:0] s_axis_tdata,
-    input  logic        s_axis_tvalid,
-    output logic        s_axis_tready,
-    input  logic        s_axis_tlast,
-    input  logic [7:0]  s_axis_tkeep,
-    output logic [31:0] axis_beats,
-    output logic        axis_last_seen,
+    // ---- THE FORWARD PASS on the same engine: 1-D blocking over blocks loaded into the store
+    input  logic                     fwd_start,
+    input  logic [7:0]               fwd_kb, fwd_n, fwd_m,
+    input  logic [13:0]              fwd_ac_base, fwd_wc_base,
+    input  logic signed [8:0]        fwd_p,
+    input  logic                     blk_we,
+    input  logic [13:0]              blk_addr,
+    input  payload_t                 blk_data[16],
+    input  scale_t                   blk_scale,
+    input  logic [15:0]              blk_msk,
+    output logic                     fw_take,
+    output logic signed [47:0]       fw_acc[LANES],
+    output logic                     fwd_busy, fwd_done,
 
     // ---- the optimizer's answers, from the host's step walker
     input  logic        opt_w_done,
@@ -78,28 +74,6 @@ module mixed_top
 
     logic sel_train;
     assign sel_train = s_axil_awaddr[8] | s_axil_araddr[8];
-
-    // ------------------------------------------------------------------ the inference engine
-    logic        f_awready, f_wready, f_bvalid, f_arready, f_rvalid;
-    logic [1:0]  f_bresp, f_rresp;
-    logic [31:0] f_rdata;
-
-    fwd_top #(.AW(AW), .DEPTH(DEPTH), .LANES(LANES)) u_fwd (
-        .clk(clk), .clr(clr),
-        .s_axil_awaddr(s_axil_awaddr[7:0]), .s_axil_awprot(s_axil_awprot),
-        .s_axil_awvalid(s_axil_awvalid & ~sel_train), .s_axil_awready(f_awready),
-        .s_axil_wdata(s_axil_wdata), .s_axil_wstrb(s_axil_wstrb),
-        .s_axil_wvalid(s_axil_wvalid & ~sel_train), .s_axil_wready(f_wready),
-        .s_axil_bresp(f_bresp), .s_axil_bvalid(f_bvalid), .s_axil_bready(s_axil_bready),
-        .s_axil_araddr(s_axil_araddr[7:0]), .s_axil_arprot(s_axil_arprot),
-        .s_axil_arvalid(s_axil_arvalid & ~sel_train), .s_axil_arready(f_arready),
-        .s_axil_rdata(f_rdata), .s_axil_rresp(f_rresp), .s_axil_rvalid(f_rvalid),
-        .s_axil_rready(s_axil_rready),
-        .m_axis_result_tdata(m_axis_result_tdata), .m_axis_result_tvalid(m_axis_result_tvalid),
-        .m_axis_result_tready(m_axis_result_tready), .m_axis_result_tlast(m_axis_result_tlast),
-        .s_axis_tdata(s_axis_tdata), .s_axis_tvalid(s_axis_tvalid), .s_axis_tready(s_axis_tready),
-        .s_axis_tlast(s_axis_tlast), .s_axis_tkeep(s_axis_tkeep),
-        .axis_beats(axis_beats), .axis_last_seen(axis_last_seen));
 
     // ------------------------------------------------------------------ the host's training window
     logic        t_wr, t_rd;
@@ -222,6 +196,10 @@ module mixed_top
 
     train_top #(.NLAYER(NLAYER), .BLOCK(16), .LANES(LANES), .DW(40), .GW(48), .PW(PW), .RAW(RAW)) u_train (
         .clk(clk), .clr(clr), .start(go), .mode(h_mode),
+        .fwd_start(fwd_start), .fwd_kb(fwd_kb), .fwd_n(fwd_n), .fwd_m(fwd_m),
+        .fwd_ac_base(fwd_ac_base), .fwd_wc_base(fwd_wc_base), .fwd_p(fwd_p),
+        .blk_we(blk_we), .blk_addr(blk_addr), .blk_data(blk_data), .blk_scale(blk_scale), .blk_msk(blk_msk),
+        .fw_take(fw_take), .fw_acc(fw_acc), .fwd_busy(fwd_busy), .fwd_done(fwd_done),
         .p_a(d_p_a), .p_z(d_p_z), .p_w(d_p_w), .p_g_dw(d_p_g_dw), .p_g_da(d_p_g_da),
         .n_img(d_n_img), .n_feat(d_n_feat), .n_cls(d_n_cls),
         .nb_a(d_nb_a), .ng_a(d_ng_a), .ng_w(d_ng_w),
@@ -254,13 +232,13 @@ module mixed_top
     assign train_done = t_done;
 
     // ------------------------------------------------------------------ the AXI handshake, muxed by the window bit
-    assign s_axil_awready = sel_train ? s_axil_wvalid : f_awready;
-    assign s_axil_wready  = sel_train ? s_axil_awvalid : f_wready;
-    assign s_axil_bvalid  = sel_train ? t_bvalid : f_bvalid;
-    assign s_axil_bresp   = sel_train ? 2'b00 : f_bresp;
-    assign s_axil_arready = sel_train ? 1'b1 : f_arready;
-    assign s_axil_rvalid  = sel_train ? t_rvalid : f_rvalid;
-    assign s_axil_rresp   = sel_train ? 2'b00 : f_rresp;
-    assign s_axil_rdata   = sel_train ? t_rdata : f_rdata;
+    assign s_axil_awready = sel_train ? s_axil_wvalid : 1'b0;
+    assign s_axil_wready  = sel_train ? s_axil_awvalid : 1'b0;
+    assign s_axil_bvalid  = sel_train ? t_bvalid : 1'b0;
+    assign s_axil_bresp   = 2'b00;
+    assign s_axil_arready = sel_train ? 1'b1 : 1'b0;
+    assign s_axil_rvalid  = sel_train ? t_rvalid : 1'b0;
+    assign s_axil_rresp   = 2'b00;
+    assign s_axil_rdata   = sel_train ? t_rdata : 32'd0;
 
 endmodule

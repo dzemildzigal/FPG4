@@ -38,6 +38,21 @@ module train_step
     input  logic                     clr,
     input  logic                     start,
 
+    // ---- THE FORWARD PASS: the same engine, 1-D blocking (`st_mode = 0`). The parent loads 1-D blocks into the
+    // store and drains the answers; the training step's own sequence is untouched when `fwd_start` is low.
+    input  logic                     fwd_start,
+    input  logic [7:0]               fwd_kb, fwd_n, fwd_m,
+    input  logic [TAW+3:0]           fwd_ac_base, fwd_wc_base,
+    input  logic signed [8:0]        fwd_p,
+    input  logic                     blk_we,
+    input  logic [TAW+3:0]           blk_addr,
+    input  payload_t                 blk_data[BLOCK],
+    input  scale_t                   blk_scale,
+    input  logic [BLOCK-1:0]         blk_msk,
+    output logic                     fw_take,
+    output logic signed [GW-1:0]     fw_acc[LANES],
+    output logic                     fwd_busy, fwd_done,
+
     // ---- the layer descriptors, one entry per layer
     input  logic signed [8:0]        p_a[NLAYER], p_z[NLAYER], p_w[NLAYER], p_g_dw[NLAYER], p_g_da[NLAYER],
     input  logic [15:0]              n_img[NLAYER], n_feat[NLAYER], n_cls[NLAYER],
@@ -229,15 +244,17 @@ module train_step
 
     stage_seq #(.BLOCK(BLOCK), .LANES(LANES), .DW(DW), .AW(AW), .BAW(BAW), .GAW(GAW), .TAW(TAW), .NT(NT), .GW(GW))
     u_stage (
-        .clk(clk), .clr(clr), .start(st == S_STAGE), .hold(hold),
+        .clk(clk), .clr(clr), .start((st == S_STAGE) || fwd_start), .hold(hold),
         .p_a(p_a[lay]), .p_z(p_z[lay]), .p_w(p_w[lay]), .p_g_dw(p_g_dw[lay]), .p_g_da(p_g_da[lay]),
         .n_img(n_img[lay]), .n_feat(n_feat[lay]), .n_cls(n_cls[lay]),
         .nb_a(nb_a[lay]), .ng_a(ng_a[lay]), .ng_w(ng_w[lay]),
         .base_a(base_a[lay]), .base_z(base_z[lay]), .base_w(base_w[lay]),
-        // the forward mode is the top's own path; the training step runs the gradient stages only
-        .fwd_mode(1'b0), .fwd_kb('0), .fwd_n('0), .fwd_m('0), .fwd_ac_base('0), .fwd_wc_base('0), .fwd_p('0),
-        .blk_we(1'b0), .blk_addr('0), .blk_data('{default:'0}), .blk_scale('0), .blk_msk('0),
-        .fw_take(), .fw_acc(),
+        // THE FORWARD PASS AND THE GRADIENT STAGES SHARE THIS ONE STAGE SEQUENCER.
+        // `fwd_mode` is read on the start edge only, so it is driven by the pulse itself.
+        .fwd_mode(fwd_start), .fwd_kb(fwd_kb), .fwd_n(fwd_n), .fwd_m(fwd_m),
+        .fwd_ac_base(fwd_ac_base), .fwd_wc_base(fwd_wc_base), .fwd_p(fwd_p),
+        .blk_we(blk_we), .blk_addr(blk_addr), .blk_data(blk_data), .blk_scale(blk_scale), .blk_msk(blk_msk),
+        .fw_take(fw_take), .fw_acc(fw_acc),
         .busy(ss_busy), .done(ss_done),
         .win_req(win_req), .win_sel(win_sel), .win_ack(win_ack),
         .wn_wr_en(wn_wr_en), .wn_wr_blk(wn_wr_blk), .wn_wr_img(wn_wr_img), .wn_wr_pos(wn_wr_pos), .wn_wr_val(wn_wr_val),
@@ -304,6 +321,8 @@ module train_step
     assign dwr_data = da_wr_en ? da_wr_data : dw_wr_data;
 
     assign layer_q = lay;
+    assign fwd_busy = ss_busy;
+    assign fwd_done = ss_done;
     assign busy    = (st != S_IDLE) && (st != S_DONE);
     assign done    = (st == S_DONE);
 

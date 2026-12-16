@@ -9867,3 +9867,39 @@ Both run on the SAME engine: the same four lanes, the same store, the same seque
 therefore runs forward as a walk over 1-D blocks and backward/update as a walk over 2-D tiles — not "tiles" for
 everything. The window record shape (a bank record of sixteen codes) serves both because a 1-D block of sixteen is one
 record; the walk that selects WHICH records to pair is what mode changes.
+
+## 5.177 ONE ENGINE: engine_top, THE FORWARD PASS AND THE TRAINING STEP ON ONE INSTANCE, 2026-12-09
+
+Dzemo's rule: *a single instance of the inference engine, with the mechanisms attached that do and enable training.*
+
+### What was wrong
+
+`fwd_engine` (inference) and `stage_seq` (training) each owned a `forward_seq` + `lane_array` + `acc_store`; `mixed_top`
+instantiates `fwd_top` and `train_top` side by side. Two hearts, not one.
+
+### What is true now
+
+- **`rtl/engine/engine_core.sv`** — THE heart: one `forward_seq` + one `lane_array` + one `acc_store`. Both
+  `fwd_engine` and `stage_seq` instantiate this module.
+- **`stage_seq` runs the forward pass**: `fwd_mode` = one walk of the same `engine_core` with `st_mode = 0` (1-D blocks
+  of 16 along K), a block write port (`blk_we/blk_addr/blk_data/blk_scale/blk_msk`), and an answer drain
+  (`fw_take/fw_acc`, word = 4 lanes, rows outer). Fixture from the reference's own encoder and `block_gemm`
+  (`python/fwd_walk_vectors.py`): layer 2 of the MNIST store, 128 x 64 -> 12, kb 4, P 61.
+  **PASS: `tb_stage_fwd` 1538 checks.**
+- **`tile_bank16` scale is inside the 72-bit record word** (64 payload + 8 scale = one RAMB36 width). Forward 1-D blocks
+  carry their own scale; the training encoder writes one tile code to all sixteen records (`np.repeat`). The separate
+  scale port and its copies are gone. `tb_lane_feeder` (4098) is back in the gate list.
+- **`engine_top.sv`** — NEW top: the host window (`tr_regs`, record buffer), ONE engine (train_top with the forward ports
+  passed down to its single `stage_seq`), no `fwd_top` beside it. `mixed_top` is deleted.
+  **PASS: `tb_engine_top` 1541 checks — a forward pass (384 words, all 1536 elements exact) and a 2-layer training step
+  (78,920 clocks) on the SAME engine instance.**
+- `archive/two-engines` tag keeps the pre-merge state.
+
+Subset gate: `train_top` 7, `stage_seq` 8968, `stage_fwd` 1538, `engine_top` 1541, `store5` 5252, `lane_feeder` 4098,
+`encode_da` 11653, `encode_dw` 11653 — all PASS.
+
+### What remains for the single-engine FPGA top
+
+`fwd_top`/`fwd_engine` still exist as the streaming inference wrapper (AXI regs, descriptor RAM, `axis_block_asm`,
+`out_stream`, bias, relu, the encoder feedback loop). Moving that streaming front end onto `engine_top`'s forward mode
+(block load from the stream, bias+relu, answer stream, layer loop) is what allows `fwd_top`/`fwd_engine` to be deleted.
