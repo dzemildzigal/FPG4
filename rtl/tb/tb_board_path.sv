@@ -87,7 +87,7 @@ module tb_board_path
   logic        m_tready = 1'b1;
   logic        m_tlast;
 
-  engine_top #(.AW(AW), .LANES(LANES), .RECW(12)) dut (
+  engine_top #(.AW(AW), .LANES(LANES)) dut (
       .clk(clk), .clr(clr),
       .s_axil_awaddr(awaddr), .s_axil_awprot(3'd0), .s_axil_awvalid(awvalid), .s_axil_awready(awready),
       .s_axil_wdata(wdata), .s_axil_wstrb(4'hF), .s_axil_wvalid(wvalid), .s_axil_wready(wready),
@@ -97,7 +97,13 @@ module tb_board_path
       .s_axis_tdata(s_tdata), .s_axis_tvalid(s_tvalid), .s_axis_tready(s_tready),
       .s_axis_tlast(s_tlast), .s_axis_tkeep(s_tkeep), .axis_beats(axis_beats), .axis_last_seen(axis_last_seen),
       .m_axis_result_tdata(m_tdata), .m_axis_result_tvalid(m_tvalid), .m_axis_result_tready(m_tready),
-      .m_axis_result_tlast(m_tlast)
+      .m_axis_result_tlast(m_tlast),
+      // the record master is idle in this bench: the training window never starts a step here
+      .m_axi_rec_awaddr(), .m_axi_rec_awlen(), .m_axi_rec_awsize(), .m_axi_rec_awburst(),
+      .m_axi_rec_awlock(), .m_axi_rec_awcache(), .m_axi_rec_awprot(), .m_axi_rec_awqos(),
+      .m_axi_rec_awregion(), .m_axi_rec_awvalid(), .m_axi_rec_awready(1'b0),
+      .m_axi_rec_wdata(), .m_axi_rec_wstrb(), .m_axi_rec_wlast(), .m_axi_rec_wvalid(),
+      .m_axi_rec_wready(1'b0), .m_axi_rec_bresp(2'b00), .m_axi_rec_bvalid(1'b0), .m_axi_rec_bready()
   );
 
   // ------------------------------------------------------------------ the bench's own counters

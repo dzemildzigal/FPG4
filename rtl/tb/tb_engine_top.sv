@@ -13,7 +13,7 @@
 //   0x304 ACK      [0] win_ack pulse, [1] opt_w_done pulse, [2] opt_b_done pulse
 //   0x308 CLOCKS
 //   0x30C DWR_CNT  record words written
-//   0x310 REC_ADDR / 0x314 REC_LO / 0x318 REC_HI   the record buffer read port
+//   0x310 REC_BASE  DDR byte address of record word 0 (latched at the step start)
 //   0x31C WIN_ADDR / 0x320 WIN_LO / 0x324 WIN_HI / 0x328 WIN_CNT   the operand window fill port
 //
 // TWO STEPS. Step one fills the operand window with zeros: the gradients are zero and every record word reads zero.
@@ -25,7 +25,9 @@ module tb_engine_top
   ();
 
     localparam int NL = 2, PW = 7;
-    localparam int RECW = 12;
+    // THE RECORD BASE IS DELIBERATELY NOT 4 KB ALIGNED, so the first record of every layer crosses a 4 KB boundary and
+    // the writer's split path runs here as well as in its own bench.
+    localparam logic [31:0] REC_BASE = 32'h0000_0F08;
     // the tiny layer: sixteen images, sixteen features, sixteen classes = one tile of each operand
     localparam int NIMG = 16, NFEAT = 16, NCLS = 16;
     localparam int NREG_W = (NFEAT / 16) * NCLS;   // 16 records of dW
@@ -57,7 +59,63 @@ module tb_engine_top
     logic        m_tvalid, m_tlast;
     logic        m_tready = 1'b1;
 
-    engine_top #(.NLAYER(NL), .NLW(1), .PW(PW), .RAW(32), .RECW(RECW), .AW(12), .LANES(4)) dut (
+    // ---- THE DDR MEMORY MODEL: a write-only AXI4 slave with one transaction at a time, storing each beat at
+    // (awaddr - REC_BASE)/8 + beat. The array is indexed by the record's word index.
+    logic [31:0] m_awaddr;
+    logic [7:0]  m_awlen;
+    logic [2:0]  m_awsize;
+    logic [1:0]  m_awburst;
+    logic        m_awlock;
+    logic [3:0]  m_awcache;
+    logic [2:0]  m_awprot;
+    logic [3:0]  m_awqos, m_awregion;
+    logic        m_awvalid, m_awready;
+    logic [63:0] m_wdata;
+    logic [7:0]  m_wstrb;
+    logic        m_wlast, m_wvalid, m_wready;
+    logic [1:0]  m_bresp;
+    logic        m_bvalid, m_bready;
+
+    logic [63:0] rec_ddr [0:2047];
+    typedef enum logic [1:0] {SW_IDLE, SW_W, SW_B} sw_e;
+    sw_e         sw_st;
+    logic [31:0] sw_addr;
+    logic [15:0] sw_beat;
+    int          sw_beats, sw_bursts;
+
+    assign m_awready = (sw_st == SW_IDLE);
+    assign m_wready  = (sw_st == SW_W);
+    assign m_bvalid  = (sw_st == SW_B);
+    assign m_bresp   = 2'b00;
+
+    always @(posedge clk) begin
+        if (clr) begin
+            sw_st     <= SW_IDLE;
+            sw_addr   <= '0;
+            sw_beat   <= '0;
+            sw_beats  <= 0;
+            sw_bursts <= 0;
+        end else begin
+            case (sw_st)
+                SW_IDLE: if (m_awvalid) begin
+                    sw_addr   <= m_awaddr;
+                    sw_beat   <= '0;
+                    sw_bursts <= sw_bursts + 1;
+                    sw_st     <= SW_W;
+                end
+                SW_W: if (m_wvalid) begin
+                    rec_ddr[((sw_addr - REC_BASE) >> 3) + 32'(sw_beat)] <= m_wdata;
+                    sw_beat  <= sw_beat + 16'd1;
+                    sw_beats <= sw_beats + 1;
+                    if (m_wlast) sw_st <= SW_B;
+                end
+                SW_B: if (m_bready) sw_st <= SW_IDLE;
+                default: sw_st <= SW_IDLE;
+            endcase
+        end
+    end
+
+    engine_top #(.NLAYER(NL), .NLW(1), .PW(PW), .RAW(32), .AW(12), .LANES(4)) dut (
         .clk(clk), .clr(clr),
         .s_axil_awaddr(awaddr), .s_axil_awprot(awprot), .s_axil_awvalid(awvalid), .s_axil_awready(awready),
         .s_axil_wdata(wdata), .s_axil_wstrb(wstrb), .s_axil_wvalid(wvalid), .s_axil_wready(wready),
@@ -67,7 +125,14 @@ module tb_engine_top
         .s_axis_tdata(s_tdata), .s_axis_tvalid(s_tvalid), .s_axis_tready(s_tready),
         .s_axis_tlast(s_tlast), .s_axis_tkeep(s_tkeep), .axis_beats(axis_beats), .axis_last_seen(axis_last_seen),
         .m_axis_result_tdata(m_tdata), .m_axis_result_tvalid(m_tvalid), .m_axis_result_tready(m_tready),
-        .m_axis_result_tlast(m_tlast));
+        .m_axis_result_tlast(m_tlast),
+        .m_axi_rec_awaddr(m_awaddr), .m_axi_rec_awlen(m_awlen), .m_axi_rec_awsize(m_awsize),
+        .m_axi_rec_awburst(m_awburst), .m_axi_rec_awlock(m_awlock), .m_axi_rec_awcache(m_awcache),
+        .m_axi_rec_awprot(m_awprot), .m_axi_rec_awqos(m_awqos), .m_axi_rec_awregion(m_awregion),
+        .m_axi_rec_awvalid(m_awvalid), .m_axi_rec_awready(m_awready),
+        .m_axi_rec_wdata(m_wdata), .m_axi_rec_wstrb(m_wstrb), .m_axi_rec_wlast(m_wlast),
+        .m_axi_rec_wvalid(m_wvalid), .m_axi_rec_wready(m_wready),
+        .m_axi_rec_bresp(m_bresp), .m_axi_rec_bvalid(m_bvalid), .m_axi_rec_bready(m_bready));
 
     int checks = 0, fails = 0;
 
@@ -249,6 +314,8 @@ module tb_engine_top
         axi_wr(daddr(0, F_GOFFA), 32'(20));
         axi_wr(daddr(1, F_GOFFW), 32'(20));
         axi_wr(daddr(1, F_GOFFA), 32'(20));
+        // the DDR base of the records: latched by the writer at every step start
+        axi_wr(12'h310, REC_BASE);
 
         // ---- read a field back: the descriptor table answers at the host's own address
         axi_rd(daddr(0, F_NIMG), got);
@@ -266,35 +333,30 @@ module tb_engine_top
         $display("NOTE zero step: %0d clocks, %0d record words written, %0d window values", clocks, dwr, win_objs);
         checks++;
         if (dwr !== 32'(DWR_ALL)) begin fails++; $display("FAIL: zero step wrote %0d record words, want %0d", dwr, DWR_ALL); end
+        checks++;
+        if (sw_beats !== DWR_ALL) begin fails++; $display("FAIL: zero step moved %0d AXI beats, want %0d", sw_beats, DWR_ALL); end
+        checks++;
+        // 16 records x 2 writers x 2 layers = 64 records, and record 0 of each writer in each layer crosses 4 KB:
+        // 64 + 4 = 68 bursts.
+        if (sw_bursts !== 68) begin fails++; $display("FAIL: zero step issued %0d AXI bursts, want 68", sw_bursts); end
         axi_rd(12'h328, cnt);
         checks++;
         if (cnt !== 32'(4 * NL * 256)) begin fails++; $display("FAIL: WIN_CNT read %0d, want %0d", cnt, 4 * NL * 256); end
 
-        // the record buffer: the gradient field starts at word 20 of each record; read it back
+        // the DDR record memory: the gradient field starts at word 20 of each record
         for (int l = 0; l < NL; l++) begin
-            logic [63:0] w;
-            axi_wr(12'h310, 32'(1024 * l + 20));
-            axi_rd(12'h314, got);
-            w[31:0] = got;
-            axi_rd(12'h318, got);
-            w[63:32] = got;
-            @(negedge clk);
             checks++;
-            if (w !== 64'd0) begin fails++; $display("FAIL: layer %0d zero record word 20 reads %016h, want 0", l, w); end
+            if (rec_ddr[1024 * l + 20] !== 64'd0) begin
+                fails++;
+                $display("FAIL: layer %0d zero record word 20 reads %016h, want 0", l, rec_ddr[1024 * l + 20]);
+            end
         end
 
         // ---- EVERY WORD the zero step should have written is a known zero: find the addresses that were never written
         begin
             int nx = 0;
             for (int i = 0; i < 2048; i++) begin
-                logic [63:0] w;
-                axi_wr(12'h310, 32'(i));
-                axi_rd(12'h314, got);
-                w[31:0] = got;
-                axi_rd(12'h318, got);
-                w[63:32] = got;
-                @(negedge clk);
-                if ((i % 32) >= 20 && ^w === 1'bx) begin
+                if ((i % 32) >= 20 && ^rec_ddr[i] === 1'bx) begin
                     nx++;
                     if (nx <= 24) $display("NOTE never-written gradient word %0d (rec %0d word %0d)", i, i / 32, i % 32);
                 end
@@ -308,17 +370,16 @@ module tb_engine_top
         $display("NOTE pattern step: %0d clocks, %0d record words written", clocks, dwr);
         checks++;
         if (dwr !== 32'(2 * DWR_ALL)) begin fails++; $display("FAIL: after two steps DWR_CNT is %0d, want %0d", dwr, 2 * DWR_ALL); end
+        checks++;
+        if (sw_beats !== 2 * DWR_ALL) begin fails++; $display("FAIL: after two steps %0d AXI beats, want %0d", sw_beats, 2 * DWR_ALL); end
+        checks++;
+        if (sw_bursts !== 136) begin fails++; $display("FAIL: after two steps %0d AXI bursts, want 136", sw_bursts); end
         begin
             logic [63:0] w;
             int nz = 0;
             for (int l = 0; l < NL; l++) begin
                 for (int k = 0; k < 12; k++) begin
-                    axi_wr(12'h310, 32'(1024 * l + 20 + k));
-                    axi_rd(12'h314, got);
-                    w[31:0] = got;
-                    axi_rd(12'h318, got);
-                    w[63:32] = got;
-                    @(negedge clk);
+                    w = rec_ddr[1024 * l + 20 + k];
                     checks++;
                     if (^w === 1'bx) begin fails++; $display("FAIL: layer %0d pattern word %0d is unknown: %016h", l, 20 + k, w); end
                     if (w !== 64'd0) nz++;

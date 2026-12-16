@@ -12,11 +12,15 @@ THE WINDOW MAP (byte offsets, see rtl-plan 5.180):
     0x304 ACK      [0] win_ack [1] opt_w_done [2] opt_b_done  (one-clock pulses)
     0x308 CLOCKS
     0x30C DWR_CNT  record words written
-    0x310 REC_ADDR / 0x314 REC_LO / 0x318 REC_HI   the record buffer read port
+    0x310 REC_BASE DDR byte address of record word 0 (the AXI4 record master's base, latched at the step start)
     0x31C WIN_ADDR / 0x320 WIN_LO / 0x324 WIN_HI / 0x328 WIN_CNT   the operand window fill port
 
+THE RECORDS GO TO DDR, NOT TO A FABRIC BUFFER (ADR-049). The processing system allocates a buffer, writes its physical
+address to REC_BASE, and the engine's AXI4 master writes each record word to `REC_BASE + word*8`. The buffer is
+invalidated after each step and read directly.
+
 WHY TWO STEPS. Step one fills the operand window with zeros, so every gradient is zero and every gradient record word
-reads zero: that proves the record read-back path returns the bit pattern the fabric wrote. Step two fills the window
+reads zero in DDR: that proves the record path carries the bit pattern the fabric wrote. Step two fills the window
 with a non-zero pattern: the 24 gradient record words must equal the simulation bench's own numbers (printed here and
 compared against the golden list, which is written by tb_engine_top's run).
 """
@@ -26,7 +30,9 @@ import os
 import sys
 import time
 
-from pynq import Overlay
+import numpy as np
+
+from pynq import Overlay, allocate
 
 NL = 2
 NIMG = 16
@@ -45,8 +51,9 @@ F_GOFFW, F_GOFFA = 20, 21
 F_ONBW, F_ONBB, F_OPW, F_OPB, F_OPGW, F_OPGB = 22, 23, 24, 25, 26, 27
 
 STATUS, ACK, CLOCKS, DWR_CNT = 0x300, 0x304, 0x308, 0x30C
-REC_ADDR, REC_LO, REC_HI = 0x310, 0x314, 0x318
+REC_BASE = 0x310
 WIN_ADDR, WIN_LO, WIN_HI, WIN_CNT = 0x31C, 0x320, 0x324, 0x328
+REC_WORDS = 4096
 
 # GOLDEN_FROM_SIM is filled by the bench run: layer l, word k of the gradient field for the pattern step.
 GOLDEN = [
@@ -172,12 +179,6 @@ def run_step(w, pat, verbose=False):
     return w.rd(DWR_CNT), w.rd(CLOCKS)
 
 
-def read_rec(w, idx):
-    w.wr(REC_ADDR, idx)
-    time.sleep(0.000002)
-    return w.rd64(REC_LO, REC_HI)
-
-
 def main():
     w = Window()
     ident = w.rd(0x00)
@@ -187,6 +188,15 @@ def main():
         return 1
 
     prog_descriptor(w)
+    # THE RECORD MEMORY IN DDR: a page-aligned buffer for the AXI4 record master. `REC_BASE` is latched by the
+    # fabric on the step start, so it is written once here and stays valid for both steps.
+    rec_buf = allocate(shape=(REC_WORDS,), dtype=np.uint64)
+    rec_phys = rec_buf.physical_address
+    if rec_phys & 0xFFF:
+        print("TR_RUN FAIL: record buffer physical address 0x%08x is not 4 KB aligned" % rec_phys)
+        return 1
+    w.wr(REC_BASE, rec_phys)
+    print("TR_RUN record buffer %d bytes at 0x%08x" % (rec_buf.nbytes, rec_phys))
     got = w.rd(daddr(0, F_NIMG))
     print("TR_RUN n_img read back %d (want %d)" % (got, NIMG))
     if got != NIMG:
@@ -208,10 +218,11 @@ def main():
     if win_cnt != 4 * NL * 256:
         print("TR_RUN FAIL: WIN_CNT %d, want %d" % (win_cnt, 4 * NL * 256))
         fails += 1
+    rec_buf.invalidate()
+    rec_words = np.asarray(rec_buf).astype(np.uint64)
     for l in range(NL):
-        v = read_rec(w, 1024 * l + 20)
         for k in range(12):
-            v = read_rec(w, 1024 * l + 20 + k)
+            v = int(rec_words[1024 * l + 20 + k])
             if v != 0:
                 print("TR_RUN FAIL: layer %d zero step record word %d reads %016x" % (l, 20 + k, v))
                 fails += 1
@@ -223,11 +234,13 @@ def main():
     if dwr != 2 * DWR_ALL:
         print("TR_RUN FAIL: after two steps DWR_CNT is %d, want %d" % (dwr, 2 * DWR_ALL))
         fails += 1
+    rec_buf.invalidate()
+    rec_words = np.asarray(rec_buf).astype(np.uint64)
     words = []
     nz = 0
     for l in range(NL):
         for k in range(12):
-            v = read_rec(w, 1024 * l + 20 + k)
+            v = int(rec_words[1024 * l + 20 + k])
             words.append(v)
             if v != 0:
                 nz += 1
@@ -243,6 +256,11 @@ def main():
             if a != e:
                 print("TR_RUN FAIL: record word %d is %016x, want %016x" % (i, a, e))
                 fails += 1
+    # ---- the record master's two sticky fault bits must both be clear: [7] buffer overflow, [8] AXI error
+    st_end = w.rd(STATUS)
+    if st_end & 0x180:
+        print("TR_RUN FAIL: STATUS 0x%08x has a record fault bit set (bit 7 overflow, bit 8 AXI error)" % st_end)
+        fails += 1
     # ---- the inference register file is still alive after the training window use
     ident2 = w.rd(0x00)
     if ident2 != 0x46504734:

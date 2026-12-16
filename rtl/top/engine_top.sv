@@ -14,7 +14,8 @@
 // engine's datapath: it writes blocks into the one store through its flat block port and reads answers through the
 // engine's accumulator read port.
 //
-// THE RECORDS GO TO A BUFFER, NOT TO DDR, in this first build, so the host reads back the exact words the fabric stored.
+// THE RECORDS GO TO DDR (ADR-049) through a write-only AXI4 master (`m_axi_rec`, the PS HP2 port in the block design):
+// the host writes the DDR byte address of record word 0 to REC_BASE, and word n lands at that address plus n*8.
 
 module engine_top
   import fpg4_pkg::*;
@@ -23,7 +24,6 @@ module engine_top
     parameter int unsigned NLW    = 1,
     parameter int unsigned PW     = 7,
     parameter int unsigned RAW    = 32,
-    parameter int unsigned RECW   = 12,        // log2 of the record buffer's words: 4,096 words of 64 bits
     parameter int unsigned AW     = 12,        // the block address width, 4096 blocks of sixteen
     parameter int unsigned LANES  = 4
 )(
@@ -64,7 +64,28 @@ module engine_top
     output logic [63:0] m_axis_result_tdata,
     output logic        m_axis_result_tvalid,
     input  logic        m_axis_result_tready,
-    output logic        m_axis_result_tlast
+    output logic        m_axis_result_tlast,
+
+    // ---- the record master: AXI4 write-only to DDR (records at REC_BASE + word*8, ADR-049), the PS HP2 port
+    output logic [31:0] m_axi_rec_awaddr,
+    output logic [7:0]  m_axi_rec_awlen,
+    output logic [2:0]  m_axi_rec_awsize,
+    output logic [1:0]  m_axi_rec_awburst,
+    output logic        m_axi_rec_awlock,
+    output logic [3:0]  m_axi_rec_awcache,
+    output logic [2:0]  m_axi_rec_awprot,
+    output logic [3:0]  m_axi_rec_awqos,
+    output logic [3:0]  m_axi_rec_awregion,
+    output logic        m_axi_rec_awvalid,
+    input  logic        m_axi_rec_awready,
+    output logic [63:0] m_axi_rec_wdata,
+    output logic [7:0]  m_axi_rec_wstrb,
+    output logic        m_axi_rec_wlast,
+    output logic        m_axi_rec_wvalid,
+    input  logic        m_axi_rec_wready,
+    input  logic [1:0]  m_axi_rec_bresp,
+    input  logic        m_axi_rec_bvalid,
+    output logic        m_axi_rec_bready
     // THE TRAINING WINDOW IS REACHED THROUGH THE SAME AXI-LITE PORT (addresses 0x100 and above). Its map is
     // described at the training window section below.
 );
@@ -450,9 +471,7 @@ module engine_top
     //   0x304 ACK      write: [0] win_ack pulse, [1] opt_w_done pulse, [2] opt_b_done pulse
     //   0x308 CLOCKS   read: train_clocks
     //   0x30C DWR_CNT  read: record words written since clear
-    //   0x310 REC_ADDR write: record word index (RECW bits)
-    //   0x314 REC_LO   read: rec_mem[REC_ADDR][31:0]
-    //   0x318 REC_HI   read: rec_mem[REC_ADDR][63:32]
+    //   0x310 REC_BASE write: DDR byte address of record word 0 (the record master's base, latched at the step start)
     //   0x31C WIN_ADDR write: operand window fill address {blk[2:0], img[3:0], pos[5:0]}
     //   0x320 WIN_LO   write: low 32 bits of the value
     //   0x324 WIN_HI   write: bits [39:32] of the value; fires `wn_wr_en` and increments WIN_ADDR
@@ -513,9 +532,12 @@ module engine_top
     logic [63:0] dwr_data;
     logic [31:0] dwr_cnt, win_cnt;
 
-    logic [RECW-1:0] rec_raddr_q;
-    logic [63:0]     rec_rdata_q;
-    logic [63:0]     rec_mem [2**RECW];
+    // ---- the record master: the DDR base and the writer's state
+    logic [31:0] rec_base_q;
+    logic        go_trig;
+    logic        rec_busy;
+    logic [31:0] rec_words, rec_bursts;
+    logic        rec_ovf, rec_berr;
 
     logic [12:0]     win_addr_q, wn_addr_q;
     logic [31:0]     win_lo_q;
@@ -547,7 +569,7 @@ module engine_top
             opt_b_pend  <= 1'b0;
             dwr_cnt     <= '0;
             win_cnt     <= '0;
-            rec_raddr_q <= '0;
+            rec_base_q  <= '0;
             win_addr_q  <= '0;
             win_lo_q    <= '0;
             wn_wr_en_q  <= 1'b0;
@@ -559,10 +581,13 @@ module engine_top
             opt_w_done_q <= 1'b0;
             opt_b_done_q <= 1'b0;
             wn_wr_en_q   <= 1'b0;
-            if (tw_we && (aw_addr_q == DESC_BASE) && w_data_q[8]) begin
+            // THE STEP IS NOT DONE UNTIL THE RECORDS ARE IN DDR. `t_done` stays high while `go` is high (train_step
+            // holds S_DONE), so the sticky done waits for the record master to drain its buffers and collect its B
+            // responses; a host that reads the records as soon as it sees done never reads a record still in flight.
+            if (go_trig) begin
                 go <= 1'b1;
                 done_q <= 1'b0;
-            end else if (t_done) begin
+            end else if (t_done && !rec_busy) begin
                 go <= 1'b0;
                 done_q <= 1'b1;
             end
@@ -573,7 +598,7 @@ module engine_top
                         opt_w_done_q <= w_data_q[1];
                         opt_b_done_q <= w_data_q[2];
                     end
-                    12'h310: rec_raddr_q <= w_data_q[RECW-1:0];
+                    12'h310: rec_base_q  <= w_data_q;
                     12'h31C: win_addr_q  <= w_data_q[12:0];
                     12'h320: win_lo_q    <= w_data_q;
                     12'h324: begin
@@ -600,11 +625,21 @@ module engine_top
     assign wn_wr_pos = wn_addr_q[5:0];
     assign wn_wr_val = $signed(wn_val_q);
 
-    // ---- the record buffer: one write port from the record writers, one read port for the host
-    always_ff @(posedge clk) begin
-        if (dwr_en) rec_mem[dwr_addr[RECW-1:0]] <= dwr_data;
-        rec_rdata_q <= rec_mem[rec_raddr_q];
-    end
+    // ---- THE RECORD WRITER TO DDR: one write-only AXI4 master, one burst per twelve-word record
+    assign go_trig = tw_we && (aw_addr_q == DESC_BASE) && w_data_q[8];
+
+    rec_axi_wr #(.AW(RAW), .NWORD(12), .AXI_AW(32)) u_recwr (
+        .clk(clk), .clr(clr),
+        .start(go_trig), .base_addr(rec_base_q),
+        .wr_en(dwr_en), .wr_addr(dwr_addr), .wr_data(dwr_data),
+        .m_axi_awaddr(m_axi_rec_awaddr), .m_axi_awlen(m_axi_rec_awlen), .m_axi_awsize(m_axi_rec_awsize),
+        .m_axi_awburst(m_axi_rec_awburst), .m_axi_awlock(m_axi_rec_awlock), .m_axi_awcache(m_axi_rec_awcache),
+        .m_axi_awprot(m_axi_rec_awprot), .m_axi_awqos(m_axi_rec_awqos), .m_axi_awregion(m_axi_rec_awregion),
+        .m_axi_awvalid(m_axi_rec_awvalid), .m_axi_awready(m_axi_rec_awready),
+        .m_axi_wdata(m_axi_rec_wdata), .m_axi_wstrb(m_axi_rec_wstrb), .m_axi_wlast(m_axi_rec_wlast),
+        .m_axi_wvalid(m_axi_rec_wvalid), .m_axi_wready(m_axi_rec_wready),
+        .m_axi_bresp(m_axi_rec_bresp), .m_axi_bvalid(m_axi_rec_bvalid), .m_axi_bready(m_axi_rec_bready),
+        .busy(rec_busy), .words(rec_words), .bursts(rec_bursts), .ovf(rec_ovf), .berr(rec_berr));
 
     // ---- the read data of the training window, combinational from the accepted address
     always_comb begin
@@ -613,11 +648,12 @@ module engine_top
             tw_rdata = tr_rd_data;
         end else begin
             case (ar_addr_q[7:2])
-                6'd0:    tw_rdata = {16'd0, layer_q, 4'd0, 1'b0, win_sel, win_req, opt_b_pend, opt_w_pend, done_q, t_busy};
+                // STATUS: [0] train_busy [1] done (sticky) [2] opt_w_pend [3] opt_b_pend [4] win_req [6:5] win_sel
+                // [7] record overflow [8] record AXI error [15:12] layer_q
+                6'd0:    tw_rdata = {16'd0, layer_q, 3'd0, rec_berr, rec_ovf, win_sel, win_req,
+                                     opt_b_pend, opt_w_pend, done_q, t_busy};
                 6'd2:    tw_rdata = train_clocks;
                 6'd3:    tw_rdata = dwr_cnt;
-                6'd5:    tw_rdata = rec_rdata_q[31:0];
-                6'd6:    tw_rdata = rec_rdata_q[63:32];
                 6'd10:   tw_rdata = win_cnt;
                 default: tw_rdata = 32'd0;
             endcase

@@ -14,7 +14,7 @@
 // file; 0x100..0x2FC the training descriptor table; 0x300..0x3FC the training status, ack, record read and operand
 // window fill. The block design's address segment is 4K, so all of it is reachable from the processing system.
 //
-// THE PARAMETER DEFAULTS ARE THE BUILD. A module reference takes the wrapper's defaults, so NLAYER=2, RECW=12 and the
+// THE PARAMETER DEFAULTS ARE THE BUILD. A module reference takes the wrapper's defaults, so NLAYER=2, AW=12 and the
 // rest here are what the bitstream contains.
 `timescale 1ns/1ps
 
@@ -23,12 +23,11 @@ module engine_top_bd #(
     parameter integer NLW    = 1,
     parameter integer PW     = 7,
     parameter integer RAW    = 32,
-    parameter integer RECW   = 12,
     parameter integer AW     = 12,
     parameter integer LANES  = 4
 )(
     (* X_INTERFACE_INFO = "xilinx.com:signal:clock:1.0 clk CLK" *)
-    (* X_INTERFACE_PARAMETER = "XIL_INTERFACENAME clk, ASSOCIATED_BUSIF s_axil:s_axis:m_axis_result, ASSOCIATED_RESET clr, FREQ_HZ 100000000, FREQ_TOLERANCE_HZ 0, PHASE 0.0, CLK_DOMAIN fwd_clk, INSERT_VIP 0" *)
+    (* X_INTERFACE_PARAMETER = "XIL_INTERFACENAME clk, ASSOCIATED_BUSIF s_axil:s_axis:m_axis_result:m_axi_rec, ASSOCIATED_RESET clr, FREQ_HZ 100000000, FREQ_TOLERANCE_HZ 0, PHASE 0.0, CLK_DOMAIN fwd_clk, INSERT_VIP 0" *)
     input  wire        clk,
     (* X_INTERFACE_INFO = "xilinx.com:signal:reset:1.0 clr RST" *)
     (* X_INTERFACE_PARAMETER = "XIL_INTERFACENAME clr, POLARITY ACTIVE_HIGH, INSERT_VIP 0" *)
@@ -96,11 +95,51 @@ module engine_top_bd #(
     (* X_INTERFACE_INFO = "xilinx.com:interface:axis:1.0 m_axis_result TREADY" *)
     input  wire        m_axis_result_tready,
     (* X_INTERFACE_INFO = "xilinx.com:interface:axis:1.0 m_axis_result TLAST" *)
-    output wire        m_axis_result_tlast
+    output wire        m_axis_result_tlast,
+
+    (* X_INTERFACE_PARAMETER = "XIL_INTERFACENAME m_axi_rec, PROTOCOL AXI4, DATA_WIDTH 64, ADDR_WIDTH 32, FREQ_HZ 100000000, ID_WIDTH 0, AWUSER_WIDTH 0, ARUSER_WIDTH 0, WUSER_WIDTH 0, RUSER_WIDTH 0, BUSER_WIDTH 0, READ_WRITE_MODE WRITE_ONLY, HAS_BURST 1, HAS_LOCK 1, HAS_PROT 1, HAS_CACHE 1, HAS_QOS 1, HAS_REGION 1, SUPPORTS_NARROW_BURST 0, MAX_BURST_LENGTH 256, NUM_READ_OUTSTANDING 1, NUM_WRITE_OUTSTANDING 1, PHASE 0.0, CLK_DOMAIN fwd_clk, HAS_FIFO 0, INSERT_VIP 0" *)
+    (* X_INTERFACE_INFO = "xilinx.com:interface:aximm:1.0 m_axi_rec AWADDR" *)
+    output wire [31:0] m_axi_rec_awaddr,
+    (* X_INTERFACE_INFO = "xilinx.com:interface:aximm:1.0 m_axi_rec AWLEN" *)
+    output wire [7:0]  m_axi_rec_awlen,
+    (* X_INTERFACE_INFO = "xilinx.com:interface:aximm:1.0 m_axi_rec AWSIZE" *)
+    output wire [2:0]  m_axi_rec_awsize,
+    (* X_INTERFACE_INFO = "xilinx.com:interface:aximm:1.0 m_axi_rec AWBURST" *)
+    output wire [1:0]  m_axi_rec_awburst,
+    (* X_INTERFACE_INFO = "xilinx.com:interface:aximm:1.0 m_axi_rec AWLOCK" *)
+    output wire        m_axi_rec_awlock,
+    (* X_INTERFACE_INFO = "xilinx.com:interface:aximm:1.0 m_axi_rec AWCACHE" *)
+    output wire [3:0]  m_axi_rec_awcache,
+    (* X_INTERFACE_INFO = "xilinx.com:interface:aximm:1.0 m_axi_rec AWPROT" *)
+    output wire [2:0]  m_axi_rec_awprot,
+    (* X_INTERFACE_INFO = "xilinx.com:interface:aximm:1.0 m_axi_rec AWQOS" *)
+    output wire [3:0]  m_axi_rec_awqos,
+    (* X_INTERFACE_INFO = "xilinx.com:interface:aximm:1.0 m_axi_rec AWREGION" *)
+    output wire [3:0]  m_axi_rec_awregion,
+    (* X_INTERFACE_INFO = "xilinx.com:interface:aximm:1.0 m_axi_rec AWVALID" *)
+    output wire        m_axi_rec_awvalid,
+    (* X_INTERFACE_INFO = "xilinx.com:interface:aximm:1.0 m_axi_rec AWREADY" *)
+    input  wire        m_axi_rec_awready,
+    (* X_INTERFACE_INFO = "xilinx.com:interface:aximm:1.0 m_axi_rec WDATA" *)
+    output wire [63:0] m_axi_rec_wdata,
+    (* X_INTERFACE_INFO = "xilinx.com:interface:aximm:1.0 m_axi_rec WSTRB" *)
+    output wire [7:0]  m_axi_rec_wstrb,
+    (* X_INTERFACE_INFO = "xilinx.com:interface:aximm:1.0 m_axi_rec WLAST" *)
+    output wire        m_axi_rec_wlast,
+    (* X_INTERFACE_INFO = "xilinx.com:interface:aximm:1.0 m_axi_rec WVALID" *)
+    output wire        m_axi_rec_wvalid,
+    (* X_INTERFACE_INFO = "xilinx.com:interface:aximm:1.0 m_axi_rec WREADY" *)
+    input  wire        m_axi_rec_wready,
+    (* X_INTERFACE_INFO = "xilinx.com:interface:aximm:1.0 m_axi_rec BRESP" *)
+    input  wire [1:0]  m_axi_rec_bresp,
+    (* X_INTERFACE_INFO = "xilinx.com:interface:aximm:1.0 m_axi_rec BVALID" *)
+    input  wire        m_axi_rec_bvalid,
+    (* X_INTERFACE_INFO = "xilinx.com:interface:aximm:1.0 m_axi_rec BREADY" *)
+    output wire        m_axi_rec_bready
 );
 
     engine_top #(
-        .NLAYER(NLAYER), .NLW(NLW), .PW(PW), .RAW(RAW), .RECW(RECW), .AW(AW), .LANES(LANES)
+        .NLAYER(NLAYER), .NLW(NLW), .PW(PW), .RAW(RAW), .AW(AW), .LANES(LANES)
     ) u_engine_top (
         .clk(clk),
         .clr(clr),
@@ -133,7 +172,26 @@ module engine_top_bd #(
         .m_axis_result_tdata(m_axis_result_tdata),
         .m_axis_result_tvalid(m_axis_result_tvalid),
         .m_axis_result_tready(m_axis_result_tready),
-        .m_axis_result_tlast(m_axis_result_tlast)
+        .m_axis_result_tlast(m_axis_result_tlast),
+        .m_axi_rec_awaddr(m_axi_rec_awaddr),
+        .m_axi_rec_awlen(m_axi_rec_awlen),
+        .m_axi_rec_awsize(m_axi_rec_awsize),
+        .m_axi_rec_awburst(m_axi_rec_awburst),
+        .m_axi_rec_awlock(m_axi_rec_awlock),
+        .m_axi_rec_awcache(m_axi_rec_awcache),
+        .m_axi_rec_awprot(m_axi_rec_awprot),
+        .m_axi_rec_awqos(m_axi_rec_awqos),
+        .m_axi_rec_awregion(m_axi_rec_awregion),
+        .m_axi_rec_awvalid(m_axi_rec_awvalid),
+        .m_axi_rec_awready(m_axi_rec_awready),
+        .m_axi_rec_wdata(m_axi_rec_wdata),
+        .m_axi_rec_wstrb(m_axi_rec_wstrb),
+        .m_axi_rec_wlast(m_axi_rec_wlast),
+        .m_axi_rec_wvalid(m_axi_rec_wvalid),
+        .m_axi_rec_wready(m_axi_rec_wready),
+        .m_axi_rec_bresp(m_axi_rec_bresp),
+        .m_axi_rec_bvalid(m_axi_rec_bvalid),
+        .m_axi_rec_bready(m_axi_rec_bready)
     );
 
 endmodule
