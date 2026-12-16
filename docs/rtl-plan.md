@@ -10371,3 +10371,111 @@ unchanged (881 clocks/image).
 **Remaining to the area target (< 20 % = 10,640 LUT / 21,280 FF / 28 BRAM)**: 6,541 LUT and 47 BRAM. The next move is
 item 3: records to DDR (7.5 BRAM) and then the weight streaming / batched walk redesign needed to shrink the 40-BRAM
 tile store.
+
+## 5.188 RECORDS TO DDR (ADR-049): THE FABRIC RECORD BUFFER IS GONE; BITSTREAM 9, 2026-12-16
+
+**What changed.**
+- `engine_top` loses `rec_mem` (4,096 words of 64 bits = 7 RAMB36 + 1 RAMB18) and the `REC_ADDR/REC_LO/REC_HI`
+  registers. It gains a write-only AXI4 master `m_axi_rec` and a new register `0x310 REC_BASE`: the host writes the DDR
+  byte address of record word 0, and the writer latches it on the step start (`go_trig`). Word `n` lands at
+  `REC_BASE + n*8`, so `rec_base`, `rec_stride` and `goff` keep the fixed-stride layout ADR-049 defines.
+- `rtl/engine/rec_axi_wr.sv` turns the `dwr_en/dwr_addr/dwr_data` word stream into bursts. `grad_rec` writes each record
+  as twelve consecutive words (`16 x 48` bits of the gradient field). The writer counts twelve words, buffers one
+  record in one of two ping-pong buffers, and issues one INCR burst of twelve 8-byte beats. A record that would cross a
+  4 KB boundary splits into two bursts at the boundary, and each burst gets its own B response before the next one.
+- The step's sticky `done` now waits for `!rec_busy`: `train_step` holds `S_DONE` while `go` is high, so the host never
+  sees done while a record is still in flight. STATUS bits [7] and [8] are sticky faults: record buffer overflow and
+  non-OKAY AXI write response.
+- `rtl/bd_rec.tcl` (the one-time migration, same pattern as `bd_s2mm.tcl`) adds PS `S_AXI_HP2` (64-bit), a new
+  `axi_protocol_converter` `rec_pc` (AXI4 to AXI3), and connects `fwdtop/m_axi_rec` (write-only AXI4, ID width 0) to
+  `ps/S_AXI_HP2`. It assigns `HP2_DDR_LOWOCM` into `/fwdtop/m_axi_rec`, validates, saves and copies `rtl/fwd.bd` back.
+- `board/tr_run.py` allocates a 32 KB DDR buffer, writes its physical address to `REC_BASE`, invalidates the buffer
+  after each step and reads the records directly. The record fault bits are checked at the end.
+- `tb_rec_axi_wr.sv` (new bench) covers: one burst of 12 beats, the 4 KB split, two records with WREADY stalls, the
+  stalled slave (overflow flag and `wr_stall`), the B error response, and the base latched by `start`.
+- `tb_engine_top` now has a DDR memory model behind the AXI4 slave pins and reads the records from it; `REC_BASE` is set
+  to `0x0F08` on purpose so every layer's first record crosses a 4 KB boundary inside the bench.
+
+**Two faults found by `tb_rec_axi_wr` and fixed before the first silicon run.** (1) A split record went straight from
+the first burst to the next AW without taking the first burst's B response; the single-outstanding slave refused the
+second AW and the writer hung. Every burst now ends in B_B; a `last_burst_q` bit decides between finishing the record and
+issuing the second burst. (2) A record dropped because both buffers were full still toggled `wsel_q`. The writer then
+pointed at the other slot while the reader still waited on the full one, and the reader sat on an empty slot forever.
+A dropped record leaves `wsel_q` alone.
+
+**Bitstream 8 (tree `83e3bef`)**: 0 DSP48E1, **17,936 LUT (33.71 %) / 16,339 FF (15.36 %) / 68 BRAM (48.57 %, 67
+RAMB36 + 2 RAMB18)**, WNS +0.297 ns, 0 failing endpoints of 41,449. On silicon: the record words landed in DDR exact
+(24 of 24), but STATUS read `0x82`: bit 7 set, record buffer overflow. The 2-buffer model that never overflowed in
+simulation does overflow on silicon: a PS HP burst through the protocol converter takes longer than the ~16 clocks
+between records that the drain produces.
+
+**The fix (tree `1f0817d`): backpressure.**
+- `rec_axi_wr` outputs `wr_stall = full_q[wsel_q]`: the next write slot still holds an unsent record.
+- `grad_rec` gains a `stall` input that freezes the whole state machine (all counters, address and state), and gates
+  `ready` and `wr_en`. Freezing both writers on one signal keeps their word order intact: a stall mid-record never lets
+  the other writer enter S_WRITE.
+- `train_step` and `train_top` pass `rec_stall` through from `engine_top`; `fwd_engine` and the benches tie it low.
+- Gate PASS: `tb_rec_axi_wr` 104, `tb_engine_top` 217, `tb_grad_rec` 55,198, `tb_grad_walk` 8,195, `tb_step_layer`
+  206,420, `tb_train_state` 441,744, `tb_stage_seq` 8,968, `tb_train_top` 7, `tb_train_seq` 44 — `GATES DONE`.
+
+**Bitstream 9 (tree `1f0817d`, md5 `88983a5579eb2580b84ea778ee8b0cb6`)**: 0 DSP48E1, **17,965 LUT (33.77 %) / 16,341
+FF (15.36 %) / 68 BRAM (48.57 %)**, **WNS +0.377 ns, TNS 0, 0 failing endpoints of 41,455**, WHS +0.034, WPWS 3.750.
+On silicon: `tr_run.py` PASS (records read from DDR, 24 of 24 exact, no fault bit), `run3b.py 12` PASS,
+`acc10k.py 10000` **120,000 of 120,000 logits exact, 96.73 %**, 113,507.4 img/s arithmetic, 86,573.1 img/s overall.
+
+**Lesson: the host contract lives in two places.** The first bitstream-8 run read all zeros because the copy of
+`tr_run.py` on the board still wrote `REC_ADDR` to `0x310` and read the removed `0x314/0x318`. After changing a register
+map, copy the board script to the board before the run.
+
+**Where the BRAM is now (68 BRAM, target 28):** `tile_bank16` 40, `acc_store` 12, `grad_window` 9, `bias` 4, about 3
+in small stores (/ans_store, FIFO tools). Records are out of fabric. The next section is the design that removes the
+40-BRAM tile store.
+
+## 5.189 WEIGHT STREAMING: WHAT IT TAKES (DESIGN, 2026-12-16)
+
+**The arithmetic that rules out per-image weight streaming.** Layer 0 is 49 k-blocks by 64 outputs = 3,136 weight blocks.
+`store3.txt` stores each block in 17 bytes, so layer 0 sends 53,312 bytes per image. One image takes 881 clocks of
+arithmetic at 100 MHz, which is 8.81 us. Streaming those weights for every image needs 6.05 GB/s. The AXI-Stream feed
+carries at most 8 bytes per clock, 800 MB/s at 100 MHz, and measured 335 MB/s with 4-byte beats. Per-image streaming is
+short of the needed rate by at least 7.5 times.
+
+**The way out: batch G images per layer.** Each weight block serves all G images, so the DDR weight traffic per image
+drops to 53,312/G bytes:
+- G = 16: weight traffic 3,332 B/image, input activation traffic 833 B/image, total 4,165 B/image. At 8 bytes per clock
+  that is 521 clocks per image against 881 clocks of arithmetic. The stream fits under the arithmetic.
+- G = 16 working set in blocks: layer-0 input activations 16 x 49 = 784; weight window two groups of 4 columns x 49
+  k-blocks = 392; encoded outputs 16 x 4 = 64 per layer. Total about 1,300 blocks, about one third of today's 4,096
+  block slots.
+- The walk loop order changes from (m outer, n0, kb inner) to (n0 outer, m, kb inner). For one image the old order and
+  the new order visit the same sequence, so the old single-image path stays as it is under its own mode bit.
+- The streamed weight address is compact: group buffer base + kb x 4 + lane (four consecutive addresses per k-block),
+  double-buffered by group parity. The full-store stride `wc_base + kb*n_count + n0 + lane` is not used in this mode.
+- The store splits into regions with their own replication. The weight window needs four read copies (four lanes read
+  four blocks per clock): 2 x 196 blocks x 72 bits x 4 copies = 112,896 bits = 4 RAMB36. The activation and encoded
+  output store needs one copy: 912 blocks x 72 bits = 65,664 bits = 2 RAMB36. The store falls from 40 to about 6 RAMB36.
+- Layer-major control: layer 0 over G images, then the read-out and encode of G images, then layer 1, then layer 2,
+  then the final read-out. Today `fwd_shell` runs one image through all layers with two contexts and a 12-window ring.
+  The host answer packet does not change.
+
+**How weights reach the window: two options.**
+- (A) Prearranged DMA stream. The host builds one DDR buffer per batch in the exact order the fabric consumes blocks
+  (activations of G images, then each layer-0 weight group, then the small weight regions of layers 1 and 2), and the
+  fabric stores each arriving block into its region on its own schedule. This reuses the proven stream path and adds no
+  DDR port. Fault: the DDR layout couples the host to the fabric's exact schedule.
+- (B) AXI4 read master on the existing HP2 port. Add the AR/R channel pins and a block reader; the host writes a packed
+  weight buffer to DDR once (16 bytes per block), and the fabric prefetches the next weight group while the walk runs
+  the current one. This decouples schedule from data order and also gives the optimizer a record read path. Cost: one
+  more `bd_*.tcl` migration for the read pins and a small read-master block.
+
+**The training store shares the memory.** `stage_seq` reads training tiles from the same `tile_bank16` (16 banks per
+tile, 4 weight blocks + 1 activation per clock). The region split must keep the training 2-D addressing working; the
+weight-window copies can serve the training weight reads, and the single-copy region holds the 2-D tiles if the bank
+width is kept.
+
+**After the store (not part of weight streaming):**
+- `acc_store` is 12 RAMB36 because training's dA pass drains 2,048 words at depth 2048. Draining in chunks of 512 words
+  would cut it to about 3 RAMB36.
+- `grad_window` is 9 RAMB36 (640-bit records over 512 words, exactly full) and 1,627 LUT in two 640-bit 2:1 mux banks.
+- LUT: `lane_array` 2,608, `enc_block` 1,525, `grad_rec` 2,050, `grad_window` 1,627, `axis_block_asm` 1,075,
+  `tile_encode` 16 `mag48` 1,152, `enc_share` 2,564 (500 of it input muxes). Sharing the magnitude units that
+  `amax16p` recomputes beside `collector` and `tile_encode` would save about 576 LUT with no throughput cost.
