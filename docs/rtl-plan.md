@@ -10287,7 +10287,7 @@ TNS -5.410, 57 failing endpoints (down from 467). Two paths were left:
    read -> col_in -> mag48 carry chain -> collector shelf` (19-20 levels, -0.347 ns). The ack term in `slot` was the
    head of that path and the datapath was static behind it.
 
-**The fix (build 6, tree `bca1ce9`)**:
+**The fix (build 6, tree `04d5178`)**:
 - `layer_seq`: the order of the two contexts is one registered bit `older_q`, not a 16-bit compare. The contexts start
   one image apart (0 and 1) and each advances by the same stride, one at a time, so the older context is the one
   that did not advance last: `older_q` toggles on an advance, resets on `start`. `nx_pick` is computed from
@@ -10312,7 +10312,7 @@ WHS +0.024, THS 0.000, WPWS 3.750. Timing is closed.
   **LOGITS 120,000 of 120,000 exact, 0 wrong**, accuracy 96.73 %, arithmetic 113,507.4 images/s, overall 86,576.5
   images/s, idle split unchanged (253 clocks/image: ring wait 3.0, no request 248.0, encoder refusal 6.0).
 
-**Fresh hierarchical area map (engine_top synthesis, tree `bca1ce9`)** — 17,018 LUT / 14,194 FF / 72 RAMB36 + 1 RAMB18:
+**Fresh hierarchical area map (engine_top synthesis, tree `04d5178`)** — 17,018 LUT / 14,194 FF / 72 RAMB36 + 1 RAMB18:
 - `u_train` 10,759 LUT, 61 BRAM: `u_stage` 8,352 LUT (`u_core` 2,935 with `lane_array` 2,608, `tile_encode` 3,414
   with `enc_block` 1,521 + `amax16p` 538 + 16 `mag48` 1,152, `grad_window` 1,630 + 9 BRAM, `tile_bank16` 40 LUT +
   40 BRAM, own 333), `u_da` 1,025, `u_dw` 1,025, `u_tregs` 611, `u_chain` 74, `u_step` own 268.
