@@ -141,7 +141,11 @@ module grad_window
             else                     tr_low <= '0;
             if (tr_low == 2'd2) tr_served <= 1'b0;
 
-            if (tr_req && !tr_busy && !tr_served) begin
+            // A NEW ADDRESS IS A NEW REQUEST even when the previous row was just served. `tr_served` exists to ignore the
+            // repeated pulses the encoder makes while it waits for THIS row; a request whose (block, image) differs is
+            // the next row, and the encoder does not pause two quiet clocks between two rows of one amax pass (with
+            // QU=2 the phase changed and the second bank read the first bank's row; tb_stage_seq dA failed).
+            if (tr_req && !tr_busy && (!tr_served || (col_blk != tr_blk_q) || (col_pos[3:0] != tr_img_q))) begin
                 tr_busy   <= 1'b1;
                 tr_served <= 1'b1;
                 tr_blk_q  <= col_blk;

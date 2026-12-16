@@ -79,7 +79,7 @@ module tb_encode_da
         win_valid_q <= win_en;
     end
 
-    tile_encode #(.DW(DW), .AW(AW), .BAW(BAW), .GAW(GAW), .TAW(TAW), .QU(16), .STOCH(1'b0)) u_enc (
+    tile_encode #(.DW(DW), .AW(AW), .BAW(BAW), .GAW(GAW), .TAW(TAW), .QU(2), .STOCH(1'b0)) u_enc (
         .clk(clk), .clr(clr), .start(start), .p_exp(p_exp), .up(1'b1),
         .n_groups(n_groups), .n_blocks(n_blocks), .base(base), .seed_bus('0),
         .busy(busy), .done(done),

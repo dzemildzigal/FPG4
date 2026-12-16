@@ -39,7 +39,7 @@ module tile_encode
     parameter int unsigned BAW = 3,       // log2 of the window's block count
     parameter int unsigned GAW = 2,       // log2 of the number of tiles along the positions
     parameter int unsigned TAW = 8,       // the tile store's address width
-    parameter int unsigned QU    = 16,     // payload units inside `enc_block`, which sets the seed bus width
+    parameter int unsigned QU    = 2,      // payload units inside `enc_block`, which sets the seed bus width (2 = eight clocks a record, 16 parallel units cost 14 extra payload_quant blocks, 3,200 LUT)
     parameter bit          STOCH = 1'b0   // the payload draw, off for a nearest encode
 )(
     input  logic                     clk,
@@ -96,6 +96,10 @@ module tile_encode
     logic [GAW-1:0]          fg_q;         // the tile along the positions
     logic [3:0]              k_q;          // the column inside the tile
     logic                    phi;          // 0 the address clock, 1 the data clock
+    // A RESPONSE IS ONLY ACCEPTED FOR A REQUEST THIS STATE ISSUED. In row mode the window HOLDS its last row result on
+    // `win_valid`; entering S_COL on the phi=1 clock (after S_WRITE) accepted the held row of the previous bank before
+    // any request for this bank was made. `reqed` is set on the phi=0 request clock and cleared on the accept.
+    logic                    reqed;
     scale_t                  sc_q;         // the tile's scale code, latched when the first record is coded
 
     // THE WINDOW ADDRESS. One column per two clocks: `phi` low asks, `phi` high uses the answer.
@@ -205,6 +209,7 @@ module tile_encode
             fg_q   <= '0;
             k_q    <= '0;
             phi    <= 1'b0;
+            reqed  <= 1'b0;
             sc_q   <= '0;
             tiles  <= 32'd0;
             clips  <= 32'd0;
@@ -223,7 +228,9 @@ module tile_encode
                     phi    <= 1'b0;
                     st     <= S_AMAX;
                 end
-                S_AMAX: if (phi && win_valid) begin
+                S_AMAX: if (!phi) reqed <= 1'b1;
+                        else if (win_valid && reqed) begin
+                    reqed <= 1'b0;
                     if (k_q == 4'd15) begin
                         // THE MAXIMUM IS NOT READY YET. Sixteen groups have gone in and the fold takes three clocks after
                         // the last, so the payload pass must wait for `amax_done`. Starting it here gave every column a
@@ -235,7 +242,11 @@ module tile_encode
                     end
                 end
                 S_AWAIT: if (amax_done) st <= S_COL;
-                S_COL: if (phi && win_valid) st <= S_CODE;      // `enc_start` is combinational on this clock
+                S_COL: if (!phi) reqed <= 1'b1;
+                       else if (win_valid && reqed) begin
+                           reqed <= 1'b0;
+                           st <= S_CODE;                        // `enc_start` is combinational on this clock
+                       end
                 S_CODE: if (enc_done) begin
                     if (enc_clip) clips <= clips + 32'd1;
                     // THE TILE'S SCALE IS LATCHED HERE, one clock BEFORE the write that carries it. Latching it in the

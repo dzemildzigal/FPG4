@@ -223,7 +223,7 @@ module stage_seq
         endcase
     end
 
-    tile_encode #(.DW(DW), .AW(AW), .BAW(BAW), .GAW(GAW), .TAW(TAW), .QU(16), .STOCH(1'b0)) u_enc (
+    tile_encode #(.DW(DW), .AW(AW), .BAW(BAW), .GAW(GAW), .TAW(TAW), .QU(2), .STOCH(1'b0)) u_enc (
         .clk(clk), .clr(clr), .start(enc_start), .p_exp(enc_p), .up(1'b1),
         .n_groups(enc_ng), .n_blocks(enc_nb), .base(enc_base), .seed_bus('0),
         .busy(enc_busy), .done(enc_done),

@@ -95,7 +95,7 @@ module tb_tile_encode
     logic [TAW-1:0] base = '0;
     logic [31:0] tiles, clips;
 
-    tile_encode #(.DW(DW), .AW(AW), .BAW(BAW), .GAW(GAW), .TAW(TAW), .QU(16), .STOCH(1'b0)) dut (
+    tile_encode #(.DW(DW), .AW(AW), .BAW(BAW), .GAW(GAW), .TAW(TAW), .QU(2), .STOCH(1'b0)) dut (
         .clk(clk), .clr(clr), .start(start), .p_exp(p_exp), .up(up),
         .n_groups(n_groups), .n_blocks(n_blocks), .base(base), .seed_bus('0),
         .busy(busy), .done(done),
