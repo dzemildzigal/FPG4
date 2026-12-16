@@ -34,8 +34,8 @@ EXCLUDE = {
 # FILES THAT ONLY THE SYNTHESIS LIST NEEDS. A bench instantiates the module under test directly, so a wrapper that
 # exists only to give the block design a module reference is dead weight in the gate.
 TCL_ONLY = {
-    "fwd_top_bd.v": "the block design's module reference wrapper. Every bench instantiates `fwd_top` directly, so this "
-                    "file is only ever read by synthesis.",
+    "engine_top_bd.v": "the block design's module reference wrapper. Every bench instantiates `engine_top` directly, "
+                       "so this file is only ever read by synthesis.",
 }
 
 

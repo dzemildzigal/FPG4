@@ -80,7 +80,7 @@ module tb_train_top
 
     // ---- the answer store, as a model
 
-    train_top #(.NLAYER(NL), .BLOCK(BLOCK), .LANES(LANES), .DW(40), .GW(W), .NT(1024), .NB(8), .NF(NFEAT),
+    train_top #(.NLAYER(NL), .BLOCK(BLOCK), .LANES(LANES), .DW(40), .GW(W), .NT(256), .TAW(8), .NB(8), .NF(NFEAT),
                 .PW(7), .RAW(32))
     dut (
         .clk(clk), .clr(clr), .start(start), .mode(mode),

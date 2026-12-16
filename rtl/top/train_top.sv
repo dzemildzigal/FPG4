@@ -28,7 +28,8 @@ module train_top
     parameter int unsigned DW     = 40,
     parameter int unsigned GW     = 48,
     parameter int unsigned PW     = 7,
-    parameter int unsigned NT     = 1024,      // tiles: a layer's three encodes are about a hundred; TAW is ten
+    parameter int unsigned NT     = 256,       // tiles: 4,096 block slots = the board's model store (16 banks x 256)
+    parameter int unsigned TAW    = 8,         // log2 of NT: the flat block address is {tile, bank}, TAW + 4 bits
     parameter int unsigned NB     = 8,
     parameter int unsigned NF     = 64,
     parameter int unsigned RAW    = 32
@@ -41,7 +42,7 @@ module train_top
     // ---- THE FORWARD PASS: the same engine, 1-D blocking. The parent loads blocks and drains the answers.
     input  logic                     fwd_start,
     input  logic [7:0]               fwd_kb, fwd_n, fwd_m,
-    input  logic [10+3:0]            fwd_ac_base, fwd_wc_base,
+    input  logic [TAW+3:0]           fwd_ac_base, fwd_wc_base,
     input  logic signed [8:0]        fwd_p,
     input  logic [14:0]              fwd_acc_base,
     input  logic                     fwd_ext_rd,
@@ -59,7 +60,7 @@ module train_top
     output logic [2:0]               dbg_phase,
     output logic                     walk_busy,
     input  logic                     blk_we,
-    input  logic [10+3:0]            blk_addr,
+    input  logic [TAW+3:0]           blk_addr,
     input  payload_t                 blk_data[BLOCK],
     input  scale_t                   blk_scale,
     input  logic [BLOCK-1:0]         blk_msk,
@@ -136,44 +137,20 @@ module train_top
         .col_en(an_col_en), .col_blk(an_col_blk), .col_pos(an_col_pos),
         .col_vec(an_col_vec), .col_valid(an_col_valid), .n_written(), .ready(an_rdy));
 
-    // ---- the rotation's output, on to the next layer's operand window
+    // ---- the rotation's output
     logic                     dz_en;
     logic [15:0]              dz_img, dz_f0;
     logic signed [GW+3:0]     dz_v[BLOCK];
 
-    // ONE FILL OF SIXTEEN, then the window is the parent's again.
-    logic        dz_fill = 1'b0;
-    logic [3:0]  dz_k = '0;
-    logic signed [GW+3:0] dz_hold[BLOCK];
-
-    always_ff @(posedge clk) begin
-        if (clr) begin
-            dz_fill <= 1'b0;
-            dz_k    <= '0;
-        end else if (dz_en) begin
-            dz_fill <= 1'b1;
-            dz_k    <= '0;
-            for (int i = 0; i < BLOCK; i++) dz_hold[i] <= dz_v[i];
-        end else if (dz_fill) begin
-            if (dz_k == 4'd15) dz_fill <= 1'b0;
-            else dz_k <= dz_k + 4'd1;
-        end
-    end
-
-    logic             win_wr_en;
-    logic [2:0]       win_wr_blk;
-    logic [3:0]       win_wr_img;
-    logic [5:0]       win_wr_pos;
-    logic signed [DW-1:0] win_wr_val;
-
-    assign win_wr_en  = dz_fill | wn_wr_en;
-    assign win_wr_blk = dz_fill ? 3'(dz_img[7:4]) : wn_wr_blk;
-    assign win_wr_img = dz_fill ? 4'(dz_img[3:0]) : wn_wr_img;
-    assign win_wr_pos = dz_fill ? 6'(dz_f0 + 16'(dz_k)) : wn_wr_pos;
-    assign win_wr_val = dz_fill ? DW'(dz_hold[dz_k]) : wn_wr_val;
+    // THE OPERAND WINDOW BELONGS TO THE HOST. A 16-clock `dz_fill` used to copy the rotation's last row into the
+    // window and take the write mux while it ran; a host fill that landed inside those sixteen clocks was silently
+    // dropped, and the two layers of the same step then gave different gradients at a timing-dependent moment
+    // (tb_engine_top, 2026-12-16: layer one read 0x0384, layer zero read 0, and the board could not match either).
+    // The rotation's dz has NO consumer on this path yet: the next layer's dZ comes from the host window, exactly as
+    // its A and W do. Wiring the rotation into the next layer's window (or its store) is the open closed-loop item.
 
     // ---- the sequencer
-    train_step #(.NLAYER(NLAYER), .BLOCK(BLOCK), .LANES(LANES), .DW(DW), .AW(6), .BAW(3), .GAW(2), .TAW(10),
+    train_step #(.NLAYER(NLAYER), .BLOCK(BLOCK), .LANES(LANES), .DW(DW), .AW(6), .BAW(3), .GAW(2), .TAW(TAW),
                  .NT(NT), .GW(GW), .PW(PW), .RAW(RAW))
     u_step (
         .clk(clk), .clr(clr), .start(start & mode),
@@ -198,8 +175,8 @@ module train_top
         .opt_ct_w(opt_ct_w), .opt_ct_b(opt_ct_b), .opt_at_w(opt_at_w), .opt_at_b(opt_at_b),
         .opt_w_start(opt_w_start), .opt_b_start(opt_b_start),
         .win_req(win_req), .win_sel(win_sel), .win_ack(win_ack),
-        .wn_wr_en(win_wr_en), .wn_wr_blk(win_wr_blk), .wn_wr_img(win_wr_img), .wn_wr_pos(win_wr_pos),
-        .wn_wr_val(win_wr_val),
+        .wn_wr_en(wn_wr_en), .wn_wr_blk(wn_wr_blk), .wn_wr_img(wn_wr_img), .wn_wr_pos(wn_wr_pos),
+        .wn_wr_val(wn_wr_val),
         .rb_tile(10'd0), .rb_bank(4'd0), .rb_en(1'b0),
         .an_rdy(an_rdy), .an_wr_en(an_wr_en), .an_wr_blk(an_wr_blk), .an_wr_img(an_wr_img), .an_wr_f0(an_wr_f0), .an_wr_v(an_wr_v),
         .an_col_en(an_col_en), .an_col_blk(an_col_blk), .an_col_pos(an_col_pos),

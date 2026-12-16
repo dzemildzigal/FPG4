@@ -1,28 +1,43 @@
 `timescale 1ns/1ps
 
-// tb_engine_top: the training window on engine_top, the ONE engine. The streaming forward pass on the same top is
-// tb_board_path's run.
+// tb_engine_top: the training window on engine_top, the ONE engine, driven the way the board's host drives it.
 //
-// THIS IS THE BOARD RUN IN SIMULATION AND NOTHING ELSE. Every value that reaches the training engine comes through an AXI-Lite
-// write, exactly as the host will send it; the step starts from a control word; and the record words that come back are read
-// through AXI-Lite reads of the record buffer. The bench never touches an internal signal except the two counters it prints.
+// THIS IS THE BOARD RUN IN SIMULATION AND NOTHING ELSE. Every value that reaches the training engine goes through an
+// AXI-Lite write at a four-byte aligned address, exactly as `board/tr_run.py` sends it; the step starts from the control
+// word; the host answers each optimizer walk and fills each operand window through the window's own registers; and the
+// record words come back through the REC_ADDR / REC_LO / REC_HI registers.
 //
-// WHAT IT DOES NOT PROVE: the arithmetic. `train_top`'s 7 checks and the sixteen benches beneath it do that with reference
-// values. This bench proves the WIRE from host to fabric, which is the part that fails on a board and passes in a bench that
-// reaches in and sets signals by name.
+// THE ADDRESS MAP (byte offsets inside the 4K page at 0x43C00000):
+//   0x100 + (layer << 7) + (field << 2)   descriptor word, field 0..31 as `tr_regs`; layer 0 field 0 is the control word
+//   0x300 STATUS   [0] busy [1] done (sticky) [2] opt_w_pend [3] opt_b_pend [4] win_req [6:5] win_sel [15:12] layer
+//   0x304 ACK      [0] win_ack pulse, [1] opt_w_done pulse, [2] opt_b_done pulse
+//   0x308 CLOCKS
+//   0x30C DWR_CNT  record words written
+//   0x310 REC_ADDR / 0x314 REC_LO / 0x318 REC_HI   the record buffer read port
+//   0x31C WIN_ADDR / 0x320 WIN_LO / 0x324 WIN_HI / 0x328 WIN_CNT   the operand window fill port
+//
+// TWO STEPS. Step one fills the operand window with zeros: the gradients are zero and every record word reads zero.
+// Step two fills it with a non-zero pattern: the record words are non-zero and known (no X). Both steps must write
+// (nrec_w + nrec_a) * 12 record words per layer: 16 records of twelve words for each gradient here.
 
 module tb_engine_top
   import fpg4_pkg::*;
   ();
 
     localparam int NL = 2, PW = 7;
-    localparam int DL = 32;                 // descriptor words per layer
+    localparam int RECW = 12;
+    // the tiny layer: sixteen images, sixteen features, sixteen classes = one tile of each operand
+    localparam int NIMG = 16, NFEAT = 16, NCLS = 16;
+    localparam int NREG_W = (NFEAT / 16) * NCLS;   // 16 records of dW
+    localparam int NREG_A = (NIMG / 16) * NFEAT;   // 16 records of dA
+    localparam int DWR_ONE = (NREG_W + NREG_A) * 12;   // record words written per layer: twelve words a record
+    localparam int DWR_ALL = DWR_ONE * NL;
 
     logic clk = 1'b0;
     always #5 clk = ~clk;
     logic clr = 1'b1;
 
-    logic [8:0]  awaddr = '0, araddr = '0;
+    logic [11:0] awaddr = '0, araddr = '0;
     logic [2:0]  awprot = '0, arprot = '0;
     logic        awvalid = 1'b0, wvalid = 1'b0, bready = 1'b1;
     logic [31:0] wdata = '0;
@@ -31,11 +46,6 @@ module tb_engine_top
     logic        awready, wready, bvalid, arready, rvalid;
     logic [1:0]  bresp, rresp;
     logic [31:0] rdata;
-
-
-    logic        opt_w_done = 1'b0, opt_b_done = 1'b0;
-    logic        train_busy, train_done;
-    logic [31:0] train_clocks;
 
     // the streams are idle in this bench: the training window is the path being proved here
     logic        s_tvalid = 1'b0, s_tlast = 1'b0, s_tready;
@@ -47,7 +57,7 @@ module tb_engine_top
     logic        m_tvalid, m_tlast;
     logic        m_tready = 1'b1;
 
-    engine_top #(.NLAYER(NL), .NLW(1), .PW(PW), .RAW(32), .RECW(14), .AW(12), .LANES(4)) dut (
+    engine_top #(.NLAYER(NL), .NLW(1), .PW(PW), .RAW(32), .RECW(RECW), .AW(12), .LANES(4)) dut (
         .clk(clk), .clr(clr),
         .s_axil_awaddr(awaddr), .s_axil_awprot(awprot), .s_axil_awvalid(awvalid), .s_axil_awready(awready),
         .s_axil_wdata(wdata), .s_axil_wstrb(wstrb), .s_axil_wvalid(wvalid), .s_axil_wready(wready),
@@ -57,29 +67,30 @@ module tb_engine_top
         .s_axis_tdata(s_tdata), .s_axis_tvalid(s_tvalid), .s_axis_tready(s_tready),
         .s_axis_tlast(s_tlast), .s_axis_tkeep(s_tkeep), .axis_beats(axis_beats), .axis_last_seen(axis_last_seen),
         .m_axis_result_tdata(m_tdata), .m_axis_result_tvalid(m_tvalid), .m_axis_result_tready(m_tready),
-        .m_axis_result_tlast(m_tlast),
-        .opt_w_done(opt_w_done), .opt_b_done(opt_b_done),
-        .train_busy(train_busy), .train_done(train_done), .train_clocks(train_clocks));
+        .m_axis_result_tlast(m_tlast));
 
     int checks = 0, fails = 0;
 
-    task automatic axi_wr(input logic [8:0] a, input logic [31:0] d);
+    // THE HOST'S WRITE: AW and W are asserted together, the way the processing system issues one word. The handshake
+    // completes at the posedge after the valids are raised; the response is sampled at the negedge after it arrives.
+    task automatic axi_wr(input logic [11:0] a, input logic [31:0] d);
         @(negedge clk);
+        while (bvalid) @(negedge clk);
         awaddr = a; awvalid = 1'b1; wdata = d; wvalid = 1'b1;
-        do @(negedge clk); while (!(awready && wready));
+        @(negedge clk);
         awvalid = 1'b0; wvalid = 1'b0;
-        do @(negedge clk); while (!bvalid);
-        bready = 1'b1;
+        @(negedge clk);
+        while (!bvalid) @(negedge clk);
         @(negedge clk);
     endtask
 
-    // ---- THE HOST'S READ
-    task automatic axi_rd(input logic [8:0] a, output logic [31:0] d);
+    task automatic axi_rd(input logic [11:0] a, output logic [31:0] d);
         @(negedge clk);
+        while (rvalid) @(negedge clk);
         araddr = a; arvalid = 1'b1;
-        do @(negedge clk); while (!arready);
+        @(negedge clk);
         arvalid = 1'b0;
-        do @(negedge clk); while (!rvalid);
+        while (!rvalid) @(negedge clk);
         d = rdata;
         @(negedge clk);
     endtask
@@ -92,98 +103,204 @@ module tb_engine_top
                    F_ONBW = 22, F_ONBB = 23, F_OPW = 24, F_OPB = 25, F_OPGW = 26, F_OPGB = 27,
                    F_OCTW = 28, F_OCTB = 29, F_OATW = 30, F_OATB = 31;
 
+    function automatic logic [11:0] daddr(input int layer, input int field);
+        daddr = 12'h100 + 12'(layer << 7) + 12'(field << 2);
+    endfunction
+
     // A WATCHDOG, so a hang reports where it hung instead of burning the host's time budget to the end.
     initial begin
-        #8000000;
+        #40000000;
         $display("NOTE watchdog: busy %0b done %0b clk %0d step %0d layer %0d tiles %0d/%0d/%0d",
-                 train_busy, train_done, train_clocks, dut.u_train.u_step.st, dut.u_train.layer_q,
+                 dut.t_busy, dut.done_q, dut.train_clocks, dut.u_train.u_step.st, dut.u_train.layer_q,
                  dut.u_train.u_step.tiles_a, dut.u_train.u_step.tiles_z, dut.u_train.u_step.tiles_w);
         $finish;
     end
 
+    // THE OPERAND WINDOW: fill it with `pat` (zero for the zero step) for the operand `sel` asks for.
+    // With this bench's shapes every operand is one block of sixteen classes/features by sixteen images: 256 values,
+    // sixteen records of sixteen positions.
+    int win_objs = 0;
+    task automatic fill_window(input logic [1:0] sel, input logic [7:0] pat);
+        logic [39:0] v;
+        int vc;
+        vc = 0;
+        for (int i = 0; i < 16; i++) begin
+            // one address write per record: {blk = 0, img, pos = 0}
+            axi_wr(12'h31C, 32'(i << 6));
+            for (int p = 0; p < 16; p++) begin
+                v = (pat == 8'd0) ? 40'sd0 : 40'({32'd0, pat} + 40'(win_objs) * 40'd7 + 40'd3);
+                axi_wr(12'h320, v[31:0]);
+                axi_wr(12'h324, {24'd0, v[39:32]});
+                win_objs++;
+                vc++;
+            end
+        end
+        checks++;
+        if (vc != 256) begin
+            fails++;
+            $display("FAIL: window operand %0d filled %0d values, want 256", sel, vc);
+        end
+    endtask
+
+    // ONE STEP: write the control word, then answer the window and the optimizer until the sticky done bit reads one.
+    task automatic run_step(input logic [7:0] pat, output int clocks, output logic [31:0] dwr);
+        logic [31:0] st, got;
+        int poll = 0;
+        int t0;
+        win_objs = 0;
+        axi_wr(daddr(0, 0), 32'((1 << 8) | NL));
+        t0 = int'(dut.train_clocks);
+        st = 32'd0;
+        while (!st[1] && poll < 200000) begin
+            axi_rd(12'h300, st);
+            if (st[4]) begin
+                fill_window(st[6:5], pat);
+                axi_wr(12'h304, 32'h1);
+            end
+            if (st[2]) axi_wr(12'h304, 32'h2);
+            if (st[3]) axi_wr(12'h304, 32'h4);
+            poll++;
+        end
+        checks++;
+        if (!st[1]) begin
+            fails++;
+            $display("FAIL: the step never finished: busy %0b step %0d layer %0d tiles %0d/%0d/%0d",
+                     st[0], dut.u_train.u_step.st, dut.u_train.layer_q,
+                     dut.u_train.u_step.tiles_a, dut.u_train.u_step.tiles_z, dut.u_train.u_step.tiles_w);
+        end
+        axi_rd(12'h30C, dwr);
+        axi_rd(12'h300, st);
+        $display("NOTE writers: dw rec %0d beat %0d state %0d | da rec %0d beat %0d state %0d",
+                 dut.u_train.u_step.u_dw.dbg_rec, dut.u_train.u_step.u_dw.dbg_beat, dut.u_train.u_step.u_dw.state_q,
+                 dut.u_train.u_step.u_da.dbg_rec, dut.u_train.u_step.u_da.dbg_beat, dut.u_train.u_step.u_da.state_q);
+        clocks = int'(dut.train_clocks) - t0;
+        axi_rd(12'h308, got);
+        checks++;
+        if (got !== 32'(dut.train_clocks)) begin
+            fails++;
+            $display("FAIL: CLOCKS read %0d, the counter holds %0d", got, dut.train_clocks);
+        end
+    endtask
+
     initial begin
-        logic [31:0] got;
-        int waited;
+        logic [31:0] got, dwr, cnt;
+        int clocks;
 
         repeat (4) @(negedge clk);
         clr = 1'b0;
         repeat (2) @(negedge clk);
 
-        // ---- the descriptor, written the way a host writes it: one word per field, the layer in the address
+        // ---- the descriptor, written the way a host writes it: one word per field, aligned
         for (int l = 0; l < NL; l++) begin
-            axi_wr(9'(1 << 8 | (l << 5 | F_PA)),    32'(40));
-            axi_wr(9'(1 << 8 | (l << 5 | F_PZ)),    32'(38));
-            axi_wr(9'(1 << 8 | (l << 5 | F_PW)),    32'(36));
-            axi_wr(9'(1 << 8 | (l << 5 | F_PGDW)),  32'(30));
-            axi_wr(9'(1 << 8 | (l << 5 | F_PGDA)),  32'(30));
-            axi_wr(9'(1 << 8 | (l << 5 | F_NIMG)),  32'(128));
-            axi_wr(9'(1 << 8 | (l << 5 | F_NFEAT)), 32'(64));
-            axi_wr(9'(1 << 8 | (l << 5 | F_NCLS)),  32'(16));
-            axi_wr(9'(1 << 8 | (l << 5 | F_NBA)),   32'(8));
-            axi_wr(9'(1 << 8 | (l << 5 | F_NGA)),   32'(4));
-            axi_wr(9'(1 << 8 | (l << 5 | F_NGW)),   32'(4));
-            axi_wr(9'(1 << 8 | (l << 5 | F_BASA)),  32'(0));
-            axi_wr(9'(1 << 8 | (l << 5 | F_BASZ)),  32'(128));
-            axi_wr(9'(1 << 8 | (l << 5 | F_BASW)),  32'(136));
-            axi_wr(9'(1 << 8 | (l << 5 | F_RECB)),  32'(1000 + 5000 * l));
-            axi_wr(9'(1 << 8 | (l << 5 | F_RECS)),  32'(32));
-            axi_wr(9'(1 << 8 | (l << 5 | F_NRW)),   32'(64));
-            axi_wr(9'(1 << 8 | (l << 5 | F_NRA)),   32'(512));
-            axi_wr(9'(1 << 8 | (l << 5 | F_ONBW)),  32'(64));
-            axi_wr(9'(1 << 8 | (l << 5 | F_ONBB)),  32'(4));
-            axi_wr(9'(1 << 8 | (l << 5 | F_OPW)),   32'(42));
-            axi_wr(9'(1 << 8 | (l << 5 | F_OPGW)),  32'(30));
+            axi_wr(daddr(l, F_PA),    32'(40));
+            axi_wr(daddr(l, F_PZ),    32'(38));
+            axi_wr(daddr(l, F_PW),    32'(36));
+            axi_wr(daddr(l, F_PGDW),  32'(30));
+            axi_wr(daddr(l, F_PGDA),  32'(30));
+            axi_wr(daddr(l, F_NIMG),  32'(NIMG));
+            axi_wr(daddr(l, F_NFEAT), 32'(NFEAT));
+            axi_wr(daddr(l, F_NCLS),  32'(NCLS));
+            axi_wr(daddr(l, F_NBA),   32'(1));
+            axi_wr(daddr(l, F_NGA),   32'(1));
+            axi_wr(daddr(l, F_NGW),   32'(1));
+            axi_wr(daddr(l, F_BASA),  32'(0));
+            axi_wr(daddr(l, F_BASZ),  32'(1));
+            axi_wr(daddr(l, F_BASW),  32'(2));
+            axi_wr(daddr(l, F_RECB),  32'(1024 * l));
+            axi_wr(daddr(l, F_RECS),  32'(32));
+            axi_wr(daddr(l, F_NRW),   32'(NREG_W));
+            axi_wr(daddr(l, F_NRA),   32'(NREG_A));
+            axi_wr(daddr(l, F_ONBW),  32'(NREG_W));
+            axi_wr(daddr(l, F_ONBB),  32'(1));
+            axi_wr(daddr(l, F_OPW),   32'(42));
+            axi_wr(daddr(l, F_OPB),   32'(42));
+            axi_wr(daddr(l, F_OPGW),  32'(30));
+            axi_wr(daddr(l, F_OPGB),  32'(30));
         end
-        axi_wr(9'(1 << 8 | F_GOFFW), 32'(20));
-        axi_wr(9'(1 << 8 | F_GOFFA), 32'(20));
+        axi_wr(daddr(0, F_GOFFW), 32'(20));
+        axi_wr(daddr(0, F_GOFFA), 32'(20));
+        axi_wr(daddr(1, F_GOFFW), 32'(20));
+        axi_wr(daddr(1, F_GOFFA), 32'(20));
 
-        // ---- read a field back, so the host knows the window is live before it starts a step
-        axi_rd(9'(1 << 8 | F_NIMG), got);
+        // ---- read a field back: the descriptor table answers at the host's own address
+        axi_rd(daddr(0, F_NIMG), got);
         checks++;
-        if (got !== 32'd128) begin fails++; $display("FAIL: n_img read back %0d, wrote 128", got); end
+        if (got !== 32'(NIMG)) begin fails++; $display("FAIL: n_img read back %0d, wrote %0d", got, NIMG); end
+        axi_rd(daddr(1, F_NFEAT), got);
+        checks++;
+        if (got !== 32'(NFEAT)) begin fails++; $display("FAIL: layer one n_feat read back %0d, wrote %0d", got, NFEAT); end
+        axi_rd(12'h300, got);
+        checks++;
+        if (got !== 32'd0) begin fails++; $display("FAIL: status before any step is %08h, want 0", got); end
 
-        // ---- THE HOST'S STEP WALKER, modelled: it answers each start with a done one clock later. On the board this is the
-        // same sequencer the inference path uses, driven from the same window.
-        fork
-            forever begin
-                @(posedge clk);
-                if (dut.opt_w_start) begin opt_w_done <= 1'b1; @(posedge clk); opt_w_done <= 1'b0; end
-                if (dut.opt_b_start) begin opt_b_done <= 1'b1; @(posedge clk); opt_b_done <= 1'b0; end
+        // ---- step one: zeros in the window. Every record word reads zero.
+        run_step(8'd0, clocks, dwr);
+        $display("NOTE zero step: %0d clocks, %0d record words written, %0d window values", clocks, dwr, win_objs);
+        checks++;
+        if (dwr !== 32'(DWR_ALL)) begin fails++; $display("FAIL: zero step wrote %0d record words, want %0d", dwr, DWR_ALL); end
+        axi_rd(12'h328, cnt);
+        checks++;
+        if (cnt !== 32'(4 * NL * 256)) begin fails++; $display("FAIL: WIN_CNT read %0d, want %0d", cnt, 4 * NL * 256); end
+
+        // the record buffer: the gradient field starts at word 20 of each record; read it back
+        for (int l = 0; l < NL; l++) begin
+            logic [63:0] w;
+            axi_wr(12'h310, 32'(1024 * l + 20));
+            axi_rd(12'h314, got);
+            w[31:0] = got;
+            axi_rd(12'h318, got);
+            w[63:32] = got;
+            @(negedge clk);
+            checks++;
+            if (w !== 64'd0) begin fails++; $display("FAIL: layer %0d zero record word 20 reads %016h, want 0", l, w); end
+        end
+
+        // ---- EVERY WORD the zero step should have written is a known zero: find the addresses that were never written
+        begin
+            int nx = 0;
+            for (int i = 0; i < 2048; i++) begin
+                logic [63:0] w;
+                axi_wr(12'h310, 32'(i));
+                axi_rd(12'h314, got);
+                w[31:0] = got;
+                axi_rd(12'h318, got);
+                w[63:32] = got;
+                @(negedge clk);
+                if ((i % 32) >= 20 && ^w === 1'bx) begin
+                    nx++;
+                    if (nx <= 24) $display("NOTE never-written gradient word %0d (rec %0d word %0d)", i, i / 32, i % 32);
+                end
             end
-        join_none
-
-        // ---- one step, from one control word
-        axi_wr(9'(1 << 8 | 5'd0), 32'((1 << 8) | NL));
-        $display("NOTE control write: go %0b, mode %0b, t_wr_q %0b, t_addr_q %0d, t_data_q %0h, sel %0b",
-                 dut.go, dut.h_mode, dut.t_wr_q, dut.t_addr_q, dut.t_data_q, dut.sel_train);
-
-        waited = 0;
-        while (train_done !== 1'b1 && waited < 400000) begin waited++; @(negedge clk); end
-        checks++;
-        if (train_done !== 1'b1) begin
-            fails++;
-            $display("FAIL: the step never finished: step %0d layer %0d tiles %0d/%0d/%0d stage %0d ss_ok %0b dw_ok %0b da_ok %0b",
-                     dut.u_train.u_step.st, dut.u_train.layer_q,
-                     dut.u_train.u_step.tiles_a, dut.u_train.u_step.tiles_z, dut.u_train.u_step.tiles_w,
-                     dut.u_train.u_step.u_stage.st, dut.u_train.u_step.ss_ok, dut.u_train.u_step.dw_ok,
-                     dut.u_train.u_step.da_ok);
-            $display("FAIL:   enc busy %0b done %0b busy_seen %0b win_req %0b ack %0b sel %0d tr %0b z2 %0b",
-                     dut.u_train.u_step.u_stage.enc_busy, dut.u_train.u_step.u_stage.enc_done,
-                     dut.u_train.u_step.u_stage.busy_seen, dut.win_req, dut.win_ack,
-                     int'(dut.win_sel), dut.u_train.u_step.u_stage.tr_q, dut.u_train.u_step.u_stage.z2_q);
-            $display("FAIL:   dw state %0d rec %0d nrec %0d | da state %0d rec %0d nrec %0d",
-                     int'(dut.u_train.u_step.u_dw.state_q), int'(dut.u_train.u_step.u_dw.rec_q),
-                     int'(dut.u_train.u_step.u_dw.nrec_q),
-                     int'(dut.u_train.u_step.u_da.state_q), int'(dut.u_train.u_step.u_da.rec_q),
-                     int'(dut.u_train.u_step.u_da.nrec_q));
+            $display("NOTE zero step: %0d of the 768 gradient record words were never written", nx);
         end
-        $display("NOTE board path: %0d clocks, the step finished", train_clocks);
 
-        // ---- the record words, read through the SAME port the host uses
-        // layer one's weight record nought, its gradient at word twenty: the address the fabric wrote
-        axi_rd(9'(1 << 8 | 9'(0)), got);      // must be a descriptor word, not a record: the window's low words are the layer's
+        // ---- step two: a non-zero pattern in the window. Every record word is known (no X).
+        win_objs = 0;
+        run_step(8'd5, clocks, dwr);
+        $display("NOTE pattern step: %0d clocks, %0d record words written", clocks, dwr);
         checks++;
-        $display("NOTE window word 0 reads %0d", got);
+        if (dwr !== 32'(2 * DWR_ALL)) begin fails++; $display("FAIL: after two steps DWR_CNT is %0d, want %0d", dwr, 2 * DWR_ALL); end
+        begin
+            logic [63:0] w;
+            int nz = 0;
+            for (int l = 0; l < NL; l++) begin
+                for (int k = 0; k < 12; k++) begin
+                    axi_wr(12'h310, 32'(1024 * l + 20 + k));
+                    axi_rd(12'h314, got);
+                    w[31:0] = got;
+                    axi_rd(12'h318, got);
+                    w[63:32] = got;
+                    @(negedge clk);
+                    checks++;
+                    if (^w === 1'bx) begin fails++; $display("FAIL: layer %0d pattern word %0d is unknown: %016h", l, 20 + k, w); end
+                    if (w !== 64'd0) nz++;
+                    $display("GOLD %016h", w);
+                end
+            end
+            checks++;
+            if (nz == 0) begin fails++; $display("FAIL: the pattern step wrote all zero records"); end
+            $display("NOTE pattern step: %0d of %0d record words are non-zero", nz, 12 * NL);
+        end
 
         if (fails == 0)
             $display(" PASS: engine_top the training window on the ONE engine, %0d checks, 0 failures", checks);

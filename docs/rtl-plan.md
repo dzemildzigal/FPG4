@@ -9984,3 +9984,70 @@ What the next step of the area fight therefore is, in order of size:
    forms; this removes ≈ 60–70 BRAM from the store.
 2. **the record buffer outside the fabric** (DDR, ADR-049) — removes ≈ 30 BRAM.
 3. the streaming shell's LUT (about 8,000) and the training mechanisms' LUT (`grad_rec` ×2, `dz_chain`, `train_seq`).
+
+## 5.180 THE BOARD BUILD: NT=256, THE HOST'S TRAINING WINDOW, THE BLOCK DESIGN ON engine_top, 2026-12-16
+
+### Area: NT 1024 -> 256 fits the chip
+
+`SYN AREA engine_top_et256 lut 25630 ff 31180 dsp 0 bram 82` (from 48,965 / 31,960 / 200 at NT=1024).
+`NT=256` is 16 banks x 256 tiles = **4,096 flat block slots**, the same capacity the old board store (`tile_mem_bank4`,
+DEPTH 4096) had, so the 784-64-64-10 model fixture still fits exactly. `TAW = log2(NT) = 8` is now consistent
+(`(TAW+4)`-bit flat addresses = 12 bits) in `stage_seq`, `train_step`, `train_top`, `engine_top`, `fwd_engine`.
+The chip is the xc7z020: 53,200 LUT / 106,400 FF / 140 BRAM. 200 BRAM did not fit at all; 82 does. RECW 14 -> 12
+(4,096 record words, 8 BRAM instead of ~29) is the next 21 BRAM off.
+
+### THE TRAINING WINDOW, now a real AXI-Lite slave (board-aligned addresses)
+
+The old window packed `{layer, field}` into byte address bits [5:0] (fields one byte apart), which a real AXI master
+cannot address (PYNQ mmap writes 4-byte aligned). The window is now the whole 4K page at 0x43C00000, 12-bit address:
+
+    0x000..0x0FC  the inference register file (`axil_regs`), unchanged
+    0x100 + (layer << 7) + (field << 2)   descriptor word, field 0..31 as `tr_regs`; layer 0 field 0 = control word
+    0x300 STATUS  [0] busy [1] done (STICKY) [2] opt_w_pend [3] opt_b_pend [4] win_req [6:5] win_sel [15:12] layer
+    0x304 ACK     write [0] win_ack pulse, [1] opt_w_done pulse, [2] opt_b_done pulse
+    0x308 CLOCKS  0x30C DWR_CNT (record words written)
+    0x310 REC_ADDR / 0x314 REC_LO / 0x318 REC_HI   the record buffer read port
+    0x31C WIN_ADDR / 0x320 WIN_LO / 0x324 WIN_HI / 0x328 WIN_CNT   the operand window fill port
+                  WIN_ADDR = {blk[2:0], img[3:0], pos[5:0]}; WIN_HI fires the write and auto-increments it
+
+THE AXI-LITE FRONT END. engine_top now captures AW and W independently (either order), delivers the write to the
+page its address names, holds B until BREADY, selects AR by its own address, holds R until RREADY. The inference
+register file is fed through its own AXI-Lite port from the front end (BREADY tied high there); the training window is
+a strobe interface. `done` is sticky (`done_q`) because a host polling over AXI cannot see a two-clock pulse.
+The old shortcut (`awvalid & wvalid` same cycle) could not work on silicon.
+
+### Two RTL bugs the new bench found
+
+1. **`z2_q` stuck across layers** (`stage_seq`): the transposed-re-encode flag was set after the first dZ encode and
+   cleared only by `clr`, so layer two went S_ASK_Z -> S_ENC_Z2 and skipped the W encode and the dW walk; `train_step`
+   waited forever. tb_train_top passed because its `win_ack` model hides the path. Fix: `z2_q <= 0` at S_IDLE start.
+2. **stale writer `done` overrode the S_STAGE entry clear** (`train_step`): `dw_done`/`da_done` are LEVELS held in
+   S_DONE from the previous layer; at the layer-0 S_STAGE entry the clear and `if (da_done) da_ok <= 1` sat in the
+   same always_ff and the latch won, so S_STAGE_W completed when only the stage was done while the dA writer still
+   had the last record to write (10 of 768 record words lost). Fix: the entry clock clears and does NOT latch.
+3. **the rotation's `dz_fill` stole the window write mux** (`train_top`): a 16-clock fill after `dz_en` dropped host
+   writes that landed inside it, so the two layers of one step differed at a timing-dependent moment. Removed: the
+   window belongs to the host; the rotation's dz has no consumer on this path yet (open closed-loop item).
+
+### Benches
+
+- `tb_engine_top` is now the board host in simulation: aligned AXI-Lite only, AW and W together, polls STATUS, answers
+  `win_req` by filling the window through WIN_ADDR/WIN_LO/WIN_HI and writing ACK, answers the optimizer walks via ACK,
+  reads record words through REC_ADDR/REC_LO/REC_HI. Two steps of the 16x16x16 two-layer model: zeros (all 24
+  gradient record words read 0, all 768 record words per layer written, 8 window fills = 2048 values) and pattern
+  (record words known, golden printed). **PASS 53 checks, 0 failures**, 21,906 clocks a step.
+- The record words are IDENTICAL between layers only if the pattern is; here the pattern advances across fills, so
+  layer 1 reads `0384_00000000_0384 / 00000384_00000000 / 000000000384_0000` x4 = every gradient element 900, layer 0
+  reads 0 (the small fixed-point values round to zero at the layer's points). Deterministic, and the board golden.
+- `board/tr_run.py`: the same two steps on PYNQ through /dev/mem (raw mmap at 0x43C00000), checks the inference ID
+  read (0x46504734), the descriptor readback, STATUS, DWR_CNT, WIN_CNT, zero records, and the 24 golden words.
+
+### The block design switched
+
+- `top/engine_top_bd.v` (plain Verilog-2001 module reference wrapper, ADDR_WIDTH 12, defaults NLAYER=2 RECW=12 AW=12).
+  `top/fwd_top.sv` and `top/fwd_top_bd.v` deleted; `gate.bat`, `bd_top.tcl`, `check_sources.py` (TCL_ONLY) updated;
+  `board/fwd4.py` bindto string is `engine_top_bd`.
+- `bd_engine_top.tcl` (run once, like the stream migrations): rebuilt cell `fwdtop` from `engine_top_bd`, reconnected
+  the five nets, segment at 0x43C00000 range 4K, validated, wrote back `rtl/fwd.bd` (`xilinx.com:module_ref:engine_top_bd:1.0`,
+  ADDR_WIDTH 12, interface nets: ic/M00_AXI -> s_axil, dma/M_AXIS_MM2S -> s_axis, m_axis_result -> dma/S_AXIS_S2MM).
+- `syn_brk.tcl`: hierarchical synthesis of a top (`report_utilization -hierarchical`) for the next area map.

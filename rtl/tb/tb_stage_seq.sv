@@ -19,7 +19,7 @@ module tb_stage_seq
   import fpg4_pkg::*;
   ();
 
-    localparam int BLOCK = 16, LANES = 4, DW = 40, AW = 6, BAW = 3, GW = 48, TAW = 10;
+    localparam int BLOCK = 16, LANES = 4, DW = 40, AW = 6, BAW = 3, GW = 48, TAW = 8;
     localparam int IMAX = 128, FMAX = 64, CMAX = 16, KMAX = 128, MMAX = 64;
     localparam int BASE_A = 0, BASE_Z = 64, BASE_W = 128;   // near half; the mirror of dz and W lives at base + NT/2
 

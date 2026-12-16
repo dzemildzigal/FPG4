@@ -55,7 +55,7 @@ module tb_board_path
   logic clr = 1'b1;
   always #5 clk = ~clk;
 
-  logic [8:0]  awaddr  = '0;
+  logic [11:0] awaddr  = '0;
   logic        awvalid = 1'b0;
   logic        awready;
   logic [31:0] wdata   = '0;
@@ -64,7 +64,7 @@ module tb_board_path
   logic [1:0]  bresp;
   logic        bvalid;
   logic        bready  = 1'b1;
-  logic [8:0]  araddr  = '0;
+  logic [11:0] araddr  = '0;
   logic        arvalid = 1'b0;
   logic        arready;
   logic [31:0] rdata;
@@ -85,7 +85,7 @@ module tb_board_path
   logic        m_tready = 1'b1;
   logic        m_tlast;
 
-  engine_top #(.AW(AW), .LANES(LANES), .RECW(14)) dut (
+  engine_top #(.AW(AW), .LANES(LANES), .RECW(12)) dut (
       .clk(clk), .clr(clr),
       .s_axil_awaddr(awaddr), .s_axil_awprot(3'd0), .s_axil_awvalid(awvalid), .s_axil_awready(awready),
       .s_axil_wdata(wdata), .s_axil_wstrb(4'hF), .s_axil_wvalid(wvalid), .s_axil_wready(wready),
@@ -95,9 +95,7 @@ module tb_board_path
       .s_axis_tdata(s_tdata), .s_axis_tvalid(s_tvalid), .s_axis_tready(s_tready),
       .s_axis_tlast(s_tlast), .s_axis_tkeep(s_tkeep), .axis_beats(axis_beats), .axis_last_seen(axis_last_seen),
       .m_axis_result_tdata(m_tdata), .m_axis_result_tvalid(m_tvalid), .m_axis_result_tready(m_tready),
-      .m_axis_result_tlast(m_tlast),
-      .opt_w_done(1'b0), .opt_b_done(1'b0),
-      .train_busy(), .train_done(), .train_clocks()
+      .m_axis_result_tlast(m_tlast)
   );
 
   // ------------------------------------------------------------------ the bench's own counters
@@ -262,7 +260,7 @@ module tb_board_path
   // ------------------------------------------------------------------ AXI4-Lite, one access at a time
   task automatic axil_wr(input int unsigned a, input logic [31:0] d);
     @(negedge clk);
-    awaddr  = a[7:0];
+    awaddr  = a[11:0];
     awvalid = 1'b1;
     wdata   = d;
     wvalid  = 1'b1;
@@ -289,7 +287,7 @@ module tb_board_path
 
   task automatic axil_rd(input int unsigned a, output logic [31:0] d);
     @(negedge clk);
-    araddr  = a[7:0];
+    araddr  = a[11:0];
     arvalid = 1'b1;
     while (!arready) @(negedge clk);
     @(negedge clk);

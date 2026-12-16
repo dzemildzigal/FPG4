@@ -28,8 +28,8 @@ module train_step
     parameter int unsigned AW     = 6,
     parameter int unsigned BAW    = 3,
     parameter int unsigned GAW    = 2,
-    parameter int unsigned TAW    = 10,
-    parameter int unsigned NT     = 512,       // tiles: a layer's three encodes are about a hundred
+    parameter int unsigned TAW    = 8,
+    parameter int unsigned NT     = 256,       // tiles: 4,096 blocks of sixteen = the board's model store
     parameter int unsigned GW     = 48,
     parameter int unsigned PW     = 7,
     parameter int unsigned RAW    = 32
@@ -214,10 +214,17 @@ module train_step
         // that had already finished (fault 201).
         if (clr || (start && !start_q)) begin
             ss_ok <= 1'b0; dw_ok <= 1'b0; da_ok <= 1'b0; ch_ok <= 1'b0; ts_ok <= 1'b0;
+        end else if (st == S_STAGE && st_q != S_STAGE) begin
+            // THE ENTRY CLOCK CLEARS AND DOES NOT LATCH. The writers hold `done` as a LEVEL in S_DONE, left high from
+            // the previous layer, and a later `if (da_done) da_ok <= 1` in the same block WON over the clear: layer
+            // nought entered S_STAGE_W with dw_ok and da_ok already one and left it when the stage finished, while
+            // its dA writer was still writing the last record (10 of 768 record words lost; tb_engine_top found it).
+            ss_ok <= 1'b0; dw_ok <= 1'b0; da_ok <= 1'b0;
+        end else if (st == S_ROT && st_q != S_ROT) begin
+            ch_ok <= 1'b0;
+        end else if (st == S_OPT && st_q != S_OPT) begin
+            ts_ok <= 1'b0;
         end else begin
-            if (st == S_STAGE && st_q != S_STAGE) begin ss_ok <= 1'b0; dw_ok <= 1'b0; da_ok <= 1'b0; end
-            if (st == S_ROT   && st_q != S_ROT)   ch_ok <= 1'b0;
-            if (st == S_OPT   && st_q != S_OPT)   ts_ok <= 1'b0;
             if (ss_done) ss_ok <= 1'b1;
             if (dw_done) dw_ok <= 1'b1;
             if (da_done) da_ok <= 1'b1;
@@ -353,8 +360,10 @@ module train_step
     end
 
     always_ff @(posedge clk) begin
-        if (clr) st <= S_IDLE;
-        else
+        if (clr) begin
+            st  <= S_IDLE;
+            lay <= '0;              // the layer counter feeds STATUS: unreset it read X before the first step
+        end else
             case (st)
                 S_IDLE:  if (start) begin lay <= 4'(NLAYER - 1); st <= S_STAGE; end
                 // THE STAGE IS DONE WHEN THE REDUCTION AND BOTH WRITERS ARE. A writer that is still flushing at take 1,024

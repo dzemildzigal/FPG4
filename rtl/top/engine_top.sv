@@ -23,7 +23,7 @@ module engine_top
     parameter int unsigned NLW    = 1,
     parameter int unsigned PW     = 7,
     parameter int unsigned RAW    = 32,
-    parameter int unsigned RECW   = 14,        // log2 of the record buffer's words: 16,384 words of 64 bits
+    parameter int unsigned RECW   = 12,        // log2 of the record buffer's words: 4,096 words of 64 bits
     parameter int unsigned AW     = 12,        // the block address width, 4096 blocks of sixteen
     parameter int unsigned LANES  = 4
 )(
@@ -31,7 +31,7 @@ module engine_top
     input  logic        clr,
 
     // ---- the host's one window, nine bits: bit 8 selects the training window, below is the inference register file
-    input  logic [8:0]  s_axil_awaddr,
+    input  logic [11:0] s_axil_awaddr,
     input  logic [2:0]  s_axil_awprot,
     input  logic        s_axil_awvalid,
     output logic        s_axil_awready,
@@ -42,7 +42,7 @@ module engine_top
     output logic [1:0]  s_axil_bresp,
     output logic        s_axil_bvalid,
     input  logic        s_axil_bready,
-    input  logic [8:0]  s_axil_araddr,
+    input  logic [11:0] s_axil_araddr,
     input  logic [2:0]  s_axil_arprot,
     input  logic        s_axil_arvalid,
     output logic        s_axil_arready,
@@ -64,20 +64,10 @@ module engine_top
     output logic [63:0] m_axis_result_tdata,
     output logic        m_axis_result_tvalid,
     input  logic        m_axis_result_tready,
-    output logic        m_axis_result_tlast,
-
-    // ---- the optimizer's answers, from the host's step walker
-    input  logic        opt_w_done,
-    input  logic        opt_b_done,
-
-    // ---- for the host's counter reads
-    output logic        train_busy,
-    output logic        train_done,
-    output logic [31:0] train_clocks
+    output logic        m_axis_result_tlast
+    // THE TRAINING WINDOW IS REACHED THROUGH THE SAME AXI-LITE PORT (addresses 0x100 and above). Its map is
+    // described at the training window section below.
 );
-
-    logic sel_train;
-    assign sel_train = s_axil_awaddr[8] | s_axil_araddr[8];
 
     // ============================================================================================================================
     // THE STREAMING FRONT END AROUND `fwd_shell` (the old fwd_top body), ON THE SAME ONE ENGINE
@@ -203,22 +193,82 @@ module engine_top
     logic [7:0]               tap_fires;
     logic [2:0]               tap_phase;
 
-    // the handshake wires of the two AXI windows
+    // the handshake wires of the inference window
     logic        f_awready, f_wready, f_bvalid, f_arready, f_rvalid;
     logic [1:0]  f_bresp, f_rresp;
     logic [31:0] f_rdata;
 
+    // ------------------------------------------------------------------ THE AXI-LITE FRONT END
+    // ONE PORT, TWO WINDOWS: addresses 0x000..0x0FC are the inference register file (`axil_regs`), addresses 0x100 and
+    // above are the training window. The front end owns the bus protocol so BOTH windows can be ordinary slaves:
+    //   AW and W are captured independently (the processing system may send them in either order) and the write is
+    //   delivered to the window its address names; B is held until the master takes it.
+    //   AR is selected by its own address page (the address travels with the request); the response is selected by the
+    //   page the accepted address had, and R is held until the master takes it.
+    logic        aw_held, w_held, bvalid_q;
+    logic [11:0] aw_addr_q;
+    logic [31:0] w_data_q;
+    logic [3:0]  w_strb_q;
+    logic        aw_is_tw;
+    assign aw_is_tw = |aw_addr_q[11:8];
+    logic        f_awvalid, f_wvalid, f_arvalid, wr_fire, tw_we;
+    assign f_awvalid = aw_held && w_held && !aw_is_tw;
+    assign f_wvalid  = aw_held && w_held && !aw_is_tw;
+    assign wr_fire   = aw_held && w_held && (aw_is_tw ? 1'b1 : (f_awready && f_wready));
+    assign tw_we     = wr_fire && aw_is_tw;
+    assign s_axil_awready = !aw_held && !bvalid_q;
+    assign s_axil_wready  = !w_held  && !bvalid_q;
+    assign s_axil_bvalid  = bvalid_q;
+    assign s_axil_bresp   = 2'b00;
+    always_ff @(posedge clk) begin
+        if (clr) begin
+            aw_held <= 1'b0; w_held <= 1'b0; aw_addr_q <= 12'd0; w_data_q <= 32'd0; w_strb_q <= 4'd0;
+            bvalid_q <= 1'b0;
+        end else begin
+            if (s_axil_awvalid && s_axil_awready) begin aw_held <= 1'b1; aw_addr_q <= s_axil_awaddr; end
+            if (s_axil_wvalid && s_axil_wready)   begin w_held  <= 1'b1; w_data_q  <= s_axil_wdata; w_strb_q <= s_axil_wstrb; end
+            if (wr_fire) begin
+                aw_held <= 1'b0; w_held <= 1'b0; bvalid_q <= 1'b1;
+            end else if (bvalid_q && s_axil_bready) begin
+                bvalid_q <= 1'b0;
+            end
+        end
+    end
+
+    logic [11:0] ar_addr_q;
+    logic        rd_tw_q, tr_rvalid_q, ar_is_tw;
+    logic [31:0] tw_rdata;
+    assign ar_is_tw  = |s_axil_araddr[11:8];
+    assign f_arvalid = s_axil_arvalid && !ar_is_tw;
+    assign s_axil_arready = !tr_rvalid_q && (ar_is_tw ? 1'b1 : f_arready);
+    assign s_axil_rvalid  = rd_tw_q ? tr_rvalid_q : f_rvalid;
+    assign s_axil_rdata   = rd_tw_q ? tw_rdata : f_rdata;
+    assign s_axil_rresp   = rd_tw_q ? 2'b00 : f_rresp;
+    always_ff @(posedge clk) begin
+        if (clr) begin
+            ar_addr_q <= 12'd0; rd_tw_q <= 1'b0; tr_rvalid_q <= 1'b0;
+        end else begin
+            if (s_axil_arvalid && s_axil_arready) begin
+                ar_addr_q <= s_axil_araddr;
+                rd_tw_q   <= ar_is_tw;
+                if (ar_is_tw) tr_rvalid_q <= 1'b1;
+            end else if (tr_rvalid_q && s_axil_rready) begin
+                tr_rvalid_q <= 1'b0;
+            end
+        end
+    end
+
     axil_regs #(.AW(AW), .LANES(LANES)) u_regs (
         .clk(clk), .clr(clr),
-        .s_axil_awaddr(s_axil_awaddr[7:0]), .s_axil_awprot(s_axil_awprot),
-        .s_axil_awvalid(s_axil_awvalid & ~sel_train), .s_axil_awready(f_awready),
-        .s_axil_wdata(s_axil_wdata), .s_axil_wstrb(s_axil_wstrb),
-        .s_axil_wvalid(s_axil_wvalid & ~sel_train), .s_axil_wready(f_wready),
-        .s_axil_bresp(f_bresp), .s_axil_bvalid(f_bvalid), .s_axil_bready(s_axil_bready),
+        .s_axil_awaddr(aw_addr_q[7:0]), .s_axil_awprot(s_axil_awprot),
+        .s_axil_awvalid(f_awvalid), .s_axil_awready(f_awready),
+        .s_axil_wdata(w_data_q), .s_axil_wstrb(w_strb_q),
+        .s_axil_wvalid(f_wvalid), .s_axil_wready(f_wready),
+        .s_axil_bresp(f_bresp), .s_axil_bvalid(f_bvalid), .s_axil_bready(1'b1),
         .s_axil_araddr(s_axil_araddr[7:0]), .s_axil_arprot(s_axil_arprot),
-        .s_axil_arvalid(s_axil_arvalid & ~sel_train), .s_axil_arready(f_arready),
+        .s_axil_arvalid(f_arvalid), .s_axil_arready(f_arready),
         .s_axil_rdata(f_rdata), .s_axil_rresp(f_rresp), .s_axil_rvalid(f_rvalid),
-        .s_axil_rready(s_axil_rready),
+        .s_axil_rready(s_axil_rready && !rd_tw_q),
         .d_kb(d_kb), .d_n(d_n), .d_m(d_m), .d_ac_base(d_ac_base), .d_wc_base(d_wc_base), .d_p_exp(d_p_exp),
         .model_en(model_en), .desc_we(desc_we), .desc_layer(desc_layer), .desc_word(desc_word),
         .desc_data(desc_data), .mlayer(mlayer),
@@ -347,58 +397,29 @@ module engine_top
         .tap_fires(tap_fires), .tap_phase(tap_phase));
 
     // ============================================================================================================================
-    // THE TRAINING WINDOW (address bit 8) AND THE ONE ENGINE
+    // THE TRAINING WINDOW (addresses 0x100 and above) AND THE ONE ENGINE
     // ============================================================================================================================
-    logic        t_wr, t_rd;
-    logic [NLW+4:0] t_addr;
-    logic [31:0] t_wdata, t_rdata;
-    logic        t_rvalid;
-
-    logic        t_wr_q;
-    logic [NLW+4:0] t_addr_q;
-    logic [31:0]    t_data_q;
-
-    assign t_wr     = s_axil_awvalid & s_axil_wvalid & sel_train;
-    assign t_addr   = s_axil_awaddr[NLW+4:0];
-    assign t_wdata  = s_axil_wdata;
-
-    always_ff @(posedge clk) begin
-        if (clr) begin
-            t_wr_q   <= 1'b0;
-            t_addr_q <= '0;
-            t_data_q <= '0;
-        end else begin
-            t_wr_q   <= t_wr;
-            t_addr_q <= t_addr;
-            t_data_q <= t_wdata;
-        end
-    end
-
-    logic t_bvalid;
-
-    always_ff @(posedge clk) begin
-        if (clr) t_bvalid <= 1'b0;
-        else if (t_wr_q && !t_bvalid) t_bvalid <= 1'b1;
-        else if (t_bvalid && s_axil_bready) t_bvalid <= 1'b0;
-    end
-
-    logic t_rv_pulse, t_rv_hold;
-
-    always_ff @(posedge clk) begin
-        if (clr) t_rv_hold <= 1'b0;
-        else if (t_rv_pulse) t_rv_hold <= 1'b1;
-        else if (t_rv_hold && s_axil_rready) t_rv_hold <= 1'b0;
-    end
-
-    assign t_rvalid = t_rv_hold;
-
-    logic t_rd_q;
-    always_ff @(posedge clk) begin
-        if (clr) t_rd_q <= 1'b0;
-        else     t_rd_q <= t_rd & s_axil_arready;
-    end
-
-    assign t_rd = s_axil_arvalid & sel_train;
+    // THE MAP, byte addresses inside the 4K page. Every register is four-byte aligned so a real AXI master can reach it.
+    //
+    //   0x000..0x0FC   the inference register file (`axil_regs`), unchanged
+    //   0x100..        the layer descriptors:  address = 0x100 + (layer << 7) + (field << 2), field 0..31 as `tr_regs`
+    //                  layer 0 field 0 is also the control word: bits [NLW:0] = layer count, bit 8 = mode, write with
+    //                  bit 8 set starts one step
+    //   0x300 STATUS   read: [0] train_busy [1] train_done (sticky) [2] opt_w_pend [3] opt_b_pend [4] win_req
+    //                       [6:5] win_sel [15:12] layer_q
+    //   0x304 ACK      write: [0] win_ack pulse, [1] opt_w_done pulse, [2] opt_b_done pulse
+    //   0x308 CLOCKS   read: train_clocks
+    //   0x30C DWR_CNT  read: record words written since clear
+    //   0x310 REC_ADDR write: record word index (RECW bits)
+    //   0x314 REC_LO   read: rec_mem[REC_ADDR][31:0]
+    //   0x318 REC_HI   read: rec_mem[REC_ADDR][63:32]
+    //   0x31C WIN_ADDR write: operand window fill address {blk[2:0], img[3:0], pos[5:0]}
+    //   0x320 WIN_LO   write: low 32 bits of the value
+    //   0x324 WIN_HI   write: bits [39:32] of the value; fires `wn_wr_en` and increments WIN_ADDR
+    //   0x328 WIN_CNT  read: window values written since clear
+    localparam int unsigned TAW = 8;
+    localparam logic [11:0] DESC_BASE = 12'h100;
+    localparam logic [11:0] DESC_END  = 12'h100 + 12'(NLAYER * 128);
 
     logic [NLW:0]  h_nlayer;
     logic          h_mode;
@@ -413,10 +434,20 @@ module engine_top
     logic [PW-1:0] d_oP_w[NLAYER], d_oP_b[NLAYER], d_opg_w[NLAYER], d_opg_b[NLAYER];
     logic signed [47:0] d_oct_w[NLAYER], d_oct_b[NLAYER], d_oat_w[NLAYER], d_oat_b[NLAYER];
 
+    logic [11:0]    tw_off_w, tw_off_r;
+    logic [NLW+4:0] tr_wr_addr, tr_rd_addr;
+    logic [31:0]    tr_rd_data;
+    logic           tr_wr_en;
+    assign tw_off_w   = aw_addr_q - DESC_BASE;
+    assign tw_off_r   = ar_addr_q - DESC_BASE;
+    assign tr_wr_addr = {NLW'(tw_off_w >> 7), tw_off_w[6:2]};
+    assign tr_rd_addr = {NLW'(tw_off_r >> 7), tw_off_r[6:2]};
+    assign tr_wr_en   = tw_we && (aw_addr_q >= DESC_BASE) && (aw_addr_q < DESC_END);
+
     tr_regs #(.NLAYER(NLAYER), .NLW(NLW), .PW(PW), .RAW(RAW)) u_tregs (
         .clk(clk), .clr(clr),
-        .wr_en(t_wr_q), .wr_addr(t_addr_q), .wr_data(t_data_q),
-        .rd_en(t_rd_q), .rd_addr(s_axil_araddr[NLW+4:0]), .rd_data(t_rdata), .rd_valid(t_rv_pulse),
+        .wr_en(tr_wr_en), .wr_addr(tr_wr_addr), .wr_data(w_data_q),
+        .rd_en(1'b1), .rd_addr(tr_rd_addr), .rd_data(tr_rd_data), .rd_valid(),
         .nlayer(h_nlayer), .mode(h_mode),
         .p_a(d_p_a), .p_z(d_p_z), .p_w(d_p_w), .p_g_dw(d_p_g_dw), .p_g_da(d_p_g_da),
         .n_img(d_n_img), .n_feat(d_n_feat), .n_cls(d_n_cls),
@@ -428,46 +459,144 @@ module engine_top
         .opt_P_w(d_oP_w), .opt_P_b(d_oP_b), .opt_pg_w(d_opg_w), .opt_pg_b(d_opg_b),
         .opt_ct_w(d_oct_w), .opt_ct_b(d_oct_b), .opt_at_w(d_oat_w), .opt_at_b(d_oat_b));
 
-    logic        win_req, win_ack;
+    // ---- the status, the answer pulses, the record read port and the operand window fill
+    logic        win_req;
     logic [1:0]  win_sel;
-    logic [2:0]  wn_blk;
-    logic [3:0]  wn_img;
-    logic [5:0]  wn_pos;
-    logic signed [39:0] wn_val;
+    logic        win_ack_q;
+    logic        opt_w_start, opt_b_start;
+    logic        opt_w_done_q, opt_b_done_q;
+    logic        opt_w_pend, opt_b_pend;
+    logic        go, done_q;   // done_q is STICKY: the host polls over AXI and would miss a two-clock pulse
 
     logic        dwr_en;
     logic [RAW-1:0] dwr_addr;
     logic [63:0] dwr_data;
+    logic [31:0] dwr_cnt, win_cnt;
 
-    logic        opt_start, opt_w_start, opt_b_start;
+    logic [RECW-1:0] rec_raddr_q;
+    logic [63:0]     rec_rdata_q;
+    logic [63:0]     rec_mem [2**RECW];
+
+    logic [12:0]     win_addr_q, wn_addr_q;
+    logic [31:0]     win_lo_q;
+    logic [39:0]     wn_val_q;
+    logic            wn_wr_en_q, wn_wr_en;
+    logic [2:0]      wn_wr_blk;
+    logic [3:0]      wn_wr_img;
+    logic [5:0]      wn_wr_pos;
+    logic signed [39:0] wn_wr_val;
+
+    logic        opt_start;
     logic [31:0] opt_nblk;
     logic [PW-1:0] opt_P, opt_pg;
     logic signed [47:0] opt_ct, opt_at;
     logic [1:0]  opt_layer;
     logic        opt_phase;
     logic [3:0]  layer_q;
+    logic [31:0] train_clocks;
     logic        t_busy, t_done;
 
-    logic go;
     always_ff @(posedge clk) begin
-        if (clr) go <= 1'b0;
-        else if (t_done) go <= 1'b0;
-        else if (t_wr_q && (t_addr_q[NLW+4:0] == '0) && t_data_q[8]) go <= 1'b1;
+        if (clr) begin
+            go          <= 1'b0;
+            done_q      <= 1'b0;
+            win_ack_q   <= 1'b0;
+            opt_w_done_q <= 1'b0;
+            opt_b_done_q <= 1'b0;
+            opt_w_pend  <= 1'b0;
+            opt_b_pend  <= 1'b0;
+            dwr_cnt     <= '0;
+            win_cnt     <= '0;
+            rec_raddr_q <= '0;
+            win_addr_q  <= '0;
+            win_lo_q    <= '0;
+            wn_wr_en_q  <= 1'b0;
+            wn_addr_q   <= '0;
+            wn_val_q    <= '0;
+        end else begin
+            // the answer pulses are one clock wide; the host polls STATUS and writes ACK
+            win_ack_q    <= 1'b0;
+            opt_w_done_q <= 1'b0;
+            opt_b_done_q <= 1'b0;
+            wn_wr_en_q   <= 1'b0;
+            if (tw_we && (aw_addr_q == DESC_BASE) && w_data_q[8]) begin
+                go <= 1'b1;
+                done_q <= 1'b0;
+            end else if (t_done) begin
+                go <= 1'b0;
+                done_q <= 1'b1;
+            end
+            if (tw_we) begin
+                case (aw_addr_q)
+                    12'h304: begin
+                        win_ack_q    <= w_data_q[0];
+                        opt_w_done_q <= w_data_q[1];
+                        opt_b_done_q <= w_data_q[2];
+                    end
+                    12'h310: rec_raddr_q <= w_data_q[RECW-1:0];
+                    12'h31C: win_addr_q  <= w_data_q[12:0];
+                    12'h320: win_lo_q    <= w_data_q;
+                    12'h324: begin
+                        wn_wr_en_q <= 1'b1;
+                        wn_addr_q  <= win_addr_q;
+                        wn_val_q   <= {w_data_q[7:0], win_lo_q};
+                        win_addr_q <= win_addr_q + 13'd1;
+                        win_cnt    <= win_cnt + 32'd1;
+                    end
+                    default: ;
+                endcase
+            end
+            if (opt_w_start) opt_w_pend <= 1'b1;
+            else if (opt_w_done_q) opt_w_pend <= 1'b0;
+            if (opt_b_start) opt_b_pend <= 1'b1;
+            else if (opt_b_done_q) opt_b_pend <= 1'b0;
+            if (dwr_en) dwr_cnt <= dwr_cnt + 32'd1;
+        end
+    end
+
+    assign wn_wr_en  = wn_wr_en_q;
+    assign wn_wr_blk = wn_addr_q[12:10];
+    assign wn_wr_img = wn_addr_q[9:6];
+    assign wn_wr_pos = wn_addr_q[5:0];
+    assign wn_wr_val = $signed(wn_val_q);
+
+    // ---- the record buffer: one write port from the record writers, one read port for the host
+    always_ff @(posedge clk) begin
+        if (dwr_en) rec_mem[dwr_addr[RECW-1:0]] <= dwr_data;
+        rec_rdata_q <= rec_mem[rec_raddr_q];
+    end
+
+    // ---- the read data of the training window, combinational from the accepted address
+    always_comb begin
+        tw_rdata = 32'd0;
+        if ((ar_addr_q >= DESC_BASE) && (ar_addr_q < DESC_END)) begin
+            tw_rdata = tr_rd_data;
+        end else begin
+            case (ar_addr_q[7:2])
+                6'd0:    tw_rdata = {16'd0, layer_q, 4'd0, 1'b0, win_sel, win_req, opt_b_pend, opt_w_pend, done_q, t_busy};
+                6'd2:    tw_rdata = train_clocks;
+                6'd3:    tw_rdata = dwr_cnt;
+                6'd5:    tw_rdata = rec_rdata_q[31:0];
+                6'd6:    tw_rdata = rec_rdata_q[63:32];
+                6'd10:   tw_rdata = win_cnt;
+                default: tw_rdata = 32'd0;
+            endcase
+        end
     end
 
     // THE ONE ENGINE, WITH THE TRAINING MECHANISMS AND THE FORWARD PASS ON THE SAME INSTANCE.
     // The forward pass is driven by `fwd_shell` above; the training step by the host window (`go` / `h_mode`).
-    train_top #(.NLAYER(NLAYER), .BLOCK(16), .LANES(LANES), .DW(40), .GW(48), .PW(PW), .NT(1024), .RAW(RAW)) u_train (
+    train_top #(.NLAYER(NLAYER), .BLOCK(16), .LANES(LANES), .DW(40), .GW(48), .PW(PW), .NT(256), .TAW(TAW), .RAW(RAW)) u_train (
         .clk(clk), .clr(clr), .start(go), .mode(h_mode),
         .fwd_start(sh_start), .fwd_kb(sh_kb), .fwd_n(sh_n), .fwd_m(sh_m),
-        .fwd_ac_base(14'(sh_ac_base)), .fwd_wc_base(14'(sh_wc_base)), .fwd_p(sh_p_exp),
+        .fwd_ac_base((TAW+4)'(sh_ac_base)), .fwd_wc_base((TAW+4)'(sh_wc_base)), .fwd_p(sh_p_exp),
         .fwd_acc_base(sh_acc_base), .fwd_ext_rd(1'b1),
         .ext_rd_en(sh_rd_en), .ext_rd_addr(sh_rd_addr), .ext_rd_data(sh_rd_data),
         .dbg_en(dbg_req), .dbg_addr(15'(dbg_addr)), .dbg_word(dbg_word),
         .dbg_lane_valid(tap_lane_valid), .dbg_acc_we(tap_acc_we), .dbg_acc_addr(tap_acc_addr),
         .dbg_acc0(tap_acc0), .dbg_first_fire(tap_first_fire), .dbg_fires(tap_fires), .dbg_phase(tap_phase),
         .walk_busy(sh_walk_busy),
-        .blk_we(sh_st_we), .blk_addr(14'(sh_st_addr)), .blk_data(sh_st_block), .blk_scale(sh_st_scale), .blk_msk('0),
+        .blk_we(sh_st_we), .blk_addr((TAW+4)'(sh_st_addr)), .blk_data(sh_st_block), .blk_scale(sh_st_scale), .blk_msk('0),
         .fw_take(), .fw_acc(), .fwd_busy(sh_busy), .fwd_done(sh_done),
         .p_a(d_p_a), .p_z(d_p_z), .p_w(d_p_w), .p_g_dw(d_p_g_dw), .p_g_da(d_p_g_da),
         .n_img(d_n_img), .n_feat(d_n_feat), .n_cls(d_n_cls),
@@ -478,35 +607,13 @@ module engine_top
         .opt_nblk_w(d_onblk_w), .opt_nblk_b(d_onblk_b),
         .opt_P_w(d_oP_w), .opt_P_b(d_oP_b), .opt_pg_w(d_opg_w), .opt_pg_b(d_opg_b),
         .opt_ct_w(d_oct_w), .opt_ct_b(d_oct_b), .opt_at_w(d_oat_w), .opt_at_b(d_oat_b),
-        .win_req(win_req), .win_sel(win_sel), .win_ack(win_ack),
-        .wn_wr_en(1'b0), .wn_wr_blk(3'd0), .wn_wr_img(4'd0), .wn_wr_pos(6'd0), .wn_wr_val(40'sd0),
+        .win_req(win_req), .win_sel(win_sel), .win_ack(win_ack_q),
+        .wn_wr_en(wn_wr_en), .wn_wr_blk(wn_wr_blk), .wn_wr_img(wn_wr_img), .wn_wr_pos(wn_wr_pos), .wn_wr_val(wn_wr_val),
         .dwr_en(dwr_en), .dwr_addr(dwr_addr), .dwr_data(dwr_data),
         .opt_start(opt_start), .opt_w_start(opt_w_start), .opt_b_start(opt_b_start),
         .opt_nblk(opt_nblk), .opt_P(opt_P), .opt_pg(opt_pg), .opt_ct(opt_ct), .opt_at(opt_at),
         .opt_layer(opt_layer), .opt_phase(opt_phase),
-        .opt_w_done(opt_w_done), .opt_b_done(opt_b_done),
+        .opt_w_done(opt_w_done_q), .opt_b_done(opt_b_done_q),
         .layer_q(layer_q), .clocks(train_clocks), .busy(t_busy), .done(t_done));
-
-    assign win_ack = win_req;      // this build has no operand source yet: the window is zero and the handshake is honest
-
-    // ------------------------------------------------------------------ the record buffer
-    logic [63:0] rec_mem [2**RECW];
-
-    always_ff @(posedge clk) begin
-        if (dwr_en) rec_mem[dwr_addr[RECW-1:0]] <= dwr_data;
-    end
-
-    assign train_busy = t_busy;
-    assign train_done = t_done;
-
-    // ------------------------------------------------------------------ the AXI handshake, muxed by the window bit
-    assign s_axil_awready = sel_train ? s_axil_wvalid : f_awready;
-    assign s_axil_wready  = sel_train ? s_axil_awvalid : f_wready;
-    assign s_axil_bvalid  = sel_train ? t_bvalid : f_bvalid;
-    assign s_axil_bresp   = sel_train ? 2'b00 : f_bresp;
-    assign s_axil_arready = sel_train ? 1'b1 : f_arready;
-    assign s_axil_rvalid  = sel_train ? t_rvalid : f_rvalid;
-    assign s_axil_rresp   = sel_train ? 2'b00 : f_rresp;
-    assign s_axil_rdata   = sel_train ? t_rdata : f_rdata;
 
 endmodule

@@ -203,7 +203,7 @@ module fwd_engine
         .tap_acc_addr(tap_acc_addr), .tap_acc0(tap_acc0), .tap_first_fire(tap_first_fire),
         .tap_fires(tap_fires), .tap_phase(tap_phase));
 
-    train_top #(.NLAYER(2), .BLOCK(BLOCK), .LANES(LANES), .DW(40), .GW(48), .PW(7), .NT(1024), .NB(8), .NF(64), .RAW(32))
+    train_top #(.NLAYER(2), .BLOCK(BLOCK), .LANES(LANES), .DW(40), .GW(48), .PW(7), .NT(256), .TAW(8), .NB(8), .NF(64), .RAW(32))
     u_train (
         .clk(clk), .clr(clr), .start(1'b0), .mode(1'b0),
         .fwd_start(eng_start), .fwd_kb(eng_kb), .fwd_n(eng_n), .fwd_m(eng_m),

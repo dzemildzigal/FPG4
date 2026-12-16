@@ -861,14 +861,14 @@
         }
       },
       "fwdtop": {
-        "vlnv": "xilinx.com:module_ref:fwd_top_bd:1.0",
+        "vlnv": "xilinx.com:module_ref:engine_top_bd:1.0",
         "ip_revision": "1",
         "xci_name": "fwd_fwdtop_1",
         "xci_path": "ip\\fwd_fwdtop_1\\fwd_fwdtop_1.xci",
         "inst_hier_path": "fwdtop",
         "reference_info": {
           "ref_type": "hdl",
-          "ref_name": "fwd_top_bd",
+          "ref_name": "engine_top_bd",
           "boundary_crc": "0x0"
         },
         "interface_ports": {
@@ -886,7 +886,7 @@
                 "value_src": "constant"
               },
               "ADDR_WIDTH": {
-                "value": "8",
+                "value": "12",
                 "value_src": "constant"
               },
               "NUM_READ_OUTSTANDING": {
@@ -995,7 +995,7 @@
               "AWADDR": {
                 "physical_name": "s_axil_awaddr",
                 "direction": "I",
-                "left": "7",
+                "left": "11",
                 "right": "0"
               },
               "AWPROT": {
@@ -1049,7 +1049,7 @@
               "ARADDR": {
                 "physical_name": "s_axil_araddr",
                 "direction": "I",
-                "left": "7",
+                "left": "11",
                 "right": "0"
               },
               "ARPROT": {
@@ -1330,7 +1330,7 @@
           "s2mm_pc/S_AXI"
         ]
       },
-      "fwdtop_m_axis_result": {
+      "fwdtop_m_axis_result1": {
         "interface_ports": [
           "fwdtop/m_axis_result",
           "dma/S_AXIS_S2MM"

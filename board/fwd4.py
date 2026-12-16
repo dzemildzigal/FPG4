@@ -15,7 +15,7 @@ from pynq import DefaultIP
 class Fwd4(DefaultIP):
     """The register file of the FPG4 forward engine."""
 
-    bindto = ["xilinx.com:module_ref:fwd_top_bd:1.0"]
+    bindto = ["xilinx.com:module_ref:engine_top_bd:1.0"]
 
     # The register map, exactly as `axil_regs.sv` decodes it.
     ID        = 0x00

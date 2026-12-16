@@ -13,8 +13,8 @@ module tb_stage_fwd;
     localparam int AW    = 6;
     localparam int BAW   = 3;
     localparam int GAW   = 2;
-    localparam int TAW   = 9;
-    localparam int NT    = 512;
+    localparam int TAW   = 8;
+    localparam int NT    = 256;
     localparam int GW    = 48;
 
     logic clk = 1'b0, clr = 1'b1;

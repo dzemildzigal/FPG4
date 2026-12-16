@@ -36,8 +36,8 @@ module stage_seq
     parameter int unsigned AW    = 6,
     parameter int unsigned BAW   = 3,
     parameter int unsigned GAW   = 2,
-    parameter int unsigned TAW   = 10,
-    parameter int unsigned NT    = 1024,
+    parameter int unsigned TAW   = 8,
+    parameter int unsigned NT    = 256,
     parameter int unsigned GW    = 48
 )(
     input  logic                      clk,
@@ -470,6 +470,12 @@ module stage_seq
             case (st)
                 S_IDLE: if (start) begin
                     rb_on <= 1'b0; enc_sel <= 2'd0;
+                    // THE TRANSPOSED-RE-ENCODE FLAG IS A FACT OF ONE RUN. It was set after the first dZ encode and
+                    // cleared only by `clr`, so the SECOND layer of a step went straight from `S_ASK_Z` into
+                    // `S_ENC_Z2`, skipped the W encode and the dW walk, and `train_step` waited for a dW writer that
+                    // was never started. Found by tb_engine_top's two-layer step: 6 window fills instead of 8, and
+                    // the second step hung in S_STAGE_W (2026-12-16).
+                    z2_q <= 1'b0;
                     fwd_mode_q <= fwd_mode;
                     if (fwd_mode) begin
                         lkb   <= fwd_kb;
