@@ -9960,3 +9960,27 @@ engine_top                          THE top: streaming inference AND training on
   `tb_fwd_engine` 64, `tb_fwd_model` 37, `tb_img_batch` 1309, `tb_ro_join` 25 — all PASS.
 - Bug fixed in passing: `fw_take = dr_v && fwd_mode_q && !hold` (a held word was presented as taken twice if the drain
   was ever back-pressured).
+
+## 5.179 engine_top SYNTHESISES: 48,965 LUT / 31,960 FF / 0 DSP / 200 BRAM, 2026-12-09
+
+`SYN AREA engine_top_et lut 48965 ff 31960 dsp 0 bram 200`, `SYN DONE` (commit `1af5d2f`; full gate 86 PASS, 0 FAIL,
+`GATES DONE`).
+
+The target is < 20 % of the xc7z020 (≈ 10,640 LUT / 21,280 FF / 28 BRAM). The one-engine top is now measured, and it
+is still 4.6 × the LUT target and 7 × the BRAM target. Where the BRAM goes (not yet split by instance in this top):
+
+- `tile_bank16` at `NT = 1024`, `TAW = 10`: ≈ 89 BRAM (§5.172 measured this block alone at 88 LUT / 3 FF / 89 BRAM);
+  the five flat copies and the sixteen bank copies each double when NT doubles.
+- the record buffer `rec_mem` in `engine_top`: 2^14 words × 64 bits = 1 Mbit ≈ 30 BRAM.
+- the accumulator store in the one engine (2,048 words), `ans_store` (11), `grad_window` (9), the bias store (1,024
+  words) and the rest.
+
+The LUT growth over `train_top` (23,875) is the streaming shell (the old `fwd_top` front end: axil_regs, desc_ram,
+run_sel, axis_block_asm, out_stream, bias store, out_path, collector, enc_block, bridge, layer_seq) plus NT=1024.
+
+What the next step of the area fight therefore is, in order of size:
+1. **NT 1024 → 256** by phase streaming (the store holds one reduction's window, fed by `tile_stream_in`). The shell's
+   block addresses fit in 256 tiles (4,096 blocks = the old `tile_mem_bank4` size), so NT = 256 keeps both address
+   forms; this removes ≈ 60–70 BRAM from the store.
+2. **the record buffer outside the fabric** (DDR, ADR-049) — removes ≈ 30 BRAM.
+3. the streaming shell's LUT (about 8,000) and the training mechanisms' LUT (`grad_rec` ×2, `dz_chain`, `train_seq`).
