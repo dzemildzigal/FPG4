@@ -128,7 +128,7 @@ module stage_seq
     logic [15:0] fd_row_tile;
     logic [3:0]  fd_row_bank;
     logic        fd_row_en;
-    logic        col_en, quad_en;
+    // the feeder ports are not used by the walker (fault 165: tie every unused input, an unconnected port is z)
     logic [15:0] col_tile, quad_tile;
     logic [3:0]  col_nib, quad_bank[LANES];
     payload_t    col_block[BLOCK], quad_vec[LANES][BLOCK];
@@ -201,15 +201,15 @@ module stage_seq
     // per image, and that is exactly what the rectifier needs.
     assign mk_bits  = row_msk;
 
-    tile_bank16 #(.NT(NT), .TAW(TAW)) u_store (
+    tile_bank16 #(.NT(NT), .TAW(TAW), .FEEDER(1'b0)) u_store (
         .clk(clk), .clr(clr),
         .wr_en(tw_en), .wr_tile(tw_tile), .wr_bank(tw_bank), .wr_block(tw_block), .wr_msk(tw_msk),
         .sc_en(tw_sc_en), .sc_tile(tw_tile), .sc_bank(4'(tw_bank)), .sc_code(tw_sc),
         .row_en(row_en), .row_tile(TAW'(row_tile)), .row_bank(row_bank),
         .row_block(row_block), .row_scale(row_scale), .row_msk(row_msk), .row_valid(row_valid),
-        .col_en(col_en), .col_tile(TAW'(col_tile)), .col_nib(col_nib),
+        .col_en(1'b0), .col_tile('0), .col_nib('0),
         .col_block(col_block), .col_scale(col_scale), .col_valid(col_valid),
-        .quad_en(quad_en), .quad_tile(TAW'(quad_tile)), .quad_bank(quad_bank),
+        .quad_en(1'b0), .quad_tile('0), .quad_bank('{4'd0, 4'd0, 4'd0, 4'd0}),
         .quad_vec(quad_vec), .quad_scale(quad_scale), .quad_valid(quad_valid),
         // THE JOIN: the walker reads the store five blocks at a time through this port.
         .fl_en(fs_rd_en), .fl_addr_a((TAW+4)'(fs_rd_a)),

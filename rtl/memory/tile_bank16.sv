@@ -33,6 +33,7 @@ module tile_bank16
   import fpg4_pkg::*;
 #(
     parameter int unsigned NT  = 256,     // how many tiles the store holds, power of two for a clean address
+    parameter bit          FEEDER = 1'b1,   // the old feeder bank ports (row payload, col, quad); the walker does not use them
     parameter int unsigned TAW = 8        // the tile address width, log2 of NT
 )(
     input  logic                    clk,
@@ -219,7 +220,7 @@ module tile_bank16
     always_ff @(posedge clk) begin
         if (wr_en) begin
             // ONE WORD, ONE WRITE, ONE BANK ENABLED.
-            case (wr_bank)
+            if (FEEDER) case (wr_bank)
                 4'd0: begin bkc0[wr_tile] <= flat_pack; bkr0[wr_tile] <= flat_pack; bkq0[wr_tile] <= flat_pack; end
                 4'd1: begin bkc1[wr_tile] <= flat_pack; bkr1[wr_tile] <= flat_pack; bkq1[wr_tile] <= flat_pack; end
                 4'd2: begin bkc2[wr_tile] <= flat_pack; bkr2[wr_tile] <= flat_pack; bkq2[wr_tile] <= flat_pack; end
@@ -286,6 +287,7 @@ module tile_bank16
             quad_v_q <= quad_en;
             if (row_en) begin
                 row_bank_q <= row_bank;
+                if (FEEDER) begin
                 case (row_bank)
                     4'd0: row_word_q <= bkr0[row_tile];
                     4'd1: row_word_q <= bkr1[row_tile];
@@ -305,8 +307,10 @@ module tile_bank16
                     default: row_word_q <= bkr15[row_tile];
                 endcase
                 row_sc_q <= scm0[row_tile];
+                end
                 row_msk_q <= msk_mem[int'(row_tile)*16 + int'(row_bank)];
             end
+            if (FEEDER) begin
             if (col_en) begin
                 col_nib_q <= col_nib;
                 col_sc_q <= scm0[col_tile];
@@ -347,15 +351,22 @@ module tile_bank16
                 q_q[14] <= bkq14[quad_tile];
                 q_q[15] <= bkq15[quad_tile];
             end
+            end // FEEDER
         end
     end
 
     // ------------------------------------------------------------------ unpack the records onto the ports
     always_comb begin
+        if (!FEEDER) begin
+            for (int i = 0; i < BLOCK; i++) row_block[i] = '0;
+            for (int b = 0; b < BLOCK; b++) col_block[b] = '0;
+            for (int l = 0; l < 4; l++) for (int i = 0; i < BLOCK; i++) quad_vec[l][i] = '0;
+        end else begin
         for (int i = 0; i < BLOCK; i++) row_block[i]  = row_word_q[i*PW +: PW];
         for (int b = 0; b < BLOCK; b++) col_block[b]  = col_w_q[b][int'(col_nib_q)*PW +: PW];
         for (int l = 0; l < 4; l++)
             for (int i = 0; i < BLOCK; i++) quad_vec[l][i] = q_q[quad_bank_q[l]][i*PW +: PW];
+        end
     end
 
     assign row_scale = row_sc_q;
