@@ -9834,3 +9834,20 @@ swap walk use its own path.
 1. NT from phase streaming: the store holds one reduction's operands, streamed in by `tile_stream_in`; then NT ~ 250
    and five copies = 5 x 8 = 40 BRAM; with the 4-bank word for the plain/tiled walk, 20 BRAM.
 2. Fix `TAW=10`/`NT=512` (address space larger than the array) at the same time.
+
+## 5.175 HOW A HUGE MLP STREAMS; TRAINING STATUS, 2026-12-09
+
+A layer (M x K) . (K x N) is an output grid of (M/16) x (N/16) tiles; for each output tile the engine reduces over
+K/16 input tiles (A tile x W tile), accumulating in `acc_store`. Tiles stream from DDR per reduction step; the window
+holds one reduction's tiles. The window size does not depend on layer width: a 4096-wide layer uses the same engine and
+the same window as a 64-wide one and merely streams more tiles. Activations per layer live in DDR ping-pong buffers;
+state records live in DDR per ADR-049. Arithmetic intensity of a 16x16x16 tile multiply is 4096 MAC per 128 bytes = 32
+MAC/byte, above the 7020's DDR bandwidth -> the wide layer stays compute-bound.
+
+STATUS. Inference: on silicon (120,000/120,000 logits exact, 96.73 %, 87,311 img/s, WNS +0.533). Training: simulation
+only - `stage_seq` dW/dA bit-exact, `train_top` 2 layers with the optimizer in reference order, `mixed_top` one step
+from an AXI write (61,826 clocks), 83 benches green, synthesis 23,875 LUT / 25,476 FF / 133 BRAM. NOT on silicon: no
+BD entry, no bitstream, no DDR state path, no host driver; `rec_mem` in `mixed_top` is a simulation host window.
+
+OPEN FAULT: `train_top` defaults `NT=512` with `TAW=10` (address space 1024, array 512). Benches use NT=1024/TAW=10
+and are consistent. Decide NT with phase streaming and then set TAW = log2(NT).
