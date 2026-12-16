@@ -9808,3 +9808,29 @@ touches the flat port of `tile_bank16` and `forward_seq`'s address expression. T
 - store copies: 75 BRAM at NT=512 (5 x 15), mask 4, scales small. With the lane-word packing 75 -> 30.
 - `NT=512` cannot hold a real 784-wide layer: A 392 + W 196 + Z 32 + dZ 32 = **652 tiles**; `train_step` gives
   `TAW=10` (1024 addresses) with `NT=512` (512 words). Board integration needs phase streaming and one consistent size.
+
+## 5.174 THE 256-BIT LANE WORD DOES NOT HOLD FOR EVERY WALK, 2026-12-09
+
+Checked the premise of 5.173 against `forward_seq.sv`:
+
+- **2-D tiled form (`st_mode`)**: `rd_addr_w[k] = wc_base_r + ((n0+k)>>4)*w_grp_st + ((n0+k)&15) + kb*w_blk_st`.
+  n0 steps by 4 from 0, so n0 is always a multiple of 4 and 0..15 stays inside one group: **four consecutive banks,
+  aligned to four**. One 256-bit word would serve all four lanes. TRUE.
+- **1-D form, no swap**: `rd_addr_w[k] = w_row + n0 + k` — also four consecutive addresses. TRUE.
+- **1-D form with swap (`w_swap`)**: `rd_addr_w[k] = w_row + n_off + k*w_nst_q` — the lanes step by `w_nst_q`, NOT by
+  one. Four different tiles/banks, not one 4-bank group. **FALSE.** `tb_bwd_walk` exercises this path.
+
+So a 4-bank word serves `st_mode` and plain forward, but not the swap walk; and the write side is partial: one bank
+record per clock with no backpressure, so a 256-bit word needs an accumulator whose order guarantee the encoder does
+not state (the stream does: banks ascending 0..15).
+
+**Consequence:** the lane-word packing is NOT a drop-in and it would trade generality for BRAM. To keep the engine
+general the store must serve arbitrary bank sets — either keep the five 64-bit copies and get the BRAM from NT (phase
+streaming), or make the encoder/stream emit whole 4-bank words (both writers in the same ascending order) and let the
+swap walk use its own path.
+
+### Next concretely
+
+1. NT from phase streaming: the store holds one reduction's operands, streamed in by `tile_stream_in`; then NT ~ 250
+   and five copies = 5 x 8 = 40 BRAM; with the 4-bank word for the plain/tiled walk, 20 BRAM.
+2. Fix `TAW=10`/`NT=512` (address space larger than the array) at the same time.
