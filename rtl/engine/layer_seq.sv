@@ -87,6 +87,14 @@ module layer_seq
     logic [7:0]         nx_stall;
 
     logic        sel_q;
+    // THE PICKED CONTEXT IS A REGISTER, NOT A COMPARISON IN FRONT OF THE WHOLE DATAPATH. `pick` compared the two
+    // sixteen-bit image counters combinationally; that comparison was the head of the worst path of build 4
+    // (`u_layers/im_reg -> scale_q`, 14 levels, -1.170 ns), because `slot = ack ? pick : sel_q` then chose the per-run
+    // fields and they fed the collector and the encoder in the same clock. The comparison moves into the next-state
+    // block: `pick_q` is computed from `nx_st` and `nx_im` and updates with them, so it always equals the rule's
+    // answer for the CURRENT state (reset: both idle, the rule answers one) and `slot` is a two-to-one mux.
+    logic        pick_q;
+    logic        nx_pick;
     logic        adv_slot_q;
     logic        started_q;
     logic        img_adv_q;
@@ -107,8 +115,6 @@ module layer_seq
     wire w1 = (st[1] == S_RUN);
     // OLDEST IMAGE FIRST, AND THE TIE GOES TO CONTEXT ZERO. The smaller image number runs, which keeps every image's
     // layers together and therefore keeps the encoder's single block buffer deep enough.
-    wire pick_a   = w0 && (!w1 || (im[0] <= im[1]));
-    wire pick     = pick_a ? 1'b0 : 1'b1;
     wire any_want = w0 || w1;
 
     // NO CONTEXT OFFERS WHILE ANOTHER ONE HAS A RUN IN FLIGHT OR IS STILL DRAINING. This is S2a's serialisation and the
@@ -124,11 +130,11 @@ module layer_seq
     // context that was merely OFFERING: measured in `tb_board_path`, the run of layer two started with `mlayer` two and
     // its walk one clock later read layer nought, and `e_last` was nought at every walk, so only one image's answers
     // ever reached the stream. `want` is the term: with no offer the address is the run's own.
-    assign layer     = want ? lyr[pick] : lyr[sel_q];
-    assign img       = want ? im[pick]  : im[sel_q];
+    assign layer     = want ? lyr[pick_q] : lyr[sel_q];
+    assign img       = want ? im[pick_q]  : im[sel_q];
     // THE RUN IN FLIGHT BELONGS TO THE CONTEXT THE ACK TOOK, so the engine's live fields must name that one and not the
     // one being offered. `ack` is one clock wide and `want` is high on that clock, so `pick` is valid there.
-    assign slot      = ack ? pick : sel_q;
+    assign slot      = ack ? pick_q : sel_q;
     assign img_adv   = img_adv_q;
     assign adv_slot  = adv_slot_q;
     assign stall     = stall_q;
@@ -166,7 +172,7 @@ module layer_seq
                 case (st[i])
                     S_IDLE: ;
                     S_RUN: begin
-                        if (ack && (pick == ((i == 0) ? 1'b0 : 1'b1))) begin
+                        if (ack && (pick_q == ((i == 0) ? 1'b0 : 1'b1))) begin
                             nx_st[i] = S_WALK;
                             nx_sel   = (i == 0) ? 1'b0 : 1'b1;
                         end
@@ -214,6 +220,10 @@ module layer_seq
 
             if (nx_started && (nx_st[0] == S_IDLE) && (nx_st[1] == S_IDLE)) nx_done = 1'b1;
         end
+        // The pick rule on the NEXT state. `st`/`im`/`pick_q` all load on the same edge, so this q equals the rule
+        // applied to the state it sits beside.
+        nx_pick = ((nx_st[0] == S_RUN) &&
+                   (!(nx_st[1] == S_RUN) || (nx_im[0] <= nx_im[1]))) ? 1'b0 : 1'b1;
     end
 
     always_ff @(posedge clk) begin
@@ -224,6 +234,7 @@ module layer_seq
                 im[i]  <= '0;
             end
             sel_q      <= 1'b0;
+            pick_q     <= 1'b1;
             adv_slot_q <= 1'b0;
             started_q  <= 1'b0;
             img_adv_q  <= 1'b0;
@@ -238,6 +249,7 @@ module layer_seq
                 im[i]  <= nx_im[i];
             end
             sel_q      <= nx_sel;
+            pick_q     <= nx_pick;
             adv_slot_q <= nx_adv_slot;
             started_q  <= nx_started;
             img_adv_q  <= nx_adv;
