@@ -234,6 +234,10 @@ module train_step
         .n_img(n_img[lay]), .n_feat(n_feat[lay]), .n_cls(n_cls[lay]),
         .nb_a(nb_a[lay]), .ng_a(ng_a[lay]), .ng_w(ng_w[lay]),
         .base_a(base_a[lay]), .base_z(base_z[lay]), .base_w(base_w[lay]),
+        // the forward mode is the top's own path; the training step runs the gradient stages only
+        .fwd_mode(1'b0), .fwd_kb('0), .fwd_n('0), .fwd_m('0), .fwd_ac_base('0), .fwd_wc_base('0), .fwd_p('0),
+        .blk_we(1'b0), .blk_addr('0), .blk_data('{default:'0}), .blk_scale('0), .blk_msk('0),
+        .fw_take(), .fw_acc(),
         .busy(ss_busy), .done(ss_done),
         .win_req(win_req), .win_sel(win_sel), .win_ack(win_ack),
         .wn_wr_en(wn_wr_en), .wn_wr_blk(wn_wr_blk), .wn_wr_img(wn_wr_img), .wn_wr_pos(wn_wr_pos), .wn_wr_val(wn_wr_val),

@@ -52,6 +52,20 @@ module stage_seq
     output logic                      busy,
     output logic                      done,
 
+    // THE FORWARD PASS: one walk with the 1-D blocking (`st_mode = 0`), the same walker the gradients use.
+    // The parent loads 1-D blocks into the store and drains the answers; no encoder, no window.
+    input  logic                      fwd_mode,
+    input  logic [7:0]                fwd_kb, fwd_n, fwd_m,
+    input  logic [TAW+3:0]            fwd_ac_base, fwd_wc_base,
+    input  logic signed [8:0]         fwd_p,
+    input  logic                      blk_we,
+    input  logic [TAW+3:0]            blk_addr,
+    input  payload_t                  blk_data[BLOCK],
+    input  scale_t                    blk_scale,
+    input  logic [BLOCK-1:0]          blk_msk,
+    output logic                      fw_take,
+    output logic signed [GW-1:0]      fw_acc[LANES],
+
     // THE WINDOW HANDOFF
     output logic                      win_req,
     output logic [1:0]                win_sel,
@@ -93,7 +107,7 @@ module stage_seq
 );
 
     // ------------------------------------------------------------------ declarations precede use
-    typedef enum logic [4:0] {S_IDLE, S_ASK_A, S_ENC_A, S_ENC_A_W,
+    typedef enum logic [4:0] {S_IDLE, S_FWD, S_FWD_W, S_FWD_D, S_ASK_A, S_ENC_A, S_ENC_A_W,
                               S_ASK_Z, S_ENC_Z, S_ENC_Z_W,
                               S_ASK_W, S_ENC_W, S_ENC_W_W,
                               S_ENC_Z2, S_ENC_Z2_W,
@@ -162,7 +176,7 @@ module stage_seq
     logic [FAW-1:0]       dr_word, dr_last_word;
     logic [7:0]           dr_m, dr_n0, dr_rows, dr_cols;
 
-    logic        mode_w, busy_seen;
+    logic        mode_w, busy_seen, fwd_mode_q;
     logic [31:0] clk_q;
     logic [31:0] t_a, t_z, t_w;
 
@@ -201,10 +215,36 @@ module stage_seq
     // per image, and that is exactly what the rectifier needs.
     assign mk_bits  = row_msk;
 
+    // ONE WRITE PORT, TWO WRITERS BY PHASE: the encoder during a gradient stage, the parent's block loader during a
+    // forward pass. They never overlap: a forward run does not start the encoder.
+    logic             st_wr_en;
+    logic [TAW-1:0]   st_wr_tile;
+    logic [3:0]       st_wr_bank;
+    payload_t         st_wr_block[BLOCK];
+    logic [BLOCK-1:0] st_wr_msk;
+    scale_t           st_wr_scale;
+    always_comb begin
+        if (blk_we) begin
+            st_wr_en    = 1'b1;
+            st_wr_tile  = blk_addr[TAW+3:4];
+            st_wr_bank  = blk_addr[3:0];
+            st_wr_block = blk_data;
+            st_wr_msk   = blk_msk;
+            st_wr_scale = blk_scale;
+        end else begin
+            st_wr_en    = tw_en;
+            st_wr_tile  = tw_tile;
+            st_wr_bank  = tw_bank;
+            st_wr_block = tw_block;
+            st_wr_msk   = tw_msk;
+            st_wr_scale = tw_sc;
+        end
+    end
+
     tile_bank16 #(.NT(NT), .TAW(TAW), .FEEDER(1'b0)) u_store (
         .clk(clk), .clr(clr),
-        .wr_en(tw_en), .wr_tile(tw_tile), .wr_bank(tw_bank), .wr_block(tw_block), .wr_msk(tw_msk),
-        .wr_scale(tw_sc),
+        .wr_en(st_wr_en), .wr_tile(st_wr_tile), .wr_bank(st_wr_bank), .wr_block(st_wr_block), .wr_msk(st_wr_msk),
+        .wr_scale(st_wr_scale),
         .row_en(row_en), .row_tile(TAW'(row_tile)), .row_bank(row_bank),
         .row_block(row_block), .row_scale(row_scale), .row_msk(row_msk), .row_valid(row_valid),
         .col_en(1'b0), .col_tile('0), .col_nib('0),
@@ -218,7 +258,12 @@ module stage_seq
 
     // ------------------------------------------------------------------ the walk's parameters
     always_comb begin
-        if (mode_w) begin
+        if (fwd_mode_q) begin
+            // THE FORWARD PASS: 1-D blocks of sixteen along K, the inference path's own addressing.
+            fs_p = fwd_p; dg_m = fwd_m; fs_n = fwd_n; fs_kb = fwd_kb;
+            fs_ac_base = FAW'(fwd_ac_base); fs_wc_base = FAW'(fwd_wc_base);
+            fs_ka = '0; fs_kw = '0;
+        end else if (mode_w) begin
             fs_p = p_g_dw; dg_m = 8'(n_feat); fs_n = 8'(n_cls);  fs_kb = 8'(nb_a);
             // dW[f][n] = sum over images of A[img][f] * dz[img][n]. The operand SHARED BY THE FOUR LANES is A, because
             // the four lanes differ in the CLASS and A does not depend on it; the per-lane operand is dz.
@@ -244,13 +289,13 @@ module stage_seq
         .clk(clk), .clr(clr), .start(fs_start),
         .kb_count(fs_kb), .n_count(fs_n), .m_count(dg_m),
         .ac_base(fs_ac_base), .wc_base(fs_wc_base),
-        .w_swap(!mode_w), .w_nst_in(FAW'(nb_a)),
+        .w_swap(fwd_mode_q ? 1'b0 : !mode_w), .w_nst_in(fwd_mode_q ? '0 : FAW'(nb_a)),
         // THE STRIDES ARE THE ENCODER'S OWN NUMBERING: `tile = base + image_block * n_groups + group`, bank = position.
         // So one step along the reduction is a whole row of tiles, `16 * n_groups` flat blocks, and one step along the
         // output elements is ONE flat block, because the group is the minor axis.
-        .st_mode(1'b1), .ac_blk_st(FAW'(16) * fs_ka), .ac_row_st('0),
-        .w_blk_st(FAW'(16) * fs_kw), .w_col_st(FAW'(1)),
-        .ac_grp_st(FAW'(16)), .w_grp_st(FAW'(16)),
+        .st_mode(!fwd_mode_q), .ac_blk_st(fwd_mode_q ? '0 : FAW'(16) * fs_ka), .ac_row_st('0),
+        .w_blk_st(fwd_mode_q ? '0 : FAW'(16) * fs_kw), .w_col_st(fwd_mode_q ? '0 : FAW'(1)),
+        .ac_grp_st(fwd_mode_q ? '0 : FAW'(16)), .w_grp_st(fwd_mode_q ? '0 : FAW'(16)),
         .acc_base('0), .p_exp(fs_p),
         .rd_en(fs_rd_en), .rd_addr_a(fs_rd_a), .rd_addr_w(fs_rd_w),
         .rd_block_a(fs_blk_a), .rd_scale_a(fs_sc_a),
@@ -274,8 +319,9 @@ module stage_seq
     // answer after it belonged to its neighbour (fault 191, the third time in this design).
     logic [7:0]        dr_m_q, dr_n0_q;
 
-    assign dw_take = dr_v && mode_w;
-    assign da_take = dr_v && !mode_w;
+    assign dw_take = dr_v && mode_w && !fwd_mode_q;
+    assign da_take = dr_v && !mode_w && !fwd_mode_q;
+    assign fw_take = dr_v && fwd_mode_q;
     assign dw_m    = {8'd0, dr_m_q};
     assign dw_n0   = {8'd0, dr_n0_q};
     assign da_m    = {8'd0, dr_m_q};
@@ -285,12 +331,13 @@ module stage_seq
         for (int l = 0; l < LANES; l++) begin
             dw_acc[l] = as_rdata[l];
             da_acc[l] = as_rdata[l];
+            fw_acc[l] = as_rdata[l];
         end
     end
 
     always_comb begin
-        dr_rows = mode_w ? 8'(n_feat) : 8'(n_img);
-        dr_cols = fs_n;
+        dr_rows = fwd_mode_q ? fwd_m : (mode_w ? 8'(n_feat) : 8'(n_img));
+        dr_cols = fwd_mode_q ? fwd_n : fs_n;
     end
 
     always_ff @(posedge clk) begin
@@ -371,6 +418,7 @@ module stage_seq
             dr_arm     <= 1'b0;
             dr_kick    <= 1'b0;
             dr_go      <= 1'b0;
+            fwd_mode_q <= 1'b0;
             t_a        <= '0;
             t_z        <= '0;
             t_w        <= '0;
@@ -379,7 +427,28 @@ module stage_seq
             fs_start  <= 1'b0;
             dr_start  <= 1'b0;
             case (st)
-                S_IDLE: if (start) begin rb_on <= 1'b0; enc_sel <= 2'd0; st <= S_ASK_A; end
+                S_IDLE: if (start) begin
+                    rb_on <= 1'b0; enc_sel <= 2'd0;
+                    fwd_mode_q <= fwd_mode;
+                    st <= fwd_mode ? S_FWD : S_ASK_A;
+                end
+
+                S_FWD: begin
+                    fs_start  <= 1'b1;
+                    dr_go     <= 1'b0;
+                    busy_seen <= 1'b0;
+                    st        <= S_FWD_W;
+                end
+                S_FWD_W: begin
+                    fs_start  <= 1'b0;
+                    busy_seen <= busy_seen || fs_busy;
+                    if (fs_done && (busy_seen || fs_busy)) st <= S_FWD_D;
+                end
+                S_FWD_D: begin
+                    dr_start <= !dr_on && !dr_start && !dr_go;
+                    if (dr_start) dr_go <= 1'b1;
+                    if (dr_go && dr_done && !dr_on) begin dr_go <= 1'b0; st <= S_DONE; end
+                end
 
                 S_ASK_A:   if (win_ack) st <= S_ENC_A;
                 S_ENC_A:   begin enc_sel <= 2'd0; enc_start <= 1'b1; busy_seen <= 1'b0; st <= S_ENC_A_W; end
