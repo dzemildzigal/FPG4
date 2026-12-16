@@ -1,5 +1,5 @@
 ﻿<?xml version="1.0" encoding="UTF-8" standalone="no" ?>
-<EDKSYSTEM EDWVERSION="1.2" TIMESTAMP="Sat Dec  5 22:53:35 2026" VIVADOVERSION="2024.1.2">
+<EDKSYSTEM EDWVERSION="1.2" TIMESTAMP="Wed Dec 16 14:30:09 2026" VIVADOVERSION="2024.1.2">
 
   <SYSTEMINFO ARCH="zynq" DEVICE="7z020" NAME="fwd" PACKAGE="clg400" SPEEDGRADE="-1"/>
 
@@ -858,7 +858,7 @@
         <PARAMETER NAME="C_SG_LENGTH_WIDTH" VALUE="23"/>
         <PARAMETER NAME="C_SG_USE_STSAPP_LENGTH" VALUE="0"/>
         <PARAMETER NAME="C_S_AXIS_S2MM_STS_TDATA_WIDTH" VALUE="32"/>
-        <PARAMETER NAME="C_S_AXIS_S2MM_TDATA_WIDTH" VALUE="32"/>
+        <PARAMETER NAME="C_S_AXIS_S2MM_TDATA_WIDTH" VALUE="64"/>
         <PARAMETER NAME="C_S_AXI_LITE_ADDR_WIDTH" VALUE="10"/>
         <PARAMETER NAME="C_S_AXI_LITE_DATA_WIDTH" VALUE="32"/>
         <PARAMETER NAME="Component_Name" VALUE="fwd_dma_0"/>
@@ -882,7 +882,7 @@
         <PARAMETER NAME="c_num_s2mm_channels" VALUE="1"/>
         <PARAMETER NAME="c_prmry_is_aclk_async" VALUE="0"/>
         <PARAMETER NAME="c_s2mm_burst_size" VALUE="16"/>
-        <PARAMETER NAME="c_s_axis_s2mm_tdata_width" VALUE="32"/>
+        <PARAMETER NAME="c_s_axis_s2mm_tdata_width" VALUE="64"/>
         <PARAMETER NAME="c_sg_include_stscntrl_strm" VALUE="0"/>
         <PARAMETER NAME="c_sg_length_width" VALUE="23"/>
         <PARAMETER NAME="c_sg_use_stsapp_length" VALUE="0"/>
@@ -1166,7 +1166,7 @@
             <CONNECTION INSTANCE="ic" PORT="M01_AXI_wvalid"/>
           </CONNECTIONS>
         </PORT>
-        <PORT DIR="I" LEFT="31" NAME="s_axis_s2mm_tdata" RIGHT="0" SIGIS="undef" SIGNAME="dma_s_axis_s2mm_tdata">
+        <PORT DIR="I" LEFT="63" NAME="s_axis_s2mm_tdata" RIGHT="0" SIGIS="undef" SIGNAME="dma_s_axis_s2mm_tdata">
           <CONNECTIONS>
             <CONNECTION INSTANCE="fwdtop" PORT="m_axis_result_tdata"/>
           </CONNECTIONS>
@@ -1371,7 +1371,7 @@
           <PARAMETER NAME="INSERT_VIP" VALUE="0"/>
           <PARAMETER NAME="LAYERED_METADATA" VALUE="undef"/>
           <PARAMETER NAME="PHASE" VALUE="0.0"/>
-          <PARAMETER NAME="TDATA_NUM_BYTES" VALUE="4"/>
+          <PARAMETER NAME="TDATA_NUM_BYTES" VALUE="8"/>
           <PARAMETER NAME="TDEST_WIDTH" VALUE="0"/>
           <PARAMETER NAME="TID_WIDTH" VALUE="0"/>
           <PARAMETER NAME="TUSER_WIDTH" VALUE="0"/>
@@ -1392,16 +1392,19 @@
         <PERIPHERAL INSTANCE="fwdtop"/>
       </PERIPHERALS>
     </MODULE>
-    <MODULE COREREVISION="1" FULLNAME="/fwdtop" HWVERSION="1.0" INSTANCE="fwdtop" IPTYPE="PERIPHERAL" IS_ENABLE="1" MODCLASS="PERIPHERAL" MODTYPE="fwd_top_bd" VLNV="xilinx.com:module_ref:fwd_top_bd:1.0">
+    <MODULE COREREVISION="1" FULLNAME="/fwdtop" HWVERSION="1.0" INSTANCE="fwdtop" IPTYPE="PERIPHERAL" IS_ENABLE="1" MODCLASS="PERIPHERAL" MODTYPE="engine_top_bd" VLNV="xilinx.com:module_ref:engine_top_bd:1.0">
       <DOCUMENTS/>
       <ADDRESSBLOCKS>
         <ADDRESSBLOCK ACCESS="" INTERFACE="s_axil" NAME="reg0" RANGE="0x1000" USAGE="register"/>
       </ADDRESSBLOCKS>
       <PARAMETERS>
-        <PARAMETER NAME="AW" VALUE="11"/>
-        <PARAMETER NAME="DEPTH" VALUE="2048"/>
+        <PARAMETER NAME="AW" VALUE="12"/>
         <PARAMETER NAME="LANES" VALUE="4"/>
-        <PARAMETER NAME="P_EXP" VALUE="40"/>
+        <PARAMETER NAME="NLAYER" VALUE="2"/>
+        <PARAMETER NAME="NLW" VALUE="1"/>
+        <PARAMETER NAME="PW" VALUE="7"/>
+        <PARAMETER NAME="RAW" VALUE="32"/>
+        <PARAMETER NAME="RECW" VALUE="12"/>
         <PARAMETER NAME="Component_Name" VALUE="fwd_fwdtop_0"/>
         <PARAMETER NAME="EDK_IPTYPE" VALUE="PERIPHERAL"/>
         <PARAMETER NAME="C_BASEADDR" VALUE="0x43C00000"/>
@@ -1420,7 +1423,7 @@
             <CONNECTION INSTANCE="gnd" PORT="dout"/>
           </CONNECTIONS>
         </PORT>
-        <PORT DIR="O" LEFT="31" NAME="m_axis_result_tdata" RIGHT="0" SIGIS="undef" SIGNAME="dma_s_axis_s2mm_tdata">
+        <PORT DIR="O" LEFT="63" NAME="m_axis_result_tdata" RIGHT="0" SIGIS="undef" SIGNAME="dma_s_axis_s2mm_tdata">
           <CONNECTIONS>
             <CONNECTION INSTANCE="dma" PORT="s_axis_s2mm_tdata"/>
           </CONNECTIONS>
@@ -1440,7 +1443,7 @@
             <CONNECTION INSTANCE="dma" PORT="s_axis_s2mm_tvalid"/>
           </CONNECTIONS>
         </PORT>
-        <PORT DIR="I" LEFT="7" NAME="s_axil_araddr" RIGHT="0" SIGIS="undef" SIGNAME="fwdtop_s_axil_araddr">
+        <PORT DIR="I" LEFT="11" NAME="s_axil_araddr" RIGHT="0" SIGIS="undef" SIGNAME="fwdtop_s_axil_araddr">
           <CONNECTIONS>
             <CONNECTION INSTANCE="ic" PORT="M00_AXI_araddr"/>
           </CONNECTIONS>
@@ -1460,7 +1463,7 @@
             <CONNECTION INSTANCE="ic" PORT="M00_AXI_arvalid"/>
           </CONNECTIONS>
         </PORT>
-        <PORT DIR="I" LEFT="7" NAME="s_axil_awaddr" RIGHT="0" SIGIS="undef" SIGNAME="fwdtop_s_axil_awaddr">
+        <PORT DIR="I" LEFT="11" NAME="s_axil_awaddr" RIGHT="0" SIGIS="undef" SIGNAME="fwdtop_s_axil_awaddr">
           <CONNECTIONS>
             <CONNECTION INSTANCE="ic" PORT="M00_AXI_awaddr"/>
           </CONNECTIONS>
@@ -1563,7 +1566,7 @@
       </PORTS>
       <BUSINTERFACES>
         <BUSINTERFACE BUSNAME="ic_M00_AXI" DATAWIDTH="32" NAME="s_axil" TYPE="SLAVE" VLNV="xilinx.com:interface:aximm:1.0">
-          <PARAMETER NAME="ADDR_WIDTH" VALUE="8"/>
+          <PARAMETER NAME="ADDR_WIDTH" VALUE="12"/>
           <PARAMETER NAME="ARUSER_WIDTH" VALUE="0"/>
           <PARAMETER NAME="AWUSER_WIDTH" VALUE="0"/>
           <PARAMETER NAME="BUSER_WIDTH" VALUE="0"/>
@@ -1649,7 +1652,7 @@
           <PARAMETER NAME="INSERT_VIP" VALUE="0"/>
           <PARAMETER NAME="LAYERED_METADATA" VALUE="undef"/>
           <PARAMETER NAME="PHASE" VALUE="0.0"/>
-          <PARAMETER NAME="TDATA_NUM_BYTES" VALUE="4"/>
+          <PARAMETER NAME="TDATA_NUM_BYTES" VALUE="8"/>
           <PARAMETER NAME="TDEST_WIDTH" VALUE="0"/>
           <PARAMETER NAME="TID_WIDTH" VALUE="0"/>
           <PARAMETER NAME="TUSER_WIDTH" VALUE="0"/>

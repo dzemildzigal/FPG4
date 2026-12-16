@@ -157,11 +157,17 @@ module grad_window
         end
     end
 
+    // THE ROW RESULT IS A ROW-MODE RESULT ONLY. `tr_v_q` is held until the next row request, so a column-mode read
+    // that came after any row-mode encode saw `tr_v_q` still one and took the stale row out of `tr_acc`: the first
+    // layer of the next step encoded ZEROS and the second layer repeated one record into all sixteen banks, while
+    // the memory held the right values (tb_engine_top, 2026-12-16: the zero step's transposed dZ encode left
+    // tr_v_q high and every column read after it answered the stale row). Gated by `tr_en`, the held row belongs to
+    // row mode only and column mode is `rdata_q` again.
     always_comb begin
         for (int m = 0; m < 16; m++)
-            col_vec[m] = tr_v_q ? tr_acc[m] : $signed(rdata_q[int'(m) * DW +: DW]);
+            col_vec[m] = (tr_v_q && tr_en) ? tr_acc[m] : $signed(rdata_q[int'(m) * DW +: DW]);
     end
 
-    assign col_valid = col_rd || tr_v_q;
+    assign col_valid = col_rd || (tr_v_q && tr_en);
 
 endmodule

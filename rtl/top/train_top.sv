@@ -182,6 +182,7 @@ module train_top
         .an_col_en(an_col_en), .an_col_blk(an_col_blk), .an_col_pos(an_col_pos),
         .an_col_vec(an_col_vec), .an_col_valid(an_col_valid),
         .mk_en(mk_en), .mk_tile(mk_tile), .mk_bank(mk_bank), .mk_bits(mk_bits), .mk_valid(mk_valid),
+        .row_block(row_block), .row_scale(row_scale), .row_msk(row_msk), .row_valid(row_valid),
         .dz_en(dz_en), .dz_img(dz_img), .dz_f0(dz_f0), .dz_v(dz_v),
         .dwr_en(dwr_en), .dwr_addr(dwr_addr), .dwr_data(dwr_data),
         .opt_start(opt_start), .opt_nblk(opt_nblk), .opt_P(opt_P), .opt_pg(opt_pg),

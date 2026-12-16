@@ -20,11 +20,13 @@ reads zero: that proves the record read-back path returns the bit pattern the fa
 with a non-zero pattern: the 24 gradient record words must equal the simulation bench's own numbers (printed here and
 compared against the golden list, which is written by tb_engine_top's run).
 """
+import ctypes
 import mmap
 import os
-import struct
 import sys
 import time
+
+from pynq import Overlay
 
 NL = 2
 NIMG = 16
@@ -48,12 +50,14 @@ WIN_ADDR, WIN_LO, WIN_HI, WIN_CNT = 0x31C, 0x320, 0x324, 0x328
 
 # GOLDEN_FROM_SIM is filled by the bench run: layer l, word k of the gradient field for the pattern step.
 GOLDEN = [
-    0x0384000000000384, 0x0000038400000000, 0x0000000003840000,
-    0x0384000000000384, 0x0000038400000000, 0x0000000003840000,
-    0x0384000000000384, 0x0000038400000000, 0x0000000003840000,
-    0x0384000000000384, 0x0000038400000000, 0x0000000003840000,
-    0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0,
+    0x0000007380000000, 0x00000000ff570000, 0xff900000000000f6,
+    0x0000ffae00000000, 0x0000000000de0000, 0x007b00000000ff54,
+    0x0000ff9400000000, 0x00000000ff780000, 0xff580000000000ca,
+    0x0000003900000000, 0x00000000ffda0000, 0x00e600000000ff4d,
+    0x0000006880000000, 0x00000000ff490000, 0xffbb0000000000d1,
+    0x0000ffd380000000, 0x0000000000d60000, 0x006200000000ff50,
+    0x0000ffbc00000000, 0x00000000ff940000, 0xff56000000000132,
+    0x0000001200000000, 0x00000000ffcf8000, 0x014200000000ff76,
 ]
 
 
@@ -62,24 +66,31 @@ def daddr(layer, field):
 
 
 def pattern_value(win_objs, pat):
-    """The same value the bench writes: pat + objs * 7 + 3, 40-bit signed."""
+    """The same value the bench writes: a position sensitive pattern with both signs, ((n*37 + 11) mod 23) - 11,
+    scaled by 2^20, plus pat. 40-bit two's complement."""
     if pat == 0:
         return 0
-    v = (pat + win_objs * 7 + 3) & 0xFFFFFFFFFF
-    return v
+    iv = (((win_objs * 37 + 11) % 23) - 11) * (1 << 34) + pat
+    return iv & 0xFFFFFFFFFF
 
 
 class Window:
     def __init__(self):
+        # THE BITSTREAM IS LOADED BEFORE THE WINDOW IS MAPPED, the way every board script here does it.
+        self.ol = Overlay("fwd.bit", download=True)
         self.fd = os.open("/dev/mem", os.O_RDWR | os.O_SYNC)
         self.pg = mmap.mmap(self.fd, 4096, mmap.MAP_SHARED, mmap.PROT_READ | mmap.PROT_WRITE,
                             offset=0x43C00000)
+        # SINGLE 32 BIT STORES, NOT `struct.pack_into`. Measured on the board: `struct.pack_into("<I", ...)` writes
+        # the four bytes one at a time, and each byte reaches the fabric as its own AXI-Lite write (five handshakes
+        # for one Python store; `dw_count` moved by five). A ctypes c_uint32 store is one 32-bit AXI-Lite write.
+        self.arr = (ctypes.c_uint32 * 1024).from_buffer(self.pg)
 
     def wr(self, off, v):
-        struct.pack_into("<I", self.pg, off, v & 0xFFFFFFFF)
+        self.arr[off >> 2] = v & 0xFFFFFFFF
 
     def rd(self, off):
-        return struct.unpack_from("<I", self.pg, off)[0]
+        return int(self.arr[off >> 2])
 
     def wr64(self, off_lo, off_hi, v):
         self.wr(off_lo, v & 0xFFFFFFFF)

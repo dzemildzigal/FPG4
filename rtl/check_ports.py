@@ -99,8 +99,8 @@ def norm(v):
 
 
 def check_wrapper(wrapper_path, inner_path):
-    """A WRAPPER THAT OVERRIDES A PARAMETER SILENTLY UNDOES THE INNER DEFAULT. `fwd_top_bd` kept AW 10 and DEPTH 1024
-    while `fwd_top` moved to 11 and 2048, so the built design had a memory of a thousand blocks while the ring was planned
+    """A WRAPPER THAT OVERRIDES A PARAMETER SILENTLY UNDOES THE INNER DEFAULT. The old `fwd_top_bd` kept AW 10 and DEPTH 1024
+    while its top moved to 11 and 2048, so the built design had a memory of a thousand blocks while the ring was planned
     for twenty four windows of forty nine blocks above block 784. The ring wrapped at block 1024, the twenty four window
     run wrote over the weights and over window zero, and every accumulator came back about twenty four times too large.
     Four windows end at block 979 and were correct, which is exactly how this hid. This compares the two parameter lists
@@ -119,7 +119,7 @@ def check_wrapper(wrapper_path, inner_path):
     return bad
 
 
-def check_sources(top="fwd_top_bd", script="bd_top.tcl"):
+def check_sources(top="engine_top_bd", script="bd_top.tcl"):
     """EVERY MODULE THE TOP MODULE NEEDS MUST BE NAMED IN THE BUILD SCRIPT, AND FORGETTING ONE IS SILENT UNTIL IT COSTS A
     BUILD. `tile_mem_bank5.sv` went into `gate.bat` and not into `bd_top.tcl`, so the gate was green and synthesis said
     `module 'tile_mem_bank5' not found` fifteen minutes later. This walks the instantiation tree from the top module and
@@ -188,14 +188,14 @@ def main(paths):
     for line in check_sources():
         print("SOURCE_CHECK FAIL: %s" % line)
         bad += 1
-    wrap = check_wrapper("top/fwd_top_bd.v", "top/fwd_top.sv")
+    wrap = check_wrapper("top/engine_top_bd.v", "top/engine_top.sv")
     if wrap:
         print("WRAPPER_CHECK FAIL, the pass through wrapper does not match its module")
         for line in wrap:
             print("   %s" % line)
         bad += 1
     else:
-        print("WRAPPER_CHECK PASS, fwd_top_bd carries every fwd_top parameter at the same default")
+        print("WRAPPER_CHECK PASS, engine_top_bd carries every engine_top parameter at the same default")
     return 1 if bad else 0
 
 

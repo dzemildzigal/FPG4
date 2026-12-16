@@ -124,15 +124,43 @@ module tb_engine_top
         logic [39:0] v;
         int vc;
         vc = 0;
-        for (int i = 0; i < 16; i++) begin
+        begin
+            int ws = win_objs;
+            $display("NOTE fill sel %0d layer %0d win_objs %0d", sel, dut.layer_q, win_objs);
+            for (int i = 0; i < 16; i++) begin
             // one address write per record: {blk = 0, img, pos = 0}
             axi_wr(12'h31C, 32'(i << 6));
             for (int p = 0; p < 16; p++) begin
-                v = (pat == 8'd0) ? 40'sd0 : 40'({32'd0, pat} + 40'(win_objs) * 40'd7 + 40'd3);
+                // A POSITION SENSITIVE PATTERN, with both signs: ((n*37 + 11) mod 23) - 11, scaled by 2^20.
+                // The first pattern (n*7 + 3, all positive) produced the same payload code in every slot and a
+                // uniform gradient (every element 900), so it could not see a window position written wrong.
+                longint iv;
+                iv = longint'((((win_objs * 37 + 11) % 23) - 11)) * 64'sd17179869184 + longint'(pat);
+                v = (pat == 8'd0) ? 40'sd0 : 40'(iv);
                 axi_wr(12'h320, v[31:0]);
                 axi_wr(12'h324, {24'd0, v[39:32]});
                 win_objs++;
                 vc++;
+            end
+            end
+            // the just-filled window: check four images of four positions
+            if (pat != 8'd0) begin
+                int badw = 0;
+                for (int ci = 0; ci < 4; ci++) begin
+                    for (int cp = 0; cp < 4; cp++) begin
+                        longint jv;
+                        logic [39:0] want, gotv;
+                        jv = longint'(((( (ws + ci * 16 + cp) * 37 + 11) % 23) - 11)) * 64'sd17179869184 + 64'sd5;
+                        want = 40'(jv);
+                        gotv = 40'(dut.u_train.u_step.u_stage.u_win.mem[cp][ci*40 +: 40]);
+                        checks++;
+                        if (gotv !== want) begin
+                            badw++; fails++;
+                            if (badw <= 4) $display("FAIL: after fill at %0d: window img %0d pos %0d = %011h want %011h", ws, ci, cp, gotv, want);
+                        end
+                    end
+                end
+                if (badw != 0) $display("NOTE fill at %0d: %0d of 16 checked slots wrong", ws, badw);
             end
         end
         checks++;
@@ -302,6 +330,25 @@ module tb_engine_top
             $display("NOTE pattern step: %0d of %0d record words are non-zero", nz, 12 * NL);
         end
 
+        // ---- THE WINDOW MEMORY holds the last fill's values at their own (image, position) slots
+        begin
+            int bad = 0;
+            for (int i = 0; i < 4; i++) begin
+                for (int pp = 0; pp < 8; pp++) begin
+                    longint iv;
+                    logic [39:0] want, gotv;
+                    iv = longint'(((( (1792 + i * 16 + pp) * 37 + 11) % 23) - 11)) * 64'sd17179869184 + 64'sd5;
+                    want = 40'(iv);
+                    gotv = 40'(dut.u_train.u_step.u_stage.u_win.mem[pp][i*40 +: 40]);
+                    checks++;
+                    if (gotv !== want) begin
+                        bad++; fails++;
+                        if (bad <= 8) $display("FAIL: window mem img %0d pos %0d = %011h, want %011h", i, pp, gotv, want);
+                    end
+                end
+            end
+            $display("NOTE window memory: %0d of 32 slots wrong", bad);
+        end
         if (fails == 0)
             $display(" PASS: engine_top the training window on the ONE engine, %0d checks, 0 failures", checks);
         else
