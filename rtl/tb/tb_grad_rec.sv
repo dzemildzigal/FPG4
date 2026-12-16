@@ -49,7 +49,7 @@ module tb_grad_rec
     always_ff @(posedge clk) if (wr_en) begin mem[wr_addr] <= wr_data; wr_count <= wr_count + 1; end
 
     grad_rec #(.N(N), .GW(GW), .AW(AW), .LANES(4)) u_w (
-        .clk(clk), .clr(clr), .start(start), .base(base), .stride(stride), .nrec(nrec), .goff(goff),
+        .clk(clk), .clr(clr), .start(start), .stall(1'b0), .base(base), .stride(stride), .nrec(nrec), .goff(goff),
         .vld(vld), .lane_g(lane_g), .wr_en(wr_en), .wr_addr(wr_addr), .wr_data(wr_data),
         .dbg_rec(dbg_rec), .dbg_beat(dbg_beat), .ready(ready), .busy(busy), .done(done));
 

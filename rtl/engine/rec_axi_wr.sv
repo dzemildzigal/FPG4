@@ -65,6 +65,7 @@ module rec_axi_wr
     output logic               m_axi_bready,
 
     output logic               busy,
+    output logic               wr_stall,     // both buffers hold unsent records: the record writers pause
     output logic [31:0]        words,
     output logic [31:0]        bursts,
     output logic               ovf,           // sticky: a record arrived with both buffers full
@@ -243,8 +244,11 @@ module rec_axi_wr
     assign m_axi_wvalid   = (bst_q == B_W);
     assign m_axi_bready   = (bst_q == B_B);
 
-    assign busy   = (bst_q != B_IDLE) || (full_q != 2'b00) || (wcnt_q != 4'd0);
-    assign words  = words_q;
+    assign busy     = (bst_q != B_IDLE) || (full_q != 2'b00) || (wcnt_q != 4'd0);
+    // The writer slot is still full: the producer must not start the next record (mid-record the slot was free at
+    // word 0 and cannot become full under the writer, so this is only seen at a record boundary).
+    assign wr_stall = full_q[wsel_q];
+    assign words    = words_q;
     assign bursts = bursts_q;
 
 endmodule

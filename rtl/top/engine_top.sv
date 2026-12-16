@@ -536,6 +536,7 @@ module engine_top
     logic [31:0] rec_base_q;
     logic        go_trig;
     logic        rec_busy;
+    logic        rec_stall;
     logic [31:0] rec_words, rec_bursts;
     logic        rec_ovf, rec_berr;
 
@@ -639,7 +640,8 @@ module engine_top
         .m_axi_wdata(m_axi_rec_wdata), .m_axi_wstrb(m_axi_rec_wstrb), .m_axi_wlast(m_axi_rec_wlast),
         .m_axi_wvalid(m_axi_rec_wvalid), .m_axi_wready(m_axi_rec_wready),
         .m_axi_bresp(m_axi_rec_bresp), .m_axi_bvalid(m_axi_rec_bvalid), .m_axi_bready(m_axi_rec_bready),
-        .busy(rec_busy), .words(rec_words), .bursts(rec_bursts), .ovf(rec_ovf), .berr(rec_berr));
+        .busy(rec_busy), .wr_stall(rec_stall), .words(rec_words), .bursts(rec_bursts),
+        .ovf(rec_ovf), .berr(rec_berr));
 
     // ---- the read data of the training window, combinational from the accepted address
     always_comb begin
@@ -663,7 +665,7 @@ module engine_top
     // THE ONE ENGINE, WITH THE TRAINING MECHANISMS AND THE FORWARD PASS ON THE SAME INSTANCE.
     // The forward pass is driven by `fwd_shell` above; the training step by the host window (`go` / `h_mode`).
     train_top #(.NLAYER(NLAYER), .BLOCK(16), .LANES(LANES), .DW(40), .GW(48), .PW(PW), .NT(256), .TAW(TAW), .RAW(RAW)) u_train (
-        .clk(clk), .clr(clr), .start(go), .mode(h_mode),
+        .clk(clk), .clr(clr), .start(go), .mode(h_mode), .rec_stall(rec_stall),
         .fwd_start(sh_start), .fwd_kb(sh_kb), .fwd_n(sh_n), .fwd_m(sh_m),
         .fwd_ac_base((TAW+4)'(sh_ac_base)), .fwd_wc_base((TAW+4)'(sh_wc_base)), .fwd_p(sh_p_exp),
         .fwd_acc_base(sh_acc_base), .fwd_ext_rd(1'b1),

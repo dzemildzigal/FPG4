@@ -238,7 +238,7 @@ module fwd_engine
 
     train_top #(.NLAYER(2), .BLOCK(BLOCK), .LANES(LANES), .DW(40), .GW(48), .PW(7), .NT(256), .TAW(8), .NB(8), .NF(64), .RAW(32))
     u_train (
-        .clk(clk), .clr(clr), .start(1'b0), .mode(1'b0),
+        .clk(clk), .clr(clr), .start(1'b0), .mode(1'b0), .rec_stall(1'b0),
         .fwd_start(eng_start), .fwd_kb(eng_kb), .fwd_n(eng_n), .fwd_m(eng_m),
         .fwd_ac_base(14'(eng_ac_base)), .fwd_wc_base(14'(eng_wc_base)), .fwd_p(eng_p_exp),
         .fwd_acc_base(eng_acc_base), .fwd_ext_rd(1'b1),

@@ -76,7 +76,7 @@ module tb_grad_walk
     always_ff @(posedge clk) if (wr_en) mem[wr_addr] <= wr_data;
 
     grad_rec #(.N(16), .GW(GW), .AW(32), .LANES(LANES)) u_gr (
-        .clk(clk), .clr(clr), .start(g_start), .base(g_base), .stride(g_stride),
+        .clk(clk), .clr(clr), .start(g_start), .stall(1'b0), .base(g_base), .stride(g_stride),
         .nrec(g_nrec), .goff(g_goff), .vld(g_vld), .lane_g(lane_g),
         .wr_en(wr_en), .wr_addr(wr_addr), .wr_data(wr_data),
         .dbg_rec(dbg_rec), .dbg_beat(dbg_beat), .ready(g_ready), .busy(g_busy), .done(g_done));

@@ -40,7 +40,7 @@ module tb_rec_axi_wr;
     logic [1:0]  bresp;
     logic        bvalid, bready;
 
-    logic        busy, ovf, berr;
+    logic        busy, wr_stall, ovf, berr;
     logic [31:0] words, bursts;
 
     rec_axi_wr #(.AW(32), .NWORD(12), .AXI_AW(32)) dut (
@@ -52,7 +52,7 @@ module tb_rec_axi_wr;
         .m_axi_wdata(wdata), .m_axi_wstrb(wstrb), .m_axi_wlast(wlast), .m_axi_wvalid(wvalid),
         .m_axi_wready(wready),
         .m_axi_bresp(bresp), .m_axi_bvalid(bvalid), .m_axi_bready(bready),
-        .busy(busy), .words(words), .bursts(bursts), .ovf(ovf), .berr(berr));
+        .busy(busy), .wr_stall(wr_stall), .words(words), .bursts(bursts), .ovf(ovf), .berr(berr));
 
     // ------------------------------------------------------------------ the slave model
     typedef enum logic [1:0] {SL_IDLE, SL_W, SL_B} sl_e;
@@ -227,8 +227,10 @@ module tb_rec_axi_wr;
         send_record(7, 32'd64);
         repeat (4) @(negedge clk);
         chk("case4 ovf set", 64'(ovf), 64'd1);
+        chk("case4 stall set with both buffers full", 64'(wr_stall), 64'd1);
         aw_allow = 1'b1;
         wait_idle(400);
+        chk("case4 stall clears after drain", 64'(wr_stall), 64'd0);
         check_record(5, 32'h0000_3000);
         check_record(6, 32'h0000_3100);
         // record 7 must not have landed at 0x3200

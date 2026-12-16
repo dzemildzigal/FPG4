@@ -37,6 +37,7 @@ module train_step
     input  logic                     clk,
     input  logic                     clr,
     input  logic                     start,
+    input  logic                     rec_stall,       // the DDR record master's buffers are full: freeze both writers
 
     // ---- THE FORWARD PASS: the same engine, 1-D blocking (`st_mode = 0`). The parent loads 1-D blocks into the
     // store and drains the answers; the training step's own sequence is untouched when `fwd_start` is low.
@@ -326,7 +327,7 @@ module train_step
     // THE WEIGHT GRADIENT: one take is four values of one record, and the record is sixteen rows of one column.
     grad_rec #(.N(16), .GW(GW), .AW(RAW), .LANES(LANES)) u_dw (
         .clk(clk), .clr(clr),
-        .start(st == S_STAGE),
+        .start(st == S_STAGE), .stall(rec_stall),
         .base(rec_base[lay]), .stride(rec_stride[lay]), .nrec(nrec_w[lay]), .goff(goff_w),
         .vld(dw_fire), .lane_g(dw_lane_g),
         .wr_en(dw_wr_en), .wr_addr(dw_wr_addr), .wr_data(dw_wr_data),
@@ -335,7 +336,7 @@ module train_step
     // THE ACTIVATION GRADIENT: the same writer, its own record layout, and the answer window takes the same values.
     grad_rec #(.N(16), .GW(GW), .AW(RAW), .LANES(LANES)) u_da (
         .clk(clk), .clr(clr),
-        .start(st == S_STAGE),
+        .start(st == S_STAGE), .stall(rec_stall),
         .base(da_base_q), .stride(rec_stride[lay]),
         .nrec(nrec_a[lay]), .goff(goff_a),
         .vld(da_fire), .lane_g(da_lane_g),

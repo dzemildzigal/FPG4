@@ -78,7 +78,7 @@ module tb_step_layer
     logic [LANES*GW-1:0] lane_g = '0;
 
     grad_rec #(.N(16), .GW(GW), .AW(32), .LANES(LANES)) u_gr (
-        .clk(clk), .clr(clr), .start(g_start), .base(32'd0), .stride(32'(NWW)),
+        .clk(clk), .clr(clr), .start(g_start), .stall(1'b0), .base(32'd0), .stride(32'(NWW)),
         .nrec(o_nrec[15:0]), .goff(16'(WOFF_G/64)), .vld(g_vld), .lane_g(lane_g),
         .wr_en(g_wr), .wr_addr(g_addr), .wr_data(g_data),
         .dbg_rec(), .dbg_beat(), .ready(g_ready), .busy(), .done(g_done));

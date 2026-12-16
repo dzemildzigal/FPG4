@@ -32,6 +32,7 @@ module grad_rec
 
     // ONE TENSOR. Every count and address is latched when `start` arrives, so a run acts on its own numbers only.
     input  logic                 start,
+    input  logic                 stall,             // the DDR record master cannot take another record yet: freeze
     input  logic [AW-1:0]        base,              // the tensor's first record
     input  logic [AW-1:0]        stride,            // words from one record to the next
     input  logic [15:0]          nrec,              // blocks of sixteen values
@@ -75,7 +76,8 @@ module grad_rec
     assign busy     = (state_q != S_IDLE) && (state_q != S_DONE);
     // A CALLER MUST NOT PRESENT A BEAT THE BLOCK CANNOT TAKE. Twelve words go out between one record's last beat and the
     // next record's first, and a caller that presents during those clocks loses the beat and never knows.
-    assign ready    = (state_q == S_TAKE);
+    // While `stall` is high the block is frozen: no beat is taken and no word is written, and both hold their state.
+    assign ready    = (state_q == S_TAKE) && !stall;
 
     always_ff @(posedge clk) begin
         if (clr) begin
@@ -103,6 +105,10 @@ module grad_rec
                 rec_base_q <= base;
                 addr_q   <= base + AW'(goff);
                 state_q  <= (nrec == '0) ? S_DONE : S_TAKE;
+            end else if (stall && (state_q != S_IDLE) && (state_q != S_DONE)) begin
+                // FROZEN BY THE RECORD MASTER. Placed after the start clause and before every transition, so a
+                // stalled writer keeps its counters, its address and its place inside a record.
+                state_q <= state_q;
             end else unique case (state_q)
                 S_IDLE: begin
                     state_q <= S_IDLE;
@@ -143,7 +149,7 @@ module grad_rec
         end
     end
 
-    assign wr_en   = (state_q == S_WRITE);
+    assign wr_en   = (state_q == S_WRITE) && !stall;
     assign wr_addr = addr_q;
     assign wr_data = hold_q[wcnt_q*64 +: 64];
 

@@ -102,7 +102,7 @@ module tb_train_top
     train_top #(.NLAYER(NL), .BLOCK(BLOCK), .LANES(LANES), .DW(40), .GW(W), .NT(256), .TAW(8), .NB(8), .NF(NFEAT),
                 .PW(7), .RAW(32))
     dut (
-        .clk(clk), .clr(clr), .start(start), .mode(mode),
+        .clk(clk), .clr(clr), .start(start), .mode(mode), .rec_stall(1'b0),
         .fwd_start(1'b0), .fwd_kb('0), .fwd_n('0), .fwd_m('0), .fwd_ac_base('0), .fwd_wc_base('0), .fwd_p('0),
         .fwd_acc_base('0), .fwd_ext_rd(1'b0), .ext_rd_en(1'b0), .ext_rd_addr('0), .ext_rd_data(),
         .dbg_en(1'b0), .dbg_addr('0), .dbg_word(), .dbg_lane_valid(), .dbg_acc_we(), .dbg_acc_addr(),

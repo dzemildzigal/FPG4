@@ -38,6 +38,7 @@ module train_top
     input  logic                     clr,
     input  logic                     start,
     input  logic                     mode,            // one trains, nought leaves the pipeline idle
+    input  logic                     rec_stall,       // the DDR record master's buffers are full
 
     // ---- THE FORWARD PASS: the same engine, 1-D blocking. The parent loads blocks and drains the answers.
     input  logic                     fwd_start,
@@ -172,7 +173,7 @@ module train_top
     train_step #(.NLAYER(NLAYER), .BLOCK(BLOCK), .LANES(LANES), .DW(DW), .AW(6), .BAW(3), .GAW(2), .TAW(TAW),
                  .NT(NT), .GW(GW), .PW(PW), .RAW(RAW))
     u_step (
-        .clk(clk), .clr(clr), .start(start & mode),
+        .clk(clk), .clr(clr), .start(start & mode), .rec_stall(rec_stall),
         .fwd_start(fwd_start), .fwd_kb(fwd_kb), .fwd_n(fwd_n), .fwd_m(fwd_m),
         .fwd_ac_base(fwd_ac_base), .fwd_wc_base(fwd_wc_base), .fwd_p(fwd_p),
         .fwd_acc_base(fwd_acc_base), .fwd_ext_rd(fwd_ext_rd),
