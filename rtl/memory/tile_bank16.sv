@@ -208,22 +208,7 @@ module tile_bank16
     logic [BLOCK-1:0] msk_mem [0:NA-1];
     // ONE CODE PER BLOCK: sixteen codes per tile. Sixteen kbit at 1024 tiles, and it is the difference between a block
     // that carries its own scale and a block that borrows a tile's.
-    logic [SCALE_W-1:0] scm0 [0:NT-1];
-    logic [SCALE_W-1:0] scm1 [0:NT-1];
-    logic [SCALE_W-1:0] scm2 [0:NT-1];
-    logic [SCALE_W-1:0] scm3 [0:NT-1];
-    logic [SCALE_W-1:0] scm4 [0:NT-1];
-    logic [SCALE_W-1:0] scm5 [0:NT-1];
-    logic [SCALE_W-1:0] scm6 [0:NT-1];
-    logic [SCALE_W-1:0] scm7 [0:NT-1];
-    logic [SCALE_W-1:0] scm8 [0:NT-1];
-    logic [SCALE_W-1:0] scm9 [0:NT-1];
-    logic [SCALE_W-1:0] scm10 [0:NT-1];
-    logic [SCALE_W-1:0] scm11 [0:NT-1];
-    logic [SCALE_W-1:0] scm12 [0:NT-1];
-    logic [SCALE_W-1:0] scm13 [0:NT-1];
-    logic [SCALE_W-1:0] scm14 [0:NT-1];
-    logic [SCALE_W-1:0] scm15 [0:NT-1];   // ONE CODE PER (TILE, BANK): the encoder writes the tile's code to all sixteen, and the store keeps them apart
+    logic [SCALE_W-1:0] scm0 [0:NT-1];   // ONE CODE PER TILE: the block scale is a tile's code repeated over its 16 blocks (np.repeat(atc.T, BLOCK)); sixteen copies were duplicates
 
     logic [3:0]         col_nib_q;
     logic [SCALE_W-1:0] row_sc_q, col_sc_q, quad_sc_q;
@@ -268,21 +253,6 @@ module tile_bank16
             // a scale: measured, dW came back as a subset of the reference (17280 against 43200).
             // ONE CODE COVERS ALL SIXTEEN BANKS (`np.repeat(atc.T, BLOCK)`): the encoder writes it once per tile
             scm0[sc_tile] <= sc_code;
-            scm1[sc_tile] <= sc_code;
-            scm2[sc_tile] <= sc_code;
-            scm3[sc_tile] <= sc_code;
-            scm4[sc_tile] <= sc_code;
-            scm5[sc_tile] <= sc_code;
-            scm6[sc_tile] <= sc_code;
-            scm7[sc_tile] <= sc_code;
-            scm8[sc_tile] <= sc_code;
-            scm9[sc_tile] <= sc_code;
-            scm10[sc_tile] <= sc_code;
-            scm11[sc_tile] <= sc_code;
-            scm12[sc_tile] <= sc_code;
-            scm13[sc_tile] <= sc_code;
-            scm14[sc_tile] <= sc_code;
-            scm15[sc_tile] <= sc_code;
             // THE FLAT COPIES ARE ADDRESSED BY BLOCK, so a copy's scale for flat address `t*16 + b` is the tile's code for
             // bank `b`: the copy takes the write at the SAME bank its payload write will use.
             fs0[int'(sc_tile)] <= sc_code;
@@ -334,46 +304,12 @@ module tile_bank16
                     4'd14: row_word_q <= bkr14[row_tile];
                     default: row_word_q <= bkr15[row_tile];
                 endcase
-                case (row_bank)
-                    4'd0: row_sc_q <= scm0[row_tile];
-                    4'd1: row_sc_q <= scm1[row_tile];
-                    4'd2: row_sc_q <= scm2[row_tile];
-                    4'd3: row_sc_q <= scm3[row_tile];
-                    4'd4: row_sc_q <= scm4[row_tile];
-                    4'd5: row_sc_q <= scm5[row_tile];
-                    4'd6: row_sc_q <= scm6[row_tile];
-                    4'd7: row_sc_q <= scm7[row_tile];
-                    4'd8: row_sc_q <= scm8[row_tile];
-                    4'd9: row_sc_q <= scm9[row_tile];
-                    4'd10: row_sc_q <= scm10[row_tile];
-                    4'd11: row_sc_q <= scm11[row_tile];
-                    4'd12: row_sc_q <= scm12[row_tile];
-                    4'd13: row_sc_q <= scm13[row_tile];
-                    4'd14: row_sc_q <= scm14[row_tile];
-                    default: row_sc_q <= scm15[row_tile];
-                endcase
+                row_sc_q <= scm0[row_tile];
                 row_msk_q <= msk_mem[int'(row_tile)*16 + int'(row_bank)];
             end
             if (col_en) begin
                 col_nib_q <= col_nib;
-                case (col_nib)
-                    4'd0: col_sc_q <= scm0[col_tile];
-                    4'd1: col_sc_q <= scm1[col_tile];
-                    4'd2: col_sc_q <= scm2[col_tile];
-                    4'd3: col_sc_q <= scm3[col_tile];
-                    4'd4: col_sc_q <= scm4[col_tile];
-                    4'd5: col_sc_q <= scm5[col_tile];
-                    4'd6: col_sc_q <= scm6[col_tile];
-                    4'd7: col_sc_q <= scm7[col_tile];
-                    4'd8: col_sc_q <= scm8[col_tile];
-                    4'd9: col_sc_q <= scm9[col_tile];
-                    4'd10: col_sc_q <= scm10[col_tile];
-                    4'd11: col_sc_q <= scm11[col_tile];
-                    4'd12: col_sc_q <= scm12[col_tile];
-                    4'd13: col_sc_q <= scm13[col_tile];
-                    4'd14: col_sc_q <= scm14[col_tile];
-                    default: col_sc_q <= scm15[col_tile];
-                endcase
+                col_sc_q <= scm0[col_tile];
                 col_w_q[0] <= bkc0[col_tile];
                 col_w_q[1] <= bkc1[col_tile];
                 col_w_q[2] <= bkc2[col_tile];
@@ -393,24 +329,7 @@ module tile_bank16
             end
             if (quad_en) begin
                 for (int l = 0; l < 4; l++) quad_bank_q[l] <= quad_bank[l];
-                case (quad_bank[0])
-                    4'd0: quad_sc_q <= scm0[quad_tile];
-                    4'd1: quad_sc_q <= scm1[quad_tile];
-                    4'd2: quad_sc_q <= scm2[quad_tile];
-                    4'd3: quad_sc_q <= scm3[quad_tile];
-                    4'd4: quad_sc_q <= scm4[quad_tile];
-                    4'd5: quad_sc_q <= scm5[quad_tile];
-                    4'd6: quad_sc_q <= scm6[quad_tile];
-                    4'd7: quad_sc_q <= scm7[quad_tile];
-                    4'd8: quad_sc_q <= scm8[quad_tile];
-                    4'd9: quad_sc_q <= scm9[quad_tile];
-                    4'd10: quad_sc_q <= scm10[quad_tile];
-                    4'd11: quad_sc_q <= scm11[quad_tile];
-                    4'd12: quad_sc_q <= scm12[quad_tile];
-                    4'd13: quad_sc_q <= scm13[quad_tile];
-                    4'd14: quad_sc_q <= scm14[quad_tile];
-                    default: quad_sc_q <= scm15[quad_tile];
-                endcase
+                quad_sc_q <= scm0[quad_tile];
                 q_q[0] <= bkq0[quad_tile];
                 q_q[1] <= bkq1[quad_tile];
                 q_q[2] <= bkq2[quad_tile];
