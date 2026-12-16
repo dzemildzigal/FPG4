@@ -158,11 +158,19 @@ module train_step
 );
 
     // TWO BITS PER PHASE: nought idle, one the stage, two the rotation, three the optimizer.
-    typedef enum logic [3:0] {S_IDLE, S_STAGE, S_STAGE_W, S_ROT, S_ROT_W, S_NEXT, S_OPT, S_OPT_W, S_DONE} state_e;
+    // S_MUL COMPUTES `stride * nrec_w` FOR THE ACTIVATION WRITER'S BASE, sixteen clocks before each layer's stage.
+    // It used to be a combinational 32x16 multiply (`after_w`), which the block design's module-reference synthesis
+    // turned into a DSP48E1 and, under -max_dsp 0, into a LUT multiplier of about a thousand LUTs. Sixteen clocks
+    // against the stage's twenty-one thousand cost nothing.
+    typedef enum logic [3:0] {S_IDLE, S_MUL, S_STAGE, S_STAGE_W, S_ROT, S_ROT_W, S_NEXT, S_OPT, S_OPT_W, S_DONE} state_e;
     state_e st = S_IDLE;
 
     logic [3:0]  lay;              // the layer this step is on, counted DOWN from NLAYER-1
     logic [31:0] clk_q;
+
+    logic [RAW-1:0] mul_a, mul_acc, da_base_q;
+    logic [15:0]    mul_b;
+    logic [4:0]     mul_cnt;
 
     // ---- the stage sequencer
     logic        ss_busy, ss_done;
@@ -234,10 +242,8 @@ module train_step
     end
 
     // The activation gradient's record area begins after the weight gradient's, because one layer's weight part is
-    // `nrec_w` records of a fixed stride. This is ADR-049's layout in words.
-    function automatic [RAW-1:0] after_w(input [RAW-1:0] s, input [15:0] n);
-        after_w = s * RAW'(n);
-    endfunction
+    // `nrec_w` records of a fixed stride. This is ADR-049's layout in words. The product is `da_base_q`, computed by
+    // the S_MUL shift-add below.
 
     // THE PACING. `grad_rec` takes four values into 64-bit words, so it needs three clocks for every take the reduction
     // issues in one. The take is not dropped: the reduction is held while the writer for that stream is not ready, and the
@@ -306,7 +312,7 @@ module train_step
     grad_rec #(.N(16), .GW(GW), .AW(RAW), .LANES(LANES)) u_da (
         .clk(clk), .clr(clr),
         .start(st == S_STAGE),
-        .base(rec_base[lay] + after_w(rec_stride[lay], nrec_w[lay])), .stride(rec_stride[lay]),
+        .base(da_base_q), .stride(rec_stride[lay]),
         .nrec(nrec_a[lay]), .goff(goff_a),
         .vld(da_fire), .lane_g(da_lane_g),
         .wr_en(da_wr_en), .wr_addr(da_wr_addr), .wr_data(da_wr_data),
@@ -363,9 +369,29 @@ module train_step
         if (clr) begin
             st  <= S_IDLE;
             lay <= '0;              // the layer counter feeds STATUS: unreset it read X before the first step
+            mul_a <= '0; mul_b <= '0; mul_acc <= '0; mul_cnt <= '0; da_base_q <= '0;
         end else
             case (st)
-                S_IDLE:  if (start) begin lay <= 4'(NLAYER - 1); st <= S_STAGE; end
+                S_IDLE:  if (start) begin
+                    lay     <= 4'(NLAYER - 1);
+                    mul_a   <= rec_stride[NLAYER - 1];
+                    mul_b   <= nrec_w[NLAYER - 1];
+                    mul_acc <= '0;
+                    mul_cnt <= 5'd0;
+                    st      <= S_MUL;
+                end
+                // sixteen shift-add clocks; the last bit lands in the value latched at the end
+                S_MUL: begin
+                    if (mul_b[0]) mul_acc <= mul_acc + mul_a;
+                    mul_a <= mul_a << 1;
+                    mul_b <= {1'b0, mul_b[15:1]};
+                    if (mul_cnt == 5'd15) begin
+                        da_base_q <= rec_base[lay] + (mul_b[0] ? (mul_acc + mul_a) : mul_acc);
+                        st <= S_STAGE;
+                    end else begin
+                        mul_cnt <= mul_cnt + 5'd1;
+                    end
+                end
                 // THE STAGE IS DONE WHEN THE REDUCTION AND BOTH WRITERS ARE. A writer that is still flushing at take 1,024
                 // has records left, and a step that leaves them unwritten writes the next layer over the top of them.
                 S_STAGE: st <= S_STAGE_W;
@@ -376,7 +402,14 @@ module train_step
                 S_ROT:   st <= S_ROT_W;
                 S_ROT_W: if (ch_ok) st <= S_NEXT;
                 S_NEXT:  if (lay == 4'd0) st <= S_OPT;
-                         else begin lay <= lay - 4'd1; st <= S_STAGE; end
+                         else begin
+                             lay     <= lay - 4'd1;
+                             mul_a   <= rec_stride[lay - 4'd1];
+                             mul_b   <= nrec_w[lay - 4'd1];
+                             mul_acc <= '0;
+                             mul_cnt <= 5'd0;
+                             st      <= S_MUL;
+                         end
                 S_OPT:   st <= S_OPT_W;
                 S_OPT_W: if (ts_ok) st <= S_DONE;
                 S_DONE:  if (!start) st <= S_IDLE;

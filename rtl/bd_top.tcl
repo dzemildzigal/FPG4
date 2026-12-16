@@ -96,6 +96,14 @@ puts "STEP wrapper $wrapper"
 # ------------------------------------------------------------------ 5 the build
 set_property top fwd_wrapper [current_fileset]
 set_property STEPS.SYNTH_DESIGN.ARGS.MAX_DSP 0 [get_runs synth_1]
+# AND ON EVERY SYNTHESIS RUN THE BLOCK DESIGN CREATES. A module reference is synthesised as its own out-of-context IP
+# run (`fwd_fwdtop_0_synth_1`), and it does NOT inherit the top run's MAX_DSP: the first one-engine bitstream came
+# back with 16 DSP48E1 in forward_seq's 2-D address multiplies and WNS -1.94 ns through three cascaded DSPs, while
+# -max_dsp 0 sat on synth_1 only. Every run gets the rule, and the rule is checked in the routed report afterwards.
+foreach _r [get_runs -filter {IS_SYNTH == 1}] {
+    catch { set_property STEPS.SYNTH_DESIGN.ARGS.MAX_DSP 0 $_r }
+    puts "STEP max_dsp 0 on $_r"
+}
 
 # TWO LOAD CONTROLS, AND THEY EXIST BECAUSE FIVE BUILDS AT ONCE FROZE THIS MACHINE. Five Vivado runs at `-jobs 4` is
 # twenty jobs on eight cores, and the host stopped answering. Both default to the old behaviour so nothing changes

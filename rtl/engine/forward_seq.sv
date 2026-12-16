@@ -167,6 +167,19 @@ module forward_seq
     logic [AW-1:0]         w_nst_q;
     logic [AW-1:0]         n_off;
 
+    // THE 2-D ADDRESS MULTIPLIES ARE RUNNING BASES TOO. The tiled form is
+    //   ac  = ac_base + (m >> 4) * ac_grp_st + (m & 15) + kb * ac_blk_st
+    //   wc  = wc_base + (n0 >> 4) * w_grp_st + (n0 & 15 + k) + kb * w_blk_st
+    // (n0 is always a multiple of LANES, so n0 + k never crosses a sixteen boundary). Written as multiplies these
+    // inferred cascaded DSP48E1s in the block design's module-reference synthesis and measured minus 1.94 ns at
+    // 100 MHz, and under -max_dsp 0 they became a seventeen-level LUT multiply. Each product changes only when its
+    // counter changes, so each is a register stepped by its stride:
+    //   ac_grp  (m >> 4) * ac_grp_st   steps when m crosses 16
+    //   ac_kb   kb * ac_blk_st         steps with kb, zero on the wrap
+    //   w_grp   (n0 >> 4) * w_grp_st   steps when n0 crosses 16
+    //   w_kb    kb * w_blk_st          steps with kb, zero on the wrap
+    logic [AW-1:0]         ac_grp, ac_kb, w_grp, w_kb;
+
     // THE FIRE'S OWN RECORD, LATCHED IN THE CYCLE THE LANE TAKES THE BLOCK. Everything a bench has ever read from outside this
     // block has been the memory's output register, which moves on; these do not. They are internal on purpose: a debug port
     // would have to be tied off in four instantiations, and an unconnected port is `z` (fault 165).
@@ -247,7 +260,7 @@ module forward_seq
     // sixteen of them side by side, so `m >> 4` picks the GROUP of sixteen and `m & 15` picks the position inside the
     // tile's bank field; `kb` then steps a whole tile, because one tile's scale covers one block of sixteen along the
     // reduction axis for each of its sixteen elements.
-    wire [AW-1:0] ac_2d = ac_base_r + AW'(m >> 4) * ac_grp_st_q + AW'(m & 15) + AW'(kb) * ac_blk_st_q;
+    wire [AW-1:0] ac_2d = ac_base_r + ac_grp + AW'(m & 15) + ac_kb;
     assign rd_addr_a = st_mode_q ? ac_2d : (ac_row + AW'(kb));
 
     // ONE OUTPUT COLUMN IS `n_off` PLUS THE LANE'S OWN OFFSET. With the forward strides that is `n0 + k`; with the
@@ -257,8 +270,7 @@ module forward_seq
         for (int k = 0; k < LANES; k++) begin
             if (st_mode_q) begin
                 // the same 2-D form, with the output element `n0 + k` in place of the row
-                rd_addr_w[k] = wc_base_r + AW'((n0 + 8'(k)) >> 4) * w_grp_st_q
-                             + AW'((n0 + 8'(k)) & 15) + AW'(kb) * w_blk_st_q;
+                rd_addr_w[k] = wc_base_r + w_grp + AW'(n0 & 8'd15) + AW'(k) + w_kb;
             end else begin
                 rd_addr_w[k] = w_swap_q ? (w_row + n_off + AW'(k) * w_nst_q)
                                         : (w_row + AW'(n0) + AW'(k));
@@ -303,6 +315,10 @@ module forward_seq
             w_grp_st_q  <= AW'(1);
             ac_base_r   <= '0;
             wc_base_r   <= '0;
+            ac_grp    <= '0;
+            ac_kb     <= '0;
+            w_grp     <= '0;
+            w_kb      <= '0;
             n_off     <= '0;
             running   <= 1'b0;
             busy      <= 1'b0;
@@ -386,6 +402,10 @@ module forward_seq
                     w_grp_st_q  <= w_grp_st;
                     ac_base_r   <= ac_base;
                     wc_base_r   <= wc_base;
+                    ac_grp    <= '0;
+                    ac_kb     <= '0;
+                    w_grp     <= '0;
+                    w_kb      <= '0;
                     kb        <= 8'd0;
                     n0        <= 8'd0;
                     m         <= 8'd0;
@@ -404,6 +424,8 @@ module forward_seq
                 // used to wrap one index later, which is the clock this lever removes.
                 if ((kb + 8'd1) < kb_q) begin
                     kb    <= kb + 8'd1;
+                    ac_kb <= ac_kb + ac_blk_st_q;
+                    w_kb  <= w_kb  + w_blk_st_q;
                     // THE FORWARD STEP IS `n_q`, VERBATIM AS IT WAS; the swapped walk steps by one block.
                     // THE BLOCK STEP: the inference walk steps by a whole output row, the swapped walk by one, the
                     // tile store by sixteen.
@@ -411,9 +433,12 @@ module forward_seq
                            : (w_swap_q ? (w_row + AW'(1)) : (w_row + AW'(n_q)));
                 end else begin
                     kb    <= 8'd0;
+                    ac_kb <= '0;
+                    w_kb  <= '0;
                     w_row <= wc_q;
                     if ((n0 + 8'(LANES)) < n_q) begin
                         n0    <= n0 + 8'(LANES);
+                        if ((n0 & 8'd15) == 8'd12) w_grp <= w_grp + w_grp_st_q;
                         if (w_swap_q) n_off <= n_off + AW'(LANES) * w_nst_q;
                     end else begin
                         // THE COLUMN OFFSET WRAPS WITH THE COLUMN. `n_off` carries `n0 * w_nst` so the multiply stays out
@@ -421,8 +446,10 @@ module forward_seq
                         // the previous one, which is how `tb_fwd_engine` read 355 where the model says 39.
                         n0    <= 8'd0;
                         n_off <= '0;
+                        w_grp <= '0;
                         if ((m + 8'd1) < m_q) begin
                             m       <= m + 8'd1;
+                            if ((m & 8'd15) == 8'd15) ac_grp <= ac_grp + ac_grp_st_q;
                             ac_row  <= (st_mode_q ? (ac_row + ac_row_st_q) : (ac_row + AW'(kb_q)));
                             // THE SAME CLOCK AS `m`, SO THE TWO CANNOT DRIFT. `addr_c` samples them both before this
                             // edge, so the element being written uses the row it was computed in, not the next one.

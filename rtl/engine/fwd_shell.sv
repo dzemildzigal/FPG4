@@ -33,6 +33,10 @@ module fwd_shell
     // words covers 256 images of sixteen outputs. Tying it to the tile depth doubled it for nothing and cost 24 block
     // RAM tiles.
     parameter int unsigned ACC_DEPTH = 1024,
+    // THE BIAS STORE IS ITS OWN DEPTH. It only ever holds the bias words the host wrote (`bias3.txt` is 35 words; the
+    // widest layer of the 784-64-64-10 model has 16). 256 words = 1,024 bias values. Addresses above 255 wrap: the host
+    // must keep bias word addresses below 256. At ACC_DEPTH it cost 6 block RAM tiles for 35 used words.
+    parameter int unsigned BIAS_DEPTH = 256,
     // THE STRIDE OF ONE IMAGE'S REGION IN THE ACCUMULATOR STORE, and it is not `acc_words`. `acc_words` is the words the
     // LAST layer walks, which is twelve for the fixture, while layers zero and one each write sixteen: every layer of an
     // image writes from the image's own base. A region of `acc_words` therefore hands the next image addresses that this
@@ -613,7 +617,7 @@ module fwd_shell
     // plus minus plus minus pattern, which is one bias vector read one word to the right. A counter here would have fixed
     // this case and broken on the next one, because the address belongs to the read out: it is the only block that knows
     // where an image ends.
-    acc_store #(.AW(AW), .LANES(LANES), .DEPTH(ACC_DEPTH)) u_bias (
+    acc_store #(.AW(AW), .LANES(LANES), .DEPTH(BIAS_DEPTH)) u_bias (
         .clk(clk), .wr_en(bw_en), .wr_addr(bw_addr), .wr_data(bw_data), .rd_en(o_req),
         .rd_addr(o_addr_in + w_bias_base[slot]), .rd_data(bias_rd));
 

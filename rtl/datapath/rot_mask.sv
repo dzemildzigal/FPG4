@@ -38,7 +38,7 @@ module rot_mask
     input  logic                 start,
     input  logic [15:0]          f_base,       // the first feature of this block, a multiple of sixteen
     input  logic [15:0]          base_a,
-    input  logic [15:0]          ng_a,
+    input  logic [15:0]          img_off,      // (img_base >> 4) * ng_a, stepped by the caller: no multiply here
     // ONE IMAGE BLOCK AT A TIME. `ans_block16` holds sixteen images by sixteen features, so a run covers one block of
     // images and `img_base` says which: the mask tile and the output image both need the absolute image, and the answer
     // entries are the block's own sixteen.
@@ -141,7 +141,7 @@ module rot_mask
     // THE MASK OF FEATURE f SITS IN THE SAME TILE THE LANES READ THE ACTIVATION FROM: base + image block * tiles per block
     // + the group. It is the same number `dw_addr` computes, and it is computed once here.
     // ONE BLOCK IS SIXTEEN IMAGES BY SIXTEEN FEATURES, so this file walks the images of one block and nothing else.
-    assign mk_tile = 16'(base_a) + 16'(img_base >> 4) * 16'(ng_a) + 16'(f_base >> 4);
+    assign mk_tile = 16'(base_a) + 16'(img_off) + 16'(f_base >> 4);
 
     always_ff @(posedge clk) begin
         if (clr) begin

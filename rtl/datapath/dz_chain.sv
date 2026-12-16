@@ -70,6 +70,9 @@ module dz_chain
     // ------------------------------------------------------------------ the rotation block, one call per 16 by 16
     logic                 rm_start = 1'b0, rm_busy, rm_done;
     logic [15:0]          rm_img_base, rm_f_base;
+    // `blk_q * ng_a` as a running base: it steps by `ng_a` when the image block advances. A multiply here inferred a
+    // DSP48E1 in the block design's module-reference synthesis.
+    logic [15:0] blk_off_q;
     logic [15:0]          rm_groups;
 
     logic                 aw_row_en;
@@ -78,7 +81,7 @@ module dz_chain
 
     rot_mask #(.BLOCK(BLOCK), .LANES(LANES), .W(W), .OW(OW), .GW(GW)) u_rm (
         .clk(clk), .clr(clr), .start(rm_start),
-        .f_base(rm_f_base), .base_a(base_a), .ng_a(ng_a), .img_base(rm_img_base),
+        .f_base(rm_f_base), .base_a(base_a), .img_off(16'(blk_off_q)), .img_base(rm_img_base),
         .busy(rm_busy), .done(rm_done),
         .aw_en(1'b0), .aw_img(4'd0), .aw_f0(4'd0), .aw_v('{default: '0}),
         .aw_row_en(aw_row_en), .aw_row_f(aw_row_f), .aw_row_v(aw_row_v),
@@ -131,6 +134,7 @@ module dz_chain
             st         <= S_IDLE;
             blk_q      <= '0;
             fg_q       <= '0;
+            blk_off_q  <= '0;
             ntake      <= '0;
             rm_start   <= 1'b0;
             rm_img_base <= '0;
@@ -143,6 +147,7 @@ module dz_chain
                     if (start) begin
                         blk_q <= '0;
                         fg_q  <= '0;
+                        blk_off_q <= '0;
                         k_q   <= '0;
                         ntake <= '0;
                         st    <= S_LOAD;
@@ -169,7 +174,7 @@ module dz_chain
                         if (fg_q + 16'd1 >= ngrp) begin
                             fg_q <= '0;
                             if (blk_q + 16'd1 >= nb_img) st <= S_DONE;
-                            else begin blk_q <= blk_q + 16'd1; st <= S_LOAD; end
+                            else begin blk_q <= blk_q + 16'd1; blk_off_q <= blk_off_q + ng_a; st <= S_LOAD; end
                         end else begin
                             fg_q <= fg_q + 16'd1;
                             st   <= S_LOAD;

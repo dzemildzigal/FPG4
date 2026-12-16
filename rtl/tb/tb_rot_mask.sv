@@ -38,6 +38,7 @@ module tb_rot_mask
     // ---- the run
     logic start = 1'b0, busy, done;
     logic [15:0] f_base = 16'd0, base_a = 16'd0, ng_a = 16'd4, img_base = 16'd0;
+    wire [15:0] img_off = 16'(img_base >> 4) * 16'(ng_a);
 
     logic aw_en = 1'b0;
     logic [3:0] aw_img = '0, aw_f0 = '0;
@@ -117,7 +118,7 @@ module tb_rot_mask
     assign mk_valid = mk_valid_q;
 
     rot_mask #(.BLOCK(BLOCK), .LANES(LANES), .W(W), .OW(OW), .GW(GW)) dut (
-        .clk(clk), .clr(clr), .start(start), .f_base(f_base), .base_a(base_a), .ng_a(ng_a), .img_base(img_base),
+        .clk(clk), .clr(clr), .start(start), .f_base(f_base), .base_a(base_a), .img_off(img_off), .img_base(img_base),
         .busy(busy), .done(done),
         .aw_en(aw_en), .aw_img(aw_img), .aw_f0(aw_f0), .aw_v(aw_v),
         .aw_row_en(1'b0), .aw_row_f(4'd0), .aw_row_v('{default: '0}),
