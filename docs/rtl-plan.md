@@ -9851,3 +9851,19 @@ BD entry, no bitstream, no DDR state path, no host driver; `rec_mem` in `mixed_t
 
 OPEN FAULT: `train_top` defaults `NT=512` with `TAW=10` (address space 1024, array 512). Benches use NT=1024/TAW=10
 and are consistent. Decide NT with phase streaming and then set TAW = log2(NT).
+
+## 5.176 CORRECTION: TWO ADDRESS FORMS, ONE SWITCHED BY MODE, 2026-12-09
+
+§5.175 described the whole layer as a grid of 16x16 tiles. That is the BACKWARD/UPDATE form only. The engine has TWO
+address forms and muxes between them:
+
+- **FORWARD: 1-D blocks of sixteen elements.** Address `ac_base + m*kb_count + kb` (the forward expression, kept
+  verbatim in its branch). A block is sixteen consecutive payload codes with one scale code.
+- **BACKWARD AND UPDATE: 16x16 2-D tiles.** Address `base + (e>>4)*grp_st + (e&15) + kb*blk_st`. The tile is a
+  container of sixteen banks x sixteen positions; the walk reduces over the reduction axis with two strides.
+
+Both run on the SAME engine: the same four lanes, the same store, the same sequencer. The switch is ONE control bit
+(`st_mode` in `forward_seq`); the non-tiled expression sits unchanged in the other branch of the mux. A huge MLP
+therefore runs forward as a walk over 1-D blocks and backward/update as a walk over 2-D tiles — not "tiles" for
+everything. The window record shape (a bank record of sixteen codes) serves both because a 1-D block of sixteen is one
+record; the walk that selects WHICH records to pair is what mode changes.
