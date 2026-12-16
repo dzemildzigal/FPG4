@@ -10051,3 +10051,77 @@ The old shortcut (`awvalid & wvalid` same cycle) could not work on silicon.
   the five nets, segment at 0x43C00000 range 4K, validated, wrote back `rtl/fwd.bd` (`xilinx.com:module_ref:engine_top_bd:1.0`,
   ADDR_WIDTH 12, interface nets: ic/M00_AXI -> s_axil, dma/M_AXIS_MM2S -> s_axis, m_axis_result -> dma/S_AXIS_S2MM).
 - `syn_brk.tcl`: hierarchical synthesis of a top (`report_utilization -hierarchical`) for the next area map.
+
+## 5.181 BOARD BUILD 1 ON SILICON, THE FAULTS IT FOUND, AND THE SECOND AREA ROUND, 2026-12-16
+
+### First one-engine bitstream, deployed and run
+
+`bd_engine_top.tcl` rebuilt `fwdtop` from `engine_top_bd`; `bd_top.tcl` built the bitstream (`bitstream 1`, commit `e46a047`):
+placed 23,038 LUT / 19,825 FF / 77.5 BRAM, **16 DSP48E1** (a rule violation) and **WNS -1.938 ns**.
+
+On the board (`board/tr_run.py`, commit `e46a047` bitstream):
+- the inference register file answers: ID at 0x00 = 0x46504734; the descriptor table at aligned addresses reads back;
+- one training step from the host: 768 record words written per step (2 layers x 2 gradients x 16 records x 12 words),
+  the zero step reads 0 in every gradient word, the pattern step reads the same 24 words as the simulation, clock
+  counter 0x308 equals the fabric's counter; `WIN_CNT` reads 2x the fills because the host wrote with
+  `struct.pack_into("<I")` — **that is four byte stores on ARM, and each byte store reaches the fabric as its own
+  AXI-Lite write** (5 handshakes per Python store; a ctypes `c_uint32` store or PYNQ's MMIO write is ONE). The RTL
+  front end was correct; `board/tr_run.py` now uses ctypes. The board step still matched the simulation only because
+  the old bench pattern produced a uniform gradient (every element identical), which cannot see a wrong window
+  position: the bench pattern is now position sensitive (`((n*37+11) mod 23) - 11`, scaled by 2^34, both signs).
+
+### Bugs found by the position-sensitive bench and by the build
+
+1. **`grad_window`: the held row result leaked into column mode.** `tr_v_q` (the row sweep's held answer) is only
+   cleared by the next row request, so after the zero step's transposed dZ encode every column-mode encode read the
+   stale row out of `tr_acc`: the first layer of the next step encoded ZEROS and the second layer repeated one
+   record into all 16 banks (tb_engine_top: tile0 bank0 = bank1 = bank15; 24-word golden uniform). Fix:
+   `col_vec = (tr_v_q && tr_en) ? tr_acc : rdata_q`, `col_valid = col_rd || (tr_v_q && tr_en)`.
+2. **`tile_encode`: S_AMAX/S_COL accepted a held row without having requested it.** Entering S_COL on a phi=1 clock
+   (after S_WRITE) took the previous bank's held row. `reqed` (set on the phi=0 request clock, cleared on accept)
+   gates both states.
+3. **`grad_window`: a new row address was ignored while `tr_served` was set.** The encoder requests a new row every
+   two clocks in the amax pass with no quiet gap, so `tr_served` (cleared after two quiet clocks) blocked it. A
+   request whose (block, image) differs from the last served one now starts a sweep. Found when QU 16 -> 2 changed
+   the phi phase and tb_stage_seq's dA failed.
+4. **The block design's module-reference synthesis ignored `-max_dsp 0`.** `bd_top.tcl` set MAX_DSP 0 on `synth_1`
+   only; the module reference is synthesised as its own OOC IP run (`fwd_fwdtop_0_synth_1`) and came back with 16
+   DSP48E1. The worst path was `u_seq/st_mode_q` -> 3 cascaded DSP48E1 (7.955 ns logic) -> `u_store/fm1/ADDRBWRADDR`
+   (WNS -1.938 ns). `bd_top.tcl` now sets MAX_DSP 0 on every `IS_SYNTH` run.
+
+### The arithmetic multiplies removed (0 DSP in RTL, not only in the flow)
+
+1. `forward_seq` 2-D address multiplies `(m>>4)*ac_grp_st + kb*ac_blk_st` and `(n0>>4)*w_grp_st + kb*w_blk_st`
+   -> running bases `ac_grp, ac_kb, w_grp, w_kb` (step by the stride; zero on the wrap). `(n0+k)>>4 == n0>>4` and
+   `(n0+k)&15 == (n0&15)+k` because n0 is a multiple of LANES.
+2. `train_step.after_w = stride * nrec_w` (32x16) -> state `S_MUL`, a 16-clock shift-add; the dA writer base is
+   `da_base_q`. 32 clocks per step against 21,906.
+3. `rot_mask.mk_tile = base + (img_base>>4)*ng_a + (f_base>>4)` -> `img_off` running base from `dz_chain`.
+
+### Hierarchical area map (syn_brk.tcl, out_of_context, after the multiplies, before QU=2)
+
+21,032 LUT / 16,759 FF / 72 RAMB36 + 1 RAMB18 / 0 DSP. Top consumers:
+
+| block | LUT | FF | BRAM |
+| :--- | ---: | ---: | ---: |
+| `stage_seq` total | 12,490 | 6,943 | 61 |
+|  - `tile_encode` (incl. `enc_block` 3,942, `amax16p` 2,423) | **7,562** | 4,330 | 0 |
+|  - `engine_core` (incl. `lane_array` 2,608, acc_store 12 BRAM) | 2,935 | 1,673 | 12 |
+|  - `grad_window` | 1,620 | 732 | 9 |
+| `fwd_shell` | 3,102 | 3,946 | 4 |
+| `train_step` own: `grad_rec` x2 1,114 each | 2,228 | 1,752 | 0 |
+| `axis_block_asm` | 1,075 | 321 | 0 |
+| `tr_regs` | 611 | 1,986 | 0 |
+| `axil_regs` | 627 | 841 | 0 |
+| top own (rec_mem 7.5 BRAM) | 225 | 335 | 8 |
+
+`tile_encode`'s `enc_block` was instantiated with **QUNITS=16** (16 `payload_quant` units, 3,942 LUT); the reference
+block is QUNITS=2 (8 clocks a record). Changing `tile_encode`'s QU to 2 and `stage_seq` to `.QU(2)` saves about
+3,200 LUT and ~500 FF at ~1.5 % more clocks. `amax16p(UNITS=16)` (2,423 LUT / 1,973 FF) is the next candidate inside
+`tile_encode`.
+
+### Second round changes (commit `0bade85`, bitstream 2)
+
+QU 16 -> 2; grad_window/tile_encode row-mode handshakes; forward_seq/after_w/rot_mask multiplies; `fwd_shell`
+bias store depth 256 (was 1024: 4 BRAM instead of 6; bias word addresses must stay < 256 — the 784-64-64-10 model
+uses 35).
