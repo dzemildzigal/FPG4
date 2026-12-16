@@ -88,6 +88,7 @@ module fwd_shell
     input  logic [AW-1:0]           d_ac_base,
     input  logic [AW-1:0]           d_wc_base,
     input  logic                    d_wstream,   // batched streamed-weight walk for this run
+    input  logic [31:0]             d_w_base,    // DDR byte base of this layer's packed weight view (descriptor word 3)
     input  logic signed [8:0]       d_p_exp,     // the layer point, from the descriptor
     // THE NEXT LAYER'S POINT, for the requantisation between layers (`rtl-plan` 5.89 option two). Equal to the layer's
     // own point when there is no next layer, so the shift is zero there.
@@ -196,6 +197,11 @@ module fwd_shell
     output logic                    eng_start,
     output logic [7:0]              eng_kb, eng_n, eng_m,
     output logic                    eng_wstream,
+    // The streaming layer-major controller asks the top to load one layer.
+    output logic                    wload_start,
+    output logic [31:0]             wload_tiles,
+    output logic [7:0]              wload_kb,
+    output logic [31:0]             wload_base,
     output logic [AW-1:0]           eng_ac_base, eng_wc_base,
     output logic [14:0]             eng_acc_base,
     output logic signed [8:0]       eng_p_exp,
@@ -301,6 +307,9 @@ module fwd_shell
     wire run_start;
     wire ready;
     wire want;
+    logic [3:0] mlayer_old;
+    logic layer_done;
+    logic [3:0] old_mlayer_unused;
 
     // THE TWO COUNTERS OF THE LOOP ARE DECLARED BEFORE THE ASSIGNS THAT READ THEM, because this flow rejects a name used
     // before its declaration. `img_adv` in particular is an input to `ready` below.
@@ -372,6 +381,23 @@ module fwd_shell
     logic [AW-1:0]     run_enc_base;   // this run's encoder base, so a landing block cannot read a moved descriptor
     logic              desc_vld;
 
+    // ---- STREAMING LAYER-MAJOR SCHEDULE (5.191.7). When the descriptor has wsrc&order, one start runs a batch of G
+    // images layer by layer: load the layer's weight tiles, walk all G images in one batched run, read out and encode
+    // all G images, then the next layer. The old image-outer loop stays untouched when this mode is not selected.
+    localparam logic [2:0] SW_IDLE = 3'd0, SW_DESC = 3'd1, SW_WALK = 3'd2, SW_QUIET = 3'd3, SW_DONE = 3'd4;
+    logic        stream_q;
+    logic [2:0]  sw_state;
+    logic [3:0]  s_layer;
+    logic [15:0] s_img_n;
+    logic [31:0] s_rel_left;
+    logic        s_done_q;
+    logic        sw_go;
+    logic [8:0]  s_outb9;
+    logic [31:0] s_tiles;
+    logic [31:0] r_w_base;
+    logic        old_run_done;
+    logic        old_img_done;
+
     // `img_adv` IS PART OF `ready`, AND IT COSTS ONE CLOCK PER IMAGE. The window offset below is a register, and the
     // loop's `img_adv` reaches it one clock after the loop asked for the next image. A run that started on that clock
     // would latch the PREVIOUS window: measured on silicon once already, image three answered from window two. So a run
@@ -381,7 +407,18 @@ module fwd_shell
     // run waits one clock for them. Layer zero never pays it, because the counter does not move on the first run.
     assign desc_vld  = (r_layer == mlayer);
     assign ready     = ((win_n == 5'd0) || (win_credits != 5'd0)) && !seq_busy && !img_adv && desc_vld;
-    assign run_start = want && ready;
+    // STREAM GO: descriptor fields for the current layer are captured, the boundary is quiet, and the engine is idle.
+    assign s_outb9   = (9'({1'b0, r_n}) + 9'd15) >> 4;
+    assign s_tiles   = 32'(s_outb9) * 32'(r_kb);
+    // Layer 0 waits until all G activation windows are in the ring: the batched walk reads every image's window
+    // inside each output group, so all G windows must be present before the first fire.
+    wire ring_ok = (s_layer != 4'd0) || (win_n == 5'd0) || (win_credits >= s_img_n[4:0]);
+    assign sw_go     = stream_q && (sw_state == SW_DESC) && desc_vld && quiet && !seq_busy && !s_done_q && ring_ok;
+    assign run_start = stream_q ? sw_go : (want && ready);
+    assign wload_start = sw_go;
+    assign wload_tiles = s_tiles;
+    assign wload_kb    = r_kb;
+    assign wload_base  = r_w_base;
 
     always_ff @(posedge clk) begin
         // FROZEN FROM THE RUN'S START UNTIL THE BOUNDARY IS QUIET AGAIN, and tracking otherwise. `quiet` is the design's
@@ -402,6 +439,7 @@ module fwd_shell
         r_n          <= d_n;
         r_m          <= d_m;
         r_wstream    <= d_wstream;
+        r_w_base     <= d_w_base;
         r_ac_base    <= d_ac_base;
         r_wc_base    <= d_wc_base;
         r_p_exp      <= d_p_exp;
@@ -559,7 +597,9 @@ module fwd_shell
     logic seq_done, seq_done_d;
     assign seq_done = eng_done;
     assign run_done = seq_done & ~seq_done_d;
-    assign img_done = run_done && (model_en ? run_last_q : 1'b1);
+    assign old_run_done = run_done;
+    assign old_img_done = run_done && (model_en ? run_last_q : 1'b1);
+    assign img_done = stream_q ? (s_rel_left != 32'd0) : old_img_done;
 
     // THE BATCH ENDS ON ITS LAST IMAGE, AND THAT IS THE ONLY EVENT THAT MAY START A READ OUT. `run_done` fires once per
     // LAYER, so wiring it to the read out started a walk after every layer of every image: measured on build 82, twelve
@@ -573,8 +613,10 @@ module fwd_shell
         else if (img_done) img_cnt <= img_cnt + 16'd1;
     end
 
-    assign batch_done = img_done && ((img_cnt + 16'd1) >= ((r_img_n == 16'd0) ? 16'd1 : r_img_n));
-    assign batch_last_img = ((img_cnt + 16'd1) >= ((r_img_n == 16'd0) ? 16'd1 : r_img_n));
+    assign batch_done = stream_q ? ((sw_state == SW_QUIET) && quiet && r_last)
+                                 : (img_done && ((img_cnt + 16'd1) >= ((r_img_n == 16'd0) ? 16'd1 : r_img_n)));
+    assign batch_last_img = stream_q ? 1'b1
+                                     : ((img_cnt + 16'd1) >= ((r_img_n == 16'd0) ? 16'd1 : r_img_n));
 
     always_ff @(posedge clk) begin
         if (clr) seq_done_d <= 1'b0;
@@ -643,11 +685,70 @@ module fwd_shell
         // `start` arrives, and a driver may set the count and assert `start` in the same clock, so the registered copy
         // would hand the loop the previous count. Measured: a two image start ran one image, twelve fires where
         // twenty four were wanted. The count is read once per start, so it is on no timing path that matters.
-        .clk(clk), .clr(clr), .start(start), .model_en(model_en), .img_n(d_img_n), .desc_last(r_last),
-        .ack(run_start), .run_done(run_done), .quiet(quiet),
-        .want(want), .layer(mlayer), .img(), .img_adv(img_adv), .slot(slot), .ctx_q(ctx_q), .adv_slot(adv_slot),
+        .clk(clk), .clr(clr), .start(start && !(model_en && d_wstream)), .model_en(model_en), .img_n(d_img_n),
+        .desc_last(r_last),
+        .ack(want && ready), .run_done(run_done), .quiet(quiet),
+        .want(want), .layer(mlayer_old), .img(), .img_adv(img_adv), .slot(slot), .ctx_q(ctx_q),
+        .adv_slot(adv_slot),
         .img_step(img_step),
-        .busy(layer_busy), .done(done), .stall(stall));
+        .busy(layer_busy), .done(layer_done), .stall(stall));
+
+    assign mlayer = stream_q ? s_layer : mlayer_old;
+
+    // THE STREAMING CONTROLLER. One layer at a time over G images. `sw_go` starts the weight loader and the walk in
+    // the same clock; the walker itself waits at a supergroup boundary until loader.super_loaded says the supergroup is
+    // in the lane window.
+    always_ff @(posedge clk) begin
+        if (clr) begin
+            stream_q   <= 1'b0;
+            sw_state   <= SW_IDLE;
+            s_layer    <= 4'd0;
+            s_img_n    <= 16'd1;
+            s_rel_left <= 32'd0;
+            s_done_q   <= 1'b0;
+        end else if (start) begin
+            if (model_en && d_wstream) begin
+                stream_q   <= 1'b1;
+                sw_state   <= SW_DESC;
+                s_layer    <= 4'd0;
+                s_img_n    <= (d_img_n == 16'd0) ? 16'd1 : d_img_n;
+                s_rel_left <= 32'd0;
+                s_done_q   <= 1'b0;
+            end else begin
+                stream_q <= 1'b0;
+                sw_state <= SW_IDLE;
+                s_done_q <= 1'b0;
+                s_rel_left <= 32'd0;
+            end
+        end else if (stream_q) begin
+            if (s_rel_left != 32'd0) s_rel_left <= s_rel_left - 32'd1;
+            case (sw_state)
+                SW_DESC: if (sw_go) sw_state <= SW_WALK;
+                SW_WALK: begin
+                    if (eng_done) begin
+                        sw_state <= SW_QUIET;
+                        if (s_layer == 4'd0) s_rel_left <= 32'(s_img_n);
+                    end
+                end
+                SW_QUIET: begin
+                    if (quiet) begin
+                        if (r_last) begin
+                            s_done_q <= 1'b1;
+                            sw_state <= SW_DONE;
+                        end else begin
+                            s_layer <= s_layer + 4'd1;
+                            sw_state <= SW_DESC;
+                        end
+                    end
+                end
+                SW_DONE: ;
+                default: sw_state <= SW_IDLE;
+            endcase
+        end
+    end
+
+    assign done = stream_q ? s_done_q : layer_done;
+    assign eng_wstream = stream_q ? 1'b1 : r_wstream;
 
     // THE FORWARD WALK, WITH THE FORWARD STRIDES. This engine's own runs are the forward pass; the training mode is what
     // supplies the swapped pair, and a tied zero here means the inference path is unchanged bit for bit.
@@ -661,14 +762,13 @@ module fwd_shell
     assign eng_kb       = r_kb;
     assign eng_n        = r_n;
     assign eng_m        = r_m;
-    assign eng_wstream  = r_wstream;
     assign eng_ac_base  = ac_base_eff;
     assign eng_wc_base  = r_wc_base;
     assign eng_acc_base = 15'(acc_img_off[slot]);
     assign eng_p_exp    = p_exp_now;
     assign eng_rd_en    = o_req;
     assign eng_rd_addr  = 15'(o_addr);
-    assign busy         = eng_walk_busy;   // `done` is layer_seq's own (the run finished), wired below
+    assign busy         = eng_walk_busy || (stream_q && !s_done_q);   // streaming batch in flight until its done
     assign fires        = tap_fires;
     assign phase        = tap_phase;
     always_comb begin

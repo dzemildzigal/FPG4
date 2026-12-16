@@ -39,6 +39,7 @@ module tb_tile_addr;
     logic          busy, done;
     logic [7:0]    fires;
     logic [2:0]    phase;
+    logic super_done;
 
     // the tiled strides: a tile of sixteen images per group of sixteen features, and the same for the weights
     localparam logic [AW-1:0] AC_GRP = AW'(16 * 8);   // eight image blocks of sixteen
@@ -50,7 +51,7 @@ module tb_tile_addr;
         .clk(clk), .clr(clr), .start(start),
         .kb_count(kb_count), .n_count(n_count), .m_count(m_count),
         .ac_base(ac_base), .wc_base(wc_base),
-        .w_swap(1'b0), .w_stream(1'b0), .w_nst_in('0), .st_mode(st_mode),
+        .w_swap(1'b0), .wbuf_loaded(32'hFFFF_FFFF), .w_stream(1'b0), .w_nst_in('0), .st_mode(st_mode),
         .ac_blk_st(AW'(16)), .ac_row_st('0), .w_blk_st(AW'(16)), .w_col_st(AW'(1)),
         .ac_grp_st(AC_GRP), .w_grp_st(WC_GRP),
         .rd_en(rd_en), .rd_addr_a(rd_addr_a), .rd_addr_w(rd_addr_w),
@@ -59,7 +60,7 @@ module tb_tile_addr;
         .lane_clr(lane_clr), .lane_valid(lane_valid), .lane_last(lane_last),
         .ia(ia), .iw(iw), .sc_a(sc_a), .sc_w(sc_w),
         .acc_last(acc_last), .acc_we(acc_we), .acc_addr(acc_addr), .acc_base(acc_base),
-        .busy(busy), .done(done), .fires(fires), .phase(phase));
+        .busy(busy), .done(done), .fires(fires), .phase(phase), .super_done(super_done));
 
     // the lanes are not under test here, but the walk needs an answer of the right shape
     acc_store #(.AW(16), .LANES(LANES), .DEPTH(65536)) u_acc (

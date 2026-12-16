@@ -58,6 +58,7 @@ module tb_bwd_walk;
     logic                    start, clr_seq, acc_last, busy, done;
     logic [7:0]              kb_count, n_count, m_count, fires;
     logic [2:0]              phase;
+    logic super_done;
     logic [AW-1:0]           ac_base, wc_base, acc_base;
     logic                    acc_we;
     logic [AW-1:0]           acc_addr;
@@ -85,7 +86,7 @@ module tb_bwd_walk;
         .ac_base(ac_base), .wc_base(wc_base),
         // THE FORWARD PASS IS 1-D BLOCKING: every stride here is the inference path's own, and `st_mode` is low. A port
         // left unconnected is `z` and not a default (fault 165), and this bench read zeros for that reason.
-        .w_swap(w_swap), .w_stream(1'b0), .w_nst_in(w_nst_in), .st_mode(1'b0),
+        .w_swap(w_swap), .wbuf_loaded(32'hFFFF_FFFF), .w_stream(1'b0), .w_nst_in(w_nst_in), .st_mode(1'b0),
         .ac_blk_st('0), .ac_row_st('0), .w_blk_st('0), .w_col_st('0), .ac_grp_st('0), .w_grp_st('0),
         .rd_en(rd_en), .rd_addr_a(rd_addr_a), .rd_addr_w(rd_addr_w),
         .rd_block_a(rd_block_a), .rd_scale_a(rd_scale_a),
@@ -93,7 +94,7 @@ module tb_bwd_walk;
         .lane_clr(lane_clr), .lane_valid(lane_valid), .lane_last(lane_last),
         .ia(ia), .iw(iw), .sc_a(sc_a), .sc_w(sc_w),
         .acc_last(acc_last), .acc_we(acc_we), .acc_addr(acc_addr), .acc_base(acc_base),
-        .busy(busy), .done(done), .fires(fires), .phase(phase));
+        .busy(busy), .done(done), .fires(fires), .phase(phase), .super_done(super_done));
 
     lane_array #(.LANES(LANES)) u_lanes (
         .clk(clk), .clr(lane_clr | clr_seq), .in_valid(lane_valid), .in_last(lane_last),

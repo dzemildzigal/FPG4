@@ -132,7 +132,11 @@ module tb_engine_top
         .m_axi_rec_awvalid(m_awvalid), .m_axi_rec_awready(m_awready),
         .m_axi_rec_wdata(m_wdata), .m_axi_rec_wstrb(m_wstrb), .m_axi_rec_wlast(m_wlast),
         .m_axi_rec_wvalid(m_wvalid), .m_axi_rec_wready(m_wready),
-        .m_axi_rec_bresp(m_bresp), .m_axi_rec_bvalid(m_bvalid), .m_axi_rec_bready(m_bready));
+        .m_axi_rec_bresp(m_bresp), .m_axi_rec_bvalid(m_bvalid), .m_axi_rec_bready(m_bready),
+        .m_axi_w_araddr(), .m_axi_w_arlen(), .m_axi_w_arsize(), .m_axi_w_arburst(), .m_axi_w_arlock(),
+        .m_axi_w_arcache(), .m_axi_w_arprot(), .m_axi_w_arqos(), .m_axi_w_arregion(), .m_axi_w_arvalid(),
+        .m_axi_w_arready(1'b0), .m_axi_w_rdata(64'd0), .m_axi_w_rresp(2'b00), .m_axi_w_rlast(1'b0),
+        .m_axi_w_rvalid(1'b0), .m_axi_w_rready());
 
     int checks = 0, fails = 0;
 

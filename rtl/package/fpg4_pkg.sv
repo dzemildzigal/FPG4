@@ -184,10 +184,11 @@ package fpg4_pkg;
   //     four bytes are free: they sit in spare bits that no field claims.
   // ===============================================================================================
   localparam int unsigned DESC_ENTRIES = 8;                   // how many layers a model may have
-  localparam int unsigned DESC_W       = 96;                  // one entry, in bits
-  localparam int unsigned DESC_WORDS   = 3;                   // register words per entry, DESC_W / 32
+  localparam int unsigned DESC_W       = 128;                 // one entry, in bits (5.191.4)
+  localparam int unsigned DESC_WORDS   = 4;                   // register words per entry, DESC_W / 32
 
   typedef struct packed {
+    logic [31:0]       w_base;      // word 3 [31:0]  DDR byte base of this layer's packed weight view
     logic [9:0]        ac_stride;   // word 2 [31:22] blocks this layer writes for ONE image
     logic [10:0]       bias_base;   // word 2 [21:11] first bias word of this layer
     logic [10:0]       enc_base;    // word 2 [10:0]  where this layer's output lands in the tile memory

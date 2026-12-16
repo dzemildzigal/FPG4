@@ -58,6 +58,9 @@ module forward_seq
     // the weights sit in a compact two-buffer window instead of the full store: group g at `wc_base + (g&1)*kb*LANES`,
     // block (kb, lane k) at that base + kb*LANES + k. Only for the 1-D forward walk; the 2-D training walk ignores it.
     input  logic                    w_stream,
+    // The number of weight supergroups the loader has finished. A streamed walk waits at a supergroup boundary
+    // until the next supergroup is in its lane window.
+    input  logic [31:0]             wbuf_loaded,
     // THE TRAINING MODE'S OWN STRIDES, ONE NUMBER PER ADDRESS AXIS. A tile store holds a tile's scale ONCE for its sixteen
     // banks, so a "block of sixteen values" in that store is one BANK of one TILE and consecutive reduction blocks are
     // sixteen flat addresses apart, not one. Four numbers express every layout this design has:
@@ -106,7 +109,9 @@ module forward_seq
     output logic                    busy,
     output logic                    done,
     output logic [7:0]              fires,      // how many times the lanes were told to add, for the bench
-    output logic [2:0]              phase       // last_pend, running and one spare bit, for the bench
+    output logic [2:0]              phase,      // last_pend, running and one spare bit, for the bench
+    // One clock when a streamed-weight supergroup is finished: the walker is done with that weight buffer.
+    output logic                    super_done
 );
 
     // The block index along the reduction axis, the four output columns and the input row.
@@ -174,6 +179,11 @@ module forward_seq
     // THE BATCHED WALK'S OWN STATE, LATCHED AT THE START: the mode, the compact group length (kb_count * LANES), the
     // current group's base and the buffer parity (0: buffer 0 at wc_base, 1: buffer 1 at wc_base + wgrp).
     localparam int unsigned LSH = $clog2(LANES);
+    // The weight-window address uses the low nine bits: {buffer_parity, q, kb}, where q is the group inside the
+    // sixteen-output supergroup and kb is the reduction block. The upper address bits are zero.
+    localparam int unsigned WIN_AW = 9;
+    localparam int unsigned QW     = (LANES < 16) ? $clog2(16 / LANES) : 1;
+    localparam int unsigned KBW    = WIN_AW - 1 - QW;
     logic                  w_stream_q;
     logic [AW-1:0]         wgrp_q;
     logic [AW-1:0]         wg_base_q;
@@ -254,7 +264,9 @@ module forward_seq
     // The read now runs on every clock and `kb` wraps at `kb_count - 1`, so the blocks arrive one a clock with no gap.
     // The fire follows the read by one clock, and at a boundary it belongs to the element that is FINISHING while the
     // read already belongs to the element that is STARTING. That is why the element travels in `f_*` beside the block.
-    wire step        = running;                               // this clock advances the walk and presents a read
+    // A streamed walk waits at a supergroup boundary until its weight buffer is loaded. Non-streamed runs ignore it.
+    wire sg_ready    = !w_stream_q || (32'(n0 >> 4) < wbuf_loaded);
+    wire step        = running && sg_ready;                   // this clock advances the walk and presents a read
     wire fire        = ans_v;                                 // the memory handed this block over last clock
     wire closing     = fire && (kb_q != 8'd0) && (f_kb == (kb_q - 8'd1));  // last block of its element
 
@@ -284,8 +296,8 @@ module forward_seq
                 // the same 2-D form, with the output element `n0 + k` in place of the row
                 rd_addr_w[k] = wc_base_r + w_grp + AW'(n0 & 8'd15) + AW'(k) + w_kb;
             end else if (w_stream_q) begin
-                // compact streamed window: w_row already holds the group base plus kb*LANES
-                rd_addr_w[k] = w_row + AW'(k);
+                // tile-major supergroup window: lane k reads its own bank at {parity, group, kb}.
+                rd_addr_w[k] = AW'({(n0[4]), QW'((n0 >> LSH) & ((16 / LANES) - 1)), KBW'(kb)});
             end else begin
                 rd_addr_w[k] = w_swap_q ? (w_row + n_off + AW'(k) * w_nst_q)
                                         : (w_row + AW'(n0) + AW'(k));
@@ -355,6 +367,7 @@ module forward_seq
             f_off     <= '0;
             dbg_valid <= 1'b0;
             dbg_last  <= 1'b0;
+            super_done <= 1'b0;
             dbg_kb    <= '0;
             dbg_n0    <= '0;
             dbg_m     <= '0;
@@ -365,6 +378,7 @@ module forward_seq
             // six accumulator writes all landed on address zero, so the store held the last tile in word zero and
             // every other word read zero. The same class of fault as `acc_we`.
         end else begin
+            super_done <= 1'b0;
             if (fire) fires <= fires + 8'd1;
 
             // THE ANSWER FLAG AND THE ELEMENT OF THE ANSWER. A read presented on this clock is answered on the next one,
@@ -442,7 +456,7 @@ module forward_seq
                     m_q       <= m_count;
                     wc_q      <= wc_base;
                 end
-            end else if (running) begin
+            end else if (running && sg_ready) begin
                 // THE WALK NEVER WAITS AND NEVER LEAVES A GAP. `kb` visits nought to `kb_count - 1` and the read runs on
                 // every one of them, so the memory hands over one block per clock from the first to the last. The loop
                 // used to wrap one index later, which is the clock this lever removes.
@@ -474,7 +488,10 @@ module forward_seq
                             row_off <= '0;
                             if ((n0 + 8'(LANES)) < n_q) begin
                                 n0        <= n0 + 8'(LANES);
-                                if ((n0 & 8'd15) == 8'd12) w_grp <= w_grp + w_grp_st_q;
+                                if (((n0 & 8'd15) + 8'(LANES)) >= 8'd16) begin
+                                    w_grp <= w_grp + w_grp_st_q;
+                                    super_done <= 1'b1;
+                                end
                                 wg_base_q <= wc_base_r + (wtgl_q ? '0 : wgrp_q);
                                 wtgl_q    <= ~wtgl_q;
                                 w_row     <= wc_base_r + (wtgl_q ? '0 : wgrp_q);
@@ -485,13 +502,14 @@ module forward_seq
                                 wg_base_q <= wc_base_r;
                                 wtgl_q    <= 1'b0;
                                 running   <= 1'b0;
+                                super_done <= 1'b1;
                             end
                         end
                     end else begin
                         w_row <= wc_q;
                         if ((n0 + 8'(LANES)) < n_q) begin
                             n0    <= n0 + 8'(LANES);
-                            if ((n0 & 8'd15) == 8'd12) w_grp <= w_grp + w_grp_st_q;
+                            if (((n0 & 8'd15) + 8'(LANES)) >= 8'd16) w_grp <= w_grp + w_grp_st_q;
                             if (w_swap_q) n_off <= n_off + AW'(LANES) * w_nst_q;
                         end else begin
                             // THE COLUMN OFFSET WRAPS WITH THE COLUMN. `n_off` carries `n0 * w_nst` so the multiply stays out
@@ -545,7 +563,7 @@ module forward_seq
     // THE ELEMENT INDEX, THEN THE WORD IT LANDS IN. `f_n0` is the lane column offset of the element the answer belongs
     // to and `f_off` is that element's whole index, so the two are sampled together at the read and cannot drift apart at
     // an element boundary. The shift by two is wiring, so the only arithmetic left is one eleven bit add for `acc_base`.
-    wire  [AW-1:0] word_off = f_off >> 2;
+    wire  [AW-1:0] word_off = AW'(f_off >> LSH);
 
     // THE TOP BIT SAYS "THIS WAS THE LAST ELEMENT OF THE RUN". The flag rides with the address through the same pipe, so
     // the write, its address and its "am I last" answer always belong to the same element. It is read from the element of

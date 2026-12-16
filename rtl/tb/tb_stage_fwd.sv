@@ -42,6 +42,8 @@ module tb_stage_fwd;
         .base_a(16'd0), .base_z(16'd0), .base_w(16'd0),
         .fwd_mode(fwd_mode), .fwd_kb(fwd_kb), .fwd_n(fwd_n), .fwd_m(fwd_m),
         .fwd_ac_base(fwd_ac_base), .fwd_wc_base(fwd_wc_base), .fwd_p(fwd_p), .fwd_wstream(1'b0),
+        .wl_start(1'b0), .wl_tiles('0), .wl_kb('0), .wl_beat_valid(1'b0), .wl_beat_data(64'd0),
+        .wl_beat_ready(), .wl_super_loaded(),
         .fwd_acc_base('0), .fwd_ext_rd(1'b0), .ext_rd_en(1'b0), .ext_rd_addr('0), .ext_rd_data(),
         .dbg_en(1'b0), .dbg_addr('0), .dbg_word(), .dbg_lane_valid(), .dbg_acc_we(), .dbg_acc_addr(),
         .dbg_acc0(), .dbg_first_fire(), .dbg_fires(), .dbg_phase(), .walk_busy(),

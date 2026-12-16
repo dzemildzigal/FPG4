@@ -169,7 +169,7 @@ module axil_regs
     output logic                    model_en,    // CTRL bit 5: walk the whole model instead of one layer
     output logic                    desc_we,     // one clock wide, the word below is valid
     output logic [3:0]              desc_layer,  // which entry
-    output logic [1:0]              desc_word,   // which of the three words: 0, 1 or 2
+    output logic [1:0]              desc_word,   // which of the four words: 0..3
     output logic [31:0]             desc_data,   // the word itself
     input  logic [3:0]              mlayer       // the layer now running, for the read back
 );

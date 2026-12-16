@@ -10687,3 +10687,41 @@ Decision: the fabric performs this step. DDR holds only the forward weight view.
 - **Stage 2 (training streaming):** fabric decode + tile re-encode (shared encoder/max units + parameterized
   parallelism), tile-encoded dA streaming with free transpose, remove the training `tile_bank16` full store,
   activation store + lane windows, chunked accumulator drain, remaining area levers.
+
+## 5.192 STREAMING STAGE 1 IMPLEMENTATION (2026-12-17)
+
+**Packed weight path (new files).**
+- `rtl/stream/pack_unpack.sv`: 8 payload beats + 1 scale beat -> 72-bit records. Two 8-word slots; the last group may
+  have 1..8 records (`r` payload beats + one scale beat). `tb_pack_unpack` PASS 10 checks.
+- `rtl/engine/weight_axi_rd.sv`: AXI4 read master, up to 4 outstanding INCR bursts of <=16 beats, 4 KB split, pass-through
+  backpressure, sticky `err`. `tb_weight_axi_rd` PASS 24 checks (40 beats = 16+16+8, 4 KB split, outstanding reached,
+  stalled beats, error response, zero beats).
+- `rtl/engine/weight_loader.sv`: tile-major record routing to lane banks `{parity, q, kb}` with two supergroup buffers,
+  `buf_release` from the walker and `super_loaded` for walker gating. It stalls the beat stream before overwriting an
+  unreleased buffer. `tb_weight_loader` PASS 79 checks including a 3-supergroup stall/release.
+- `rtl/engine/weight_window.sv`: one 72-bit read/write memory per lane. `tb_weight_window` PASS 262 checks.
+- `rtl/stream/weight_merge.sv`: 3-port round-robin group FIFO merge. `tb_weight_merge` PASS.
+- `forward_seq`: streamed addressing is the tile-major window address `{buffer_parity, q, kb}` (low 9 bits); it waits
+  at a supergroup boundary until `wbuf_loaded` covers the next supergroup (`sg_ready`), and pulses `super_done` when it
+  releases a buffer. `tb_forward_seq` 3630 checks. `tb_stream_path` (LANES=4), `tb_stream_lanes8`, `tb_stream_lanes16`
+  all PASS with the expected MAG formula (100 / 68 / 68 checks).
+- `rtl/encoder/tile_reencode.sv`: fabric decode of 16 forward records + tile encode via the shared encoder/max ports,
+  row or transposed; `tb_tile_reencode` covers both orientations against the Python `encode_tiles` fixture.
+
+**Descriptor and top integration.**
+- `desc_t` is 128 bits, 4 words; word 3 is `w_base` (DDR byte base of the packed layer view). `desc_ram` has four
+  distributed banks. `tb_desc_ram` PASS 65 checks.
+- `fwd_shell` has the streaming layer-major controller: start waits for descriptor fields, quiet boundary and the G
+  activation ring credits; starts loader + read master; waits `eng_done`, then `quiet` (readout + encoder landed); next
+  layer; done after the last layer's quiet. It outputs `wload_start/tiles/kb/base`; descriptor `m` is G.
+- `stage_seq` owns `weight_loader` and `weight_window`; `forward_seq` weight read data is muxed from the window when
+  `lws` is high. `train_step`/`train_top`/`engine_top` carry the loader ports.
+- `engine_top` instantiates `weight_axi_rd` (`m_axi_w`, 32-bit) and feeds beats to the loader. `engine_top_bd` carries
+  the new AXI4 read-only interface. `bd_wread.tcl` refreshed the module reference and connected `m_axi_w` to PS
+  `S_AXI_HP3` through `w_pc`, and re-assigned HP2 to `m_axi_rec`; `rtl/fwd.bd` is written back.
+- `python/model3_stream.py` packs the 784-64-64-10 weights into tile-major 8+1 beats (`board/wstream3.bin`, 31,104 B)
+  and writes 4-word descriptors with `order & wsrc` set and `w_base` = layer byte offset.
+- `tb_stream_model` (G=4) PASS 51 checks (48/48 words exact) and `tb_stream_model16` (G=16) PASS 195 checks (192/192
+  words exact): full `engine_top` path, weights from `wstream3.bin` through the AXI read master and loader/window,
+  encoder feedback between layers, output stream exact against `want10k.txt`.
+- `board/stream_run.py` runs the same model on PYNQ with the batch driver.

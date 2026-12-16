@@ -85,7 +85,25 @@ module engine_top
     input  logic        m_axi_rec_wready,
     input  logic [1:0]  m_axi_rec_bresp,
     input  logic        m_axi_rec_bvalid,
-    output logic        m_axi_rec_bready
+    output logic        m_axi_rec_bready,
+
+    // ---- the weight read master: AXI4 read from DDR (docs/rtl-plan.md 5.191.5)
+    output logic [31:0] m_axi_w_araddr,
+    output logic [7:0]  m_axi_w_arlen,
+    output logic [2:0]  m_axi_w_arsize,
+    output logic [1:0]  m_axi_w_arburst,
+    output logic        m_axi_w_arlock,
+    output logic [3:0]  m_axi_w_arcache,
+    output logic [2:0]  m_axi_w_arprot,
+    output logic [3:0]  m_axi_w_arqos,
+    output logic [3:0]  m_axi_w_arregion,
+    output logic        m_axi_w_arvalid,
+    input  logic        m_axi_w_arready,
+    input  logic [63:0] m_axi_w_rdata,
+    input  logic [1:0]  m_axi_w_rresp,
+    input  logic        m_axi_w_rlast,
+    input  logic        m_axi_w_rvalid,
+    output logic        m_axi_w_rready
     // THE TRAINING WINDOW IS REACHED THROUGH THE SAME AXI-LITE PORT (addresses 0x100 and above). Its map is
     // described at the training window section below.
 );
@@ -228,6 +246,14 @@ module engine_top
     scale_t                   sh_enc_scale;
     logic                     sh_max_start, sh_max_valid, sh_max_last, sh_max_clr, sh_amax_done;
     logic signed [ACC_W-1:0]  sh_max_v[LANES];
+    logic                     wload_start;
+    logic [31:0]              wload_tiles;
+    logic [7:0]               wload_kb;
+    logic [31:0]              wload_base;
+    logic [31:0]              wload_beats;
+    logic                     wl_beat_valid, wl_beat_ready;
+    logic [63:0]              wl_beat_data;
+    logic [31:0]              wl_super_loaded;
 
     logic signed [8:0]        tenc_p_exp;
     logic                     tenc_start, tenc_up, tenc_amax_ok;
@@ -407,7 +433,7 @@ module engine_top
 
     out_stream #(.AW(AW), .LANES(LANES)) u_out (
         .clk(clk), .clr(clr),
-        .start(ro_start), .img_n(model_en ? 16'd1 : img_n), .acc_words(e_acc_words), .ends_packet(ro_tlast),
+        .start(ro_start), .img_n(model_en ? (e_wstream ? img_n : 16'd1) : img_n), .acc_words(e_acc_words), .ends_packet(ro_tlast),
         .base(model_en ? eng_base : {AW{1'b0}}),
         .stall(enc_hold), .stalls(ro_stalls),
         .o_req(ro_req), .o_addr(ro_addr), .o_addr_in(ro_addr_in), .o_valid(o_valid), .o_data(o_data),
@@ -424,6 +450,7 @@ module engine_top
         .win_base(win_base), .win_blk(win_blk), .win_n(win_n), .win_start(img_done),
         .win_credits(win_credits), .win_w(win_w), .win_bcnt(win_bcnt),
         .d_kb(e_kb), .d_n(e_n), .d_m(e_m), .d_ac_base(e_ac), .d_wc_base(e_wc), .d_wstream(e_wstream),
+        .d_w_base(desc_q.w_base),
         .d_p_exp(e_p_exp),
         .d_p_next(e_p_next),
         .d_img_n(img_n), .d_acc_words(acc_words),
@@ -446,6 +473,7 @@ module engine_top
         .enc_blocks(enc_blocks), .enc_clips(enc_clips), .enc_drops(enc_drops),
         .enc_groups(enc_groups), .enc_lost(enc_lost), .enc_hold(enc_hold), .enc_pend(enc_pend_w),
         .eng_start(sh_start), .eng_kb(sh_kb), .eng_n(sh_n), .eng_m(sh_m), .eng_wstream(sh_wstream),
+        .wload_start(wload_start), .wload_tiles(wload_tiles), .wload_kb(wload_kb), .wload_base(wload_base),
         .eng_ac_base(sh_ac_base), .eng_wc_base(sh_wc_base), .eng_acc_base(sh_acc_base), .eng_p_exp(sh_p_exp),
         .eng_busy(sh_busy), .eng_done(sh_done), .eng_walk_busy(sh_walk_busy),
         .eng_rd_en(sh_rd_en), .eng_rd_addr(sh_rd_addr), .eng_rd_data(sh_rd_data),
@@ -647,6 +675,21 @@ module engine_top
         .busy(rec_busy), .wr_stall(rec_stall), .words(rec_words), .bursts(rec_bursts),
         .ovf(rec_ovf), .berr(rec_berr));
 
+    // ------------------------------------------------------------------ the weight read master (5.191.5)
+    // One 64-bit AXI4 read master on the PS HP2 read channel. `wload_tiles` is the number of 16-record tiles; one tile
+    // is two 8-record groups = 18 beats, so n_beats = tiles * 18 = (tiles<<4) + (tiles<<1).
+    assign wload_beats = (wload_tiles << 4) + (wload_tiles << 1);
+    weight_axi_rd #(.AXI_AW(32), .MAX_BURST(16), .OUTSTANDING(4)) u_wread (
+        .clk(clk), .clr(clr), .start(wload_start), .base_addr(wload_base), .n_beats(wload_beats),
+        .beat_valid(wl_beat_valid), .beat_ready(wl_beat_ready), .beat_data(wl_beat_data), .beat_last(),
+        .busy(), .done(), .beats(), .bursts(), .err(),
+        .m_axi_araddr(m_axi_w_araddr), .m_axi_arlen(m_axi_w_arlen), .m_axi_arsize(m_axi_w_arsize),
+        .m_axi_arburst(m_axi_w_arburst), .m_axi_arlock(m_axi_w_arlock), .m_axi_arcache(m_axi_w_arcache),
+        .m_axi_arprot(m_axi_w_arprot), .m_axi_arqos(m_axi_w_arqos), .m_axi_arregion(m_axi_w_arregion),
+        .m_axi_arvalid(m_axi_w_arvalid), .m_axi_arready(m_axi_w_arready),
+        .m_axi_rdata(m_axi_w_rdata), .m_axi_rresp(m_axi_w_rresp), .m_axi_rlast(m_axi_w_rlast),
+        .m_axi_rvalid(m_axi_w_rvalid), .m_axi_rready(m_axi_w_rready));
+
     // ---- the read data of the training window, combinational from the accepted address
     always_comb begin
         tw_rdata = 32'd0;
@@ -672,6 +715,9 @@ module engine_top
         .clk(clk), .clr(clr), .start(go), .mode(h_mode), .rec_stall(rec_stall),
         .fwd_start(sh_start), .fwd_kb(sh_kb), .fwd_n(sh_n), .fwd_m(sh_m), .fwd_wstream(sh_wstream),
         .fwd_ac_base((TAW+4)'(sh_ac_base)), .fwd_wc_base((TAW+4)'(sh_wc_base)), .fwd_p(sh_p_exp),
+        .wl_start(wload_start), .wl_tiles(wload_tiles), .wl_kb(wload_kb),
+        .wl_beat_valid(wl_beat_valid), .wl_beat_data(wl_beat_data),
+        .wl_beat_ready(wl_beat_ready), .wl_super_loaded(wl_super_loaded),
         .fwd_acc_base(sh_acc_base), .fwd_ext_rd(1'b1),
         .ext_rd_en(sh_rd_en), .ext_rd_addr(sh_rd_addr), .ext_rd_data(sh_rd_data),
         .dbg_en(dbg_req), .dbg_addr(15'(dbg_addr)), .dbg_word(dbg_word),

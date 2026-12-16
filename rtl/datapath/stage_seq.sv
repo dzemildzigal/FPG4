@@ -59,6 +59,15 @@ module stage_seq
     input  logic [TAW+3:0]            fwd_ac_base, fwd_wc_base,
     input  logic signed [8:0]         fwd_p,
     input  logic                      fwd_wstream,   // batched streamed-weight walk (1-D forward only)
+    // THE PACKED WEIGHT LOADER (docs/rtl-plan.md 5.191). The top streams 8+1 beats here; the loader fills the
+    // lane-private window and the walker reads it while `lws` is high.
+    input  logic                      wl_start,
+    input  logic [31:0]               wl_tiles,
+    input  logic [7:0]                wl_kb,
+    input  logic                      wl_beat_valid,
+    input  logic [63:0]               wl_beat_data,
+    output logic                      wl_beat_ready,
+    output logic [31:0]               wl_super_loaded,
     input  logic                      blk_we,
     input  logic [TAW+3:0]            blk_addr,
     input  payload_t                  blk_data[BLOCK],
@@ -210,6 +219,20 @@ module stage_seq
     scale_t            fs_sca[LANES], fs_scw[LANES];
     logic [7:0]        fs_fires;
     logic [2:0]        fs_phase;
+    logic              ww_wr_en[LANES];
+    logic [8:0]        ww_wr_addr[LANES];
+    logic [71:0]       ww_wr_data[LANES];
+    logic [8:0]        ww_rd_addr[LANES];
+    logic [71:0]       ww_rd_data[LANES];
+    payload_t          ww_blk_w[LANES][BLOCK];
+    scale_t            ww_sc_w[LANES];
+    payload_t          fs_blk_w_mux[LANES][BLOCK];
+    scale_t            fs_sc_w_mux[LANES];
+    logic              fs_super_done;
+    logic [71:0]       fl_w_word[4];
+    payload_t          fl_blk_w[4][BLOCK];
+    scale_t            fl_sc_w_tile[4];
+
 
     // the accumulator store and its drain
     logic                 as_rd_en;
@@ -315,7 +338,9 @@ module stage_seq
         // when the walker is idle (a debug read between runs, never during one).
         .fl_en(fl_en_w), .fl_addr_a(fl_addr_w),
         .fl_addr_w('{(TAW+4)'(fs_rd_w[0]), (TAW+4)'(fs_rd_w[1]), (TAW+4)'(fs_rd_w[2]), (TAW+4)'(fs_rd_w[3])}),
-        .fl_blk_a(fs_blk_a), .fl_sc_a(fs_sc_a), .fl_blk_w(fs_blk_w), .fl_sc_w(fs_sc_w));
+        .fl_blk_a(fs_blk_a), .fl_sc_a(fs_sc_a),
+        .fl_blk_w('{fl_blk_w[0], fl_blk_w[1], fl_blk_w[2], fl_blk_w[3]}),
+        .fl_sc_w('{fl_sc_w_tile[0], fl_sc_w_tile[1], fl_sc_w_tile[2], fl_sc_w_tile[3]}));
 
     // ------------------------------------------------------------------ the walk's parameters
     always_comb begin
@@ -345,12 +370,38 @@ module stage_seq
         end
     end
 
+    // ------------------------------------------------------------------ the lane-private weight window and loader
+    weight_loader #(.LANES(LANES), .AW(9)) u_wload (
+        .clk(clk), .clr(clr), .start(wl_start), .n_tiles(wl_tiles), .kb_count(wl_kb),
+        .buf_release(fs_super_done),
+        .beat_valid(wl_beat_valid), .beat_ready(wl_beat_ready), .beat_data(wl_beat_data),
+        .wr_en(ww_wr_en), .wr_addr(ww_wr_addr), .wr_data(ww_wr_data),
+        .busy(), .done(), .recs_written(), .tiles_done(), .beats_in(),
+        .super_loaded(wl_super_loaded), .buf_free0(), .buf_free1());
+
+    // Decode the 72-bit records and mux the walker's weight port between the tile store and the lane window.
+    always_comb begin
+        for (int l = 0; l < LANES; l++) begin
+            ww_rd_addr[l] = fs_rd_w[l][8:0];
+            for (int i = 0; i < BLOCK; i++) begin
+                ww_blk_w[l][i] = payload_t'(ww_rd_data[l][i*4 +: 4]);
+                fs_blk_w_mux[l][i] = lws ? ww_blk_w[l][i] : ((l < 4) ? fl_blk_w[l % 4][i] : payload_t'(0));
+            end
+            ww_sc_w[l] = scale_t'(ww_rd_data[l][64 +: 8]);
+            fs_sc_w_mux[l] = lws ? ww_sc_w[l] : ((l < 4) ? fl_sc_w_tile[l % 4] : scale_t'(0));
+        end
+    end
+
+    weight_window #(.LANES(LANES), .AW(9)) u_wwin (
+        .clk(clk), .wr_en(ww_wr_en), .wr_addr(ww_wr_addr), .wr_data(ww_wr_data),
+        .rd_en(fs_rd_en), .rd_addr(ww_rd_addr), .rd_data(ww_rd_data));
+
     // THE HEART: ONE `engine_core` INSTANCE, THE SAME WALKER AND LANES THE INFERENCE PASS RUNS.
     engine_core #(.FMT(SCALE_UE6M2), .LANES(LANES), .AW(FAW), .ACC_DEPTH(2048)) u_core (
         .clk(clk), .clr(clr), .start(fs_start),
         .kb_count(fs_kb), .n_count(fs_n), .m_count(dg_m),
         .ac_base(fs_ac_base), .wc_base(fs_wc_base),
-        .w_swap(fwd_mode_q ? 1'b0 : !mode_w), .w_stream(lws), .w_nst_in(fwd_mode_q ? '0 : FAW'(nb_a)),
+        .w_swap(fwd_mode_q ? 1'b0 : !mode_w), .w_stream(lws), .wbuf_loaded(wl_super_loaded), .w_nst_in(fwd_mode_q ? '0 : FAW'(nb_a)),
         // THE STRIDES ARE THE ENCODER'S OWN NUMBERING: `tile = base + image_block * n_groups + group`, bank = position.
         // So one step along the reduction is a whole row of tiles, `16 * n_groups` flat blocks, and one step along the
         // output elements is ONE flat block, because the group is the minor axis.
@@ -360,12 +411,12 @@ module stage_seq
         .acc_base(fwd_mode_q ? laccb : '0), .p_exp(fs_p),
         .rd_en(fs_rd_en), .rd_addr_a(fs_rd_a), .rd_addr_w(fs_rd_w),
         .rd_block_a(fs_blk_a), .rd_scale_a(fs_sc_a),
-        .rd_block_w(fs_blk_w), .rd_scale_w(fs_sc_w),
+        .rd_block_w(fs_blk_w_mux), .rd_scale_w(fs_sc_w_mux),
         .lane_clr(fs_lane_clr), .lane_valid(fs_lane_valid), .lane_last(fs_lane_last),
         .ia(fs_ia), .iw(fs_iw), .sc_a(fs_sca), .sc_w(fs_scw),
         .acc(as_wdata), .ovf(), .nan(), .acc_valid(), .acc_we(fs_acc_we), .acc_addr(fs_acc_addr),
         .as_rd_en(as_rd_en), .as_rd_addr(as_rd_addr), .as_rd_data(as_rdata),
-        .busy(fs_busy), .done(fs_done), .fires(fs_fires), .phase(fs_phase));
+        .busy(fs_busy), .done(fs_done), .fires(fs_fires), .phase(fs_phase), .super_done(fs_super_done));
 
     // THE DRAIN: the store is read back one word per clock in the record's order, rows outer and columns inner.
     // A VALID/READY HANDSHAKE, NOT A FREEZE. `hold` means the writer did not take the word that is on the port. The word

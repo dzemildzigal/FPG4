@@ -27,7 +27,7 @@ module engine_top_bd #(
     parameter integer LANES  = 4
 )(
     (* X_INTERFACE_INFO = "xilinx.com:signal:clock:1.0 clk CLK" *)
-    (* X_INTERFACE_PARAMETER = "XIL_INTERFACENAME clk, ASSOCIATED_BUSIF s_axil:s_axis:m_axis_result:m_axi_rec, ASSOCIATED_RESET clr, FREQ_HZ 100000000, FREQ_TOLERANCE_HZ 0, PHASE 0.0, CLK_DOMAIN fwd_clk, INSERT_VIP 0" *)
+    (* X_INTERFACE_PARAMETER = "XIL_INTERFACENAME clk, ASSOCIATED_BUSIF s_axil:s_axis:m_axis_result:m_axi_rec:m_axi_w, ASSOCIATED_RESET clr, FREQ_HZ 100000000, FREQ_TOLERANCE_HZ 0, PHASE 0.0, CLK_DOMAIN fwd_clk, INSERT_VIP 0" *)
     input  wire        clk,
     (* X_INTERFACE_INFO = "xilinx.com:signal:reset:1.0 clr RST" *)
     (* X_INTERFACE_PARAMETER = "XIL_INTERFACENAME clr, POLARITY ACTIVE_HIGH, INSERT_VIP 0" *)
@@ -135,7 +135,40 @@ module engine_top_bd #(
     (* X_INTERFACE_INFO = "xilinx.com:interface:aximm:1.0 m_axi_rec BVALID" *)
     input  wire        m_axi_rec_bvalid,
     (* X_INTERFACE_INFO = "xilinx.com:interface:aximm:1.0 m_axi_rec BREADY" *)
-    output wire        m_axi_rec_bready
+    output wire        m_axi_rec_bready,
+    (* X_INTERFACE_PARAMETER = "XIL_INTERFACENAME m_axi_w, PROTOCOL AXI4, DATA_WIDTH 64, ADDR_WIDTH 32, FREQ_HZ 100000000, ID_WIDTH 0, AWUSER_WIDTH 0, ARUSER_WIDTH 0, WUSER_WIDTH 0, RUSER_WIDTH 0, BUSER_WIDTH 0, READ_WRITE_MODE READ_ONLY, HAS_BURST 1, HAS_LOCK 1, HAS_PROT 1, HAS_CACHE 1, HAS_QOS 1, HAS_REGION 1, SUPPORTS_NARROW_BURST 0, MAX_BURST_LENGTH 256, NUM_READ_OUTSTANDING 4, NUM_WRITE_OUTSTANDING 1, PHASE 0.0, CLK_DOMAIN fwd_clk, HAS_FIFO 0, INSERT_VIP 0" *)
+    (* X_INTERFACE_INFO = "xilinx.com:interface:aximm:1.0 m_axi_w ARADDR" *)
+    output wire [31:0] m_axi_w_araddr,
+    (* X_INTERFACE_INFO = "xilinx.com:interface:aximm:1.0 m_axi_w ARLEN" *)
+    output wire [7:0]  m_axi_w_arlen,
+    (* X_INTERFACE_INFO = "xilinx.com:interface:aximm:1.0 m_axi_w ARSIZE" *)
+    output wire [2:0]  m_axi_w_arsize,
+    (* X_INTERFACE_INFO = "xilinx.com:interface:aximm:1.0 m_axi_w ARBURST" *)
+    output wire [1:0]  m_axi_w_arburst,
+    (* X_INTERFACE_INFO = "xilinx.com:interface:aximm:1.0 m_axi_w ARLOCK" *)
+    output wire        m_axi_w_arlock,
+    (* X_INTERFACE_INFO = "xilinx.com:interface:aximm:1.0 m_axi_w ARCACHE" *)
+    output wire [3:0]  m_axi_w_arcache,
+    (* X_INTERFACE_INFO = "xilinx.com:interface:aximm:1.0 m_axi_w ARPROT" *)
+    output wire [2:0]  m_axi_w_arprot,
+    (* X_INTERFACE_INFO = "xilinx.com:interface:aximm:1.0 m_axi_w ARQOS" *)
+    output wire [3:0]  m_axi_w_arqos,
+    (* X_INTERFACE_INFO = "xilinx.com:interface:aximm:1.0 m_axi_w ARREGION" *)
+    output wire [3:0]  m_axi_w_arregion,
+    (* X_INTERFACE_INFO = "xilinx.com:interface:aximm:1.0 m_axi_w ARVALID" *)
+    output wire        m_axi_w_arvalid,
+    (* X_INTERFACE_INFO = "xilinx.com:interface:aximm:1.0 m_axi_w ARREADY" *)
+    input  wire        m_axi_w_arready,
+    (* X_INTERFACE_INFO = "xilinx.com:interface:aximm:1.0 m_axi_w RDATA" *)
+    input  wire [63:0] m_axi_w_rdata,
+    (* X_INTERFACE_INFO = "xilinx.com:interface:aximm:1.0 m_axi_w RRESP" *)
+    input  wire [1:0]  m_axi_w_rresp,
+    (* X_INTERFACE_INFO = "xilinx.com:interface:aximm:1.0 m_axi_w RLAST" *)
+    input  wire        m_axi_w_rlast,
+    (* X_INTERFACE_INFO = "xilinx.com:interface:aximm:1.0 m_axi_w RVALID" *)
+    input  wire        m_axi_w_rvalid,
+    (* X_INTERFACE_INFO = "xilinx.com:interface:aximm:1.0 m_axi_w RREADY" *)
+    output wire        m_axi_w_rready
 );
 
     engine_top #(
@@ -191,7 +224,23 @@ module engine_top_bd #(
         .m_axi_rec_wready(m_axi_rec_wready),
         .m_axi_rec_bresp(m_axi_rec_bresp),
         .m_axi_rec_bvalid(m_axi_rec_bvalid),
-        .m_axi_rec_bready(m_axi_rec_bready)
+        .m_axi_rec_bready(m_axi_rec_bready),
+        .m_axi_w_araddr(m_axi_w_araddr),
+        .m_axi_w_arlen(m_axi_w_arlen),
+        .m_axi_w_arsize(m_axi_w_arsize),
+        .m_axi_w_arburst(m_axi_w_arburst),
+        .m_axi_w_arlock(m_axi_w_arlock),
+        .m_axi_w_arcache(m_axi_w_arcache),
+        .m_axi_w_arprot(m_axi_w_arprot),
+        .m_axi_w_arqos(m_axi_w_arqos),
+        .m_axi_w_arregion(m_axi_w_arregion),
+        .m_axi_w_arvalid(m_axi_w_arvalid),
+        .m_axi_w_arready(m_axi_w_arready),
+        .m_axi_w_rdata(m_axi_w_rdata),
+        .m_axi_w_rresp(m_axi_w_rresp),
+        .m_axi_w_rlast(m_axi_w_rlast),
+        .m_axi_w_rvalid(m_axi_w_rvalid),
+        .m_axi_w_rready(m_axi_w_rready)
     );
 
 endmodule

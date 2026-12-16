@@ -32,6 +32,7 @@ module engine_core
     input  logic [AW-1:0]            wc_base,
     input  logic                     w_swap,
     input  logic                     w_stream,
+    input  logic [31:0]              wbuf_loaded,
     input  logic [AW-1:0]            w_nst_in,
     input  logic                     st_mode,
     input  logic [AW-1:0]            ac_blk_st,
@@ -77,7 +78,8 @@ module engine_core
     output logic                     busy,
     output logic                     done,
     output logic [7:0]               fires,
-    output logic [2:0]               phase
+    output logic [2:0]               phase,
+    output logic                     super_done
 );
 
     logic                     acc_last;
@@ -86,7 +88,7 @@ module engine_core
         .clk(clk), .clr(clr), .start(start),
         .kb_count(kb_count), .n_count(n_count), .m_count(m_count),
         .ac_base(ac_base), .wc_base(wc_base),
-        .w_swap(w_swap), .w_stream(w_stream), .w_nst_in(w_nst_in),
+        .w_swap(w_swap), .w_stream(w_stream), .w_nst_in(w_nst_in), .wbuf_loaded(wbuf_loaded),
         .st_mode(st_mode), .ac_blk_st(ac_blk_st), .ac_row_st(ac_row_st),
         .w_blk_st(w_blk_st), .w_col_st(w_col_st), .ac_grp_st(ac_grp_st), .w_grp_st(w_grp_st),
         .rd_en(rd_en), .rd_addr_a(rd_addr_a), .rd_addr_w(rd_addr_w),
@@ -95,7 +97,7 @@ module engine_core
         .lane_clr(lane_clr), .lane_valid(lane_valid), .lane_last(lane_last),
         .ia(ia), .iw(iw), .sc_a(sc_a), .sc_w(sc_w),
         .acc_last(acc_last), .acc_we(acc_we), .acc_addr(acc_addr), .acc_base(acc_base),
-        .busy(busy), .done(done), .fires(fires), .phase(phase));
+        .busy(busy), .done(done), .fires(fires), .phase(phase), .super_done(super_done));
 
     lane_array #(.FMT(FMT), .LANES(LANES)) u_lanes (
         .clk(clk), .clr(lane_clr), .in_valid(lane_valid), .in_last(lane_last),

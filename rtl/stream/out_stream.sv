@@ -101,7 +101,8 @@ module out_stream
     logic [AW-1:0]      words;            // addresses one image uses, latched at start
     logic [AW-1:0]      w_left;           // addresses left in this image
     logic [15:0]        left;             // images still to walk, a counter and not a product
-    logic [1:0]         lane;             // which of the four words is on the stream
+    localparam int unsigned LIDXW = (LANES > 2) ? $clog2(LANES) : 1;
+    logic [LIDXW-1:0]   lane;             // which word pair is on the stream
     // THE SECOND ANSWER SLOT. One request goes out while the previous address is still being sent, so its answer arrives
     // before there is a send path free for it. `ans` holds it, and `req_out` says one request is in the air so a second
     // is never asked for on top of it.
@@ -134,7 +135,7 @@ module out_stream
     // THE LAST BEAT OF AN ADDRESS, which is lane two now and not lane three: two words leave on every beat, so an
     // address is two beats and the walk ends on the second of them. Left at `LANES - 1` the walk never ended: measured,
     // `tlast` never rose, the walker stayed busy, and it asked for one address more than the walk had.
-    wire last_beat = (lane == 2'(LANES - 2));
+    wire last_beat = (lane == LIDXW'(LANES - 2));
     assign walk_end  = last_beat && last_addr && (left == 16'd1);
     // A WALK ENDS THE BATCH WHEN IT IS ASKED TO, so a batch of B images raises `tlast` once and not once per image.
     assign last_word = walk_end && last_packet;
@@ -143,7 +144,7 @@ module out_stream
     // accumulator is narrower than the answer needs and the software sign extends it exactly as it does today.
     // THE BEAT IS TWO WORDS, and the low half is the lower lane: a sixty four bit write of {word1, word0} lands word0 at
     // the lower address on a little endian bus, which is the order the thirty two bit channel produced byte for byte.
-    assign m_data = {hold[lane + 2'd1][31:0], hold[lane][31:0]};
+    assign m_data = {hold[int'(lane) + 1][31:0], hold[int'(lane)][31:0]};
 
     // `tlast` IS COMBINATIONAL, BECAUSE IT MUST BE TRUE ON THE SAME CLOCK AS THE WORD IT MARKS. Registered, it rose one
     // clock after the final word, which is the clock `m_valid` had already gone low, so the DMA channel never saw a last
@@ -268,7 +269,7 @@ module out_stream
                         end else begin
                             // ONE REQUEST WHILE THE SEND PATH IS STILL SENDING. It goes out when the FIRST word of the
                             // address is taken, which is two clocks before the answer is needed.
-                            if (lane == 2'd0 && !req_out && !stall && !(last_addr && left == 16'd1)) begin
+                            if (lane == '0 && !req_out && !stall && !(last_addr && left == 16'd1)) begin
                                 o_req   <= 1'b1;
                                 o_addr  <= addr + 1'b1;
                                 req_in  <= last_addr ? {AW{1'b0}} : (addr_in + 1'b1);
@@ -277,7 +278,7 @@ module out_stream
                             // TWO WORDS A BEAT, so the lane index steps by two: nought, then two, then the address is
                             // done. The early request for the next address still goes out on the first beat, which is
                             // where it always went.
-                            lane <= lane + 2'd2;
+                            lane <= lane + LIDXW'(2);
                         end
                     end
                 end

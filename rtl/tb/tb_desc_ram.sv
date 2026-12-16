@@ -66,7 +66,7 @@ module tb_desc_ram;
 
   initial begin
     $display("");
-    $display("=== desc_ram: eight entries of ninety six bits ===");
+    $display("=== desc_ram: eight entries of one hundred twenty eight bits ===");
 
     we = 1'b0; wr_layer = '0; wr_word = '0; wr_data = '0; rd_layer = '0;
 
@@ -74,7 +74,7 @@ module tb_desc_ram;
     // 1. The width. A field added without a width taken from somewhere else would change this.
     // ---------------------------------------------------------------------------------------------
     checks++;
-    if ($bits(desc_t) != 96) begin fails++; $display("FAIL desc_t is %0d bits, not 96", $bits(desc_t)); end
+    if ($bits(desc_t) != 128) begin fails++; $display("FAIL desc_t is %0d bits, not 128", $bits(desc_t)); end
 
     // ---------------------------------------------------------------------------------------------
     // 2. Entry zero, every field, against numbers worked out by hand.
@@ -83,6 +83,7 @@ module tb_desc_ram;
     wr(0, 0, 32'hA55A_1122);
     wr(0, 1, 32'h6DB5_5AD5);
     wr(0, 2, 32'hC396_2D35);
+    wr(0, 3, 32'hA1B2_C3D4);
     rd_layer = 4'd0;
     #1;
 
@@ -107,6 +108,7 @@ module tb_desc_ram;
     chk32("word2.enc_base",   {21'd0, q.enc_base},  32'd1333); // 0x535
     chk32("word2.bias_base",  {21'd0, q.bias_base}, 32'd709);  // 0x2C5
     chk32("word2.ac_stride",  {22'd0, q.ac_stride}, 32'd782);  // 0x30E
+    chk32("word3.w_base",     q.w_base, 32'hA1B2_C3D4);
 
     // ---------------------------------------------------------------------------------------------
     // 3. Every entry holds its own data, and a write to one entry cannot be seen in another.
@@ -115,6 +117,7 @@ module tb_desc_ram;
       wr(e, 0, 32'h1000_0000 + 32'(e));
       wr(e, 1, 32'h2000_0000 + 32'(e));
       wr(e, 2, 32'h3000_0000 + 32'(e));
+      wr(e, 3, 32'h4000_0000 + 32'(e));
     end
     for (int e = 0; e < 8; e++) begin
       rd_layer = 4'(e);
@@ -125,6 +128,7 @@ module tb_desc_ram;
         chk32("entry word0", {24'd0, q.d_kb}, 32'h0000_0000 + 32'(e));
         chk32("entry ac_base", {21'd0, q.ac_base}, 32'h0000_0000 + 32'(e));
         chk32("entry enc_base", {21'd0, q.enc_base}, 32'h0000_0000 + 32'(e));
+        chk32("entry w_base", q.w_base, 32'h4000_0000 + 32'(e));
       end
     end
     // THE NEXT-LAYER POINT PORT answers the entry `rd_layer_n` names, and only the point field: entry zero's point is
@@ -152,12 +156,13 @@ module tb_desc_ram;
     if (q.d_kb !== 8'd3) begin fails++; $display("FAIL a write to entry 4 moved the read of entry 3"); end
 
     // ---------------------------------------------------------------------------------------------
-    // 5. Word three does not exist. A write there must change nothing.
+    // 5. Word three is the DDR weight base. A write there lands in w_base only and leaves the other words alone.
     // ---------------------------------------------------------------------------------------------
     wr(3, 3, 32'hFFFF_FFFF);
     rd_layer = 4'd3;
     #1;
-    chk32("word 3 is ignored", {24'd0, q.d_kb}, 32'd3);
+    chk32("word 3 is w_base", q.w_base, 32'hFFFF_FFFF);
+    chk32("word 3 leaves word 0", {24'd0, q.d_kb}, 32'd3);
 
     // ---------------------------------------------------------------------------------------------
     // 6. The later write wins.

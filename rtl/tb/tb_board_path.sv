@@ -103,7 +103,11 @@ module tb_board_path
       .m_axi_rec_awlock(), .m_axi_rec_awcache(), .m_axi_rec_awprot(), .m_axi_rec_awqos(),
       .m_axi_rec_awregion(), .m_axi_rec_awvalid(), .m_axi_rec_awready(1'b0),
       .m_axi_rec_wdata(), .m_axi_rec_wstrb(), .m_axi_rec_wlast(), .m_axi_rec_wvalid(),
-      .m_axi_rec_wready(1'b0), .m_axi_rec_bresp(2'b00), .m_axi_rec_bvalid(1'b0), .m_axi_rec_bready()
+      .m_axi_rec_wready(1'b0), .m_axi_rec_bresp(2'b00), .m_axi_rec_bvalid(1'b0), .m_axi_rec_bready(),
+      .m_axi_w_araddr(), .m_axi_w_arlen(), .m_axi_w_arsize(), .m_axi_w_arburst(), .m_axi_w_arlock(),
+      .m_axi_w_arcache(), .m_axi_w_arprot(), .m_axi_w_arqos(), .m_axi_w_arregion(), .m_axi_w_arvalid(),
+      .m_axi_w_arready(1'b0), .m_axi_w_rdata(64'd0), .m_axi_w_rresp(2'b00), .m_axi_w_rlast(1'b0),
+      .m_axi_w_rvalid(1'b0), .m_axi_w_rready()
   );
 
   // ------------------------------------------------------------------ the bench's own counters

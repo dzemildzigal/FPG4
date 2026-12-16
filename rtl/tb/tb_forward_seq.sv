@@ -33,7 +33,7 @@ module tb_forward_seq
 ();
 
     localparam int unsigned LANES = 4;
-    localparam int unsigned AW    = 8;
+    localparam int unsigned AW    = 10;
 
     logic clk = 1'b0;
     always #5 clk = ~clk;
@@ -60,11 +60,12 @@ module tb_forward_seq
     logic          busy, done;
     logic [7:0]    fires;
     logic [2:0]    phase;
+    logic          super_done;
 
     forward_seq #(.LANES(LANES), .AW(AW)) dut (
         .clk(clk), .clr(clr), .start(start), .kb_count(kb_count), .n_count(n_count), .m_count(m_count),
         .ac_base(ac_base), .wc_base(wc_base),
-        .w_swap(1'b0), .w_stream(w_stream), .w_nst_in('0), .st_mode(1'b0), .ac_blk_st('0), .ac_row_st('0),
+        .w_swap(1'b0), .w_stream(w_stream), .wbuf_loaded(32'hFFFF_FFFF), .w_nst_in('0), .st_mode(1'b0), .ac_blk_st('0), .ac_row_st('0),
         .w_blk_st('0), .w_col_st('0), .ac_grp_st('0), .w_grp_st('0),
         .rd_en(rd_en), .rd_addr_a(rd_addr_a), .rd_addr_w(rd_addr_w),
         .rd_block_a(rd_block_a), .rd_scale_a(rd_scale_a),
@@ -72,7 +73,7 @@ module tb_forward_seq
         .lane_clr(lane_clr), .lane_valid(lane_valid), .lane_last(lane_last),
         .ia(ia), .iw(iw), .sc_a(sc_a), .sc_w(sc_w),
         .acc_last(acc_last), .acc_we(acc_we), .acc_addr(acc_addr), .acc_base(acc_base),
-        .busy(busy), .done(done), .fires(fires), .phase(phase)
+        .busy(busy), .done(done), .fires(fires), .phase(phase), .super_done(super_done)
     );
 
     // ---------------------------------------------------------------- the memory model, one clock of read latency
@@ -224,7 +225,7 @@ module tb_forward_seq
         automatic int groups = n_c / LANES;
         automatic int block_n = groups * m_c * kb_c;
         automatic int elem_n = groups * m_c;
-        automatic int expect_w, p;
+        automatic int expect_w, p, par, qq;
         automatic int g, m, kb, idx, e;
         automatic bit ok;
 
@@ -256,19 +257,20 @@ module tb_forward_seq
 
         check(fire_n == block_n, $sformatf("batch kb %0d n %0d m %0d fired %0d blocks, the walk has %0d", kb_c, n_c, m_c, fire_n, block_n));
         for (g = 0; g < groups; g++) begin
-            p = g % 2;
+            par = (g / (16 / LANES)) % 2;
+            qq  = g % (16 / LANES);
             for (m = 0; m < m_c; m++) begin
                 for (kb = 0; kb < kb_c; kb++) begin
                     idx = ((g * m_c + m) * kb_c) + kb;
                     if (idx < fire_n) begin
-                        expect_w = 128 + (p * kb_c * LANES) + kb * LANES;
+                        expect_w = (par * 256) + (qq * 64) + kb;
                         ok = (rec_a[idx] == AW'(m * kb_c + kb));
                         check(ok, $sformatf("batch kb %0d n %0d m %0d fire %0d group %0d img %0d kb %0d activation %0d, expected %0d",
                                             kb_c, n_c, m_c, idx, g, m, kb, rec_a[idx], m * kb_c + kb));
                         for (int k = 0; k < LANES; k++) begin
-                            ok = (rec_w[k][idx] == AW'(expect_w + k));
+                            ok = (rec_w[k][idx] == AW'(expect_w));
                             check(ok, $sformatf("batch kb %0d n %0d m %0d fire %0d lane %0d weight %0d, expected %0d",
-                                                kb_c, n_c, m_c, idx, k, rec_w[k][idx], expect_w + k));
+                                                kb_c, n_c, m_c, idx, k, rec_w[k][idx], expect_w));
                         end
                         ok = (rec_last[idx] == (kb == kb_c - 1));
                         check(ok, $sformatf("batch kb %0d n %0d m %0d fire %0d marker %0b, expected %0b",
@@ -306,6 +308,7 @@ module tb_forward_seq
         run_batch_case(2, 8, 2);
         run_batch_case(3, 8, 4);
         run_batch_case(4, 12, 3);
+        run_batch_case(2, 32, 2);
 
         if (fails == 0) begin
             // THE LEADING SPACE IS THE HOUSE STYLE AND IT IS LOAD BEARING: `gate.bat` looks for the string " PASS: " to
