@@ -196,8 +196,8 @@ module stage_seq
     logic        fd_row_en;
     // the feeder ports are not used by the walker (fault 165: tie every unused input, an unconnected port is z)
     logic [15:0] col_tile, quad_tile;
-    logic [3:0]  col_nib, quad_bank[LANES];
-    payload_t    col_block[BLOCK], quad_vec[LANES][BLOCK];
+    logic [3:0]  col_nib, quad_bank[4];
+    payload_t    col_block[BLOCK], quad_vec[4][BLOCK];
     scale_t      col_scale, quad_scale;
     logic        col_valid, quad_valid;
 

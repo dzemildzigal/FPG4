@@ -10788,3 +10788,17 @@ accumulator/bias windows.
 `tb_pack_unpack` 10, `tb_weight_window` 262, `tb_weight_axi_rd` 24, `tb_weight_loader` 79, `tb_weight_merge`,
 `tb_stream_path` 100, `tb_stream_lanes8` 68, `tb_stream_lanes16` 68, `tb_stream_model` 51, `tb_stream_model16` 195,
 `tb_stream_restart` 102, `tb_tile_reencode` 578; all prior benches unchanged and PASS.
+
+### 5.192b LANE PARAMETER SWEEP (SYNTHESIS)
+
+- Full `engine_top` OOC synthesis with `LANES=8` (after making `stage_seq` quad widths lane-independent and padding the
+  training maximum group to LANES): **21,537 LUT / 16,223 FF / 89 BRAM / 0 DSP**, path 9.232 ns in OOC synthesis (100 MHz
+  target period 10 ns). This is the first parameter set above four lanes that synthesizes; the full placed build still
+  needs the bias/read-out programming for 8 lanes and the layer-2 output padding decision.
+- `LANES=16` fails at `acc_store` (`[Synth 8-4556]` bank variable 1,572,864 bits > 1,000,000 limit); splitting the
+  accumulator banks and shrinking the accumulator depth (`G_MAX` words per image) is required before 16 lanes can build.
+- The shared maximum unit is still widened with `LANES` (`amax16p UNITS=LANES`) in `engine_top`; only the training side
+  pads its four values with zeros. To keep the "only MAC lanes duplicate" rule, the collector must feed the shared
+  `amax16p UNITS=4` in sub-groups when LANES > 4.
+- Post-fix 20-bench subset gate PASS (`GATES DONE`): stream model/restart/lane benches, board path, engine_top,
+  fwd_model, img_batch, stage_fwd, train_top, collector, enc_block, tile_encode, pack/weight/merge/stream/tile_reencode.

@@ -265,6 +265,12 @@ module engine_top
     logic                     tenc_clip, tenc_done;
     logic                     tmax_start, tmax_valid, tmax_last, tmax_done;
     logic signed [ACC_W-1:0]  tmax_v[4];
+    // The training side always feeds a group of four values. When LANES grows, the shared maximum unit is widened to
+    // LANES by padding the training group with zeros; zero never raises a maximum.
+    logic signed [ACC_W-1:0]  tmax_v_pad[LANES];
+    always_comb begin
+        for (int k = 0; k < LANES; k++) tmax_v_pad[k] = (k < 4) ? tmax_v[k] : '0;
+    end
 
     // the handshake wires of the inference window
     logic        f_awready, f_wready, f_bvalid, f_arready, f_rvalid;
@@ -764,6 +770,6 @@ module engine_top
         .t_v(tenc_v), .t_vs(tenc_vs), .t_amax(tenc_amax), .t_amax_ok(tenc_amax_ok),
         .t_p(tenc_p), .t_scale(tenc_scale), .t_clip(tenc_clip), .t_done(tenc_done),
         .t_max_start(tmax_start), .t_max_valid(tmax_valid), .t_max_last(tmax_last),
-        .t_max_v(tmax_v), .t_amax_mag(tmax_mag), .t_amax_done(tmax_done));
+        .t_max_v(tmax_v_pad), .t_amax_mag(tmax_mag), .t_amax_done(tmax_done));
 
 endmodule
