@@ -65,7 +65,10 @@ if {[llength $clk_port] > 0} {
   puts "SYN NOTE $TOP has no clock port, so no clock constraint was applied"
 }
 report_utilization -file $OUT/util_$TOP$TAG.rpt
+report_utilization -hierarchical -file $OUT/hier_$TOP$TAG.rpt
 report_timing_summary -file $OUT/timing_$TOP$TAG.rpt -delay_type max
+# ALL FAILING ENDPOINTS, ONE PATH EACH, so the next worst path is named without a second run.
+report_timing -delay_type max -slack_lesser_than 0.0 -max_paths 40 -nworst 1 -file $OUT/fail_$TOP$TAG.rpt
 # THE COUNTS COME FROM VIVADO'S OWN UTILIZATION REPORT, not from counting primitives. Counting LUT
 # primitives over-counts any block that contains a carry chain, because the sum logic of a CARRY4 is counted
 # twice. Measured on acc48: the primitive count said 146 and this report says 98. The report is the truth.

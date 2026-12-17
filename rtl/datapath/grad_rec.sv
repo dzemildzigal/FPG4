@@ -54,7 +54,11 @@ module grad_rec
 );
 
     localparam int NWORD = (N * GW) / 64;           // twelve words for sixteen values of forty-eight bits
-    localparam int BEATS = N / LANES;               // four beats for sixteen values of four lanes
+    // Training records are sixteen values. For LANES <= 16 the take width is LANES and the writer takes N/LANES
+    // beats. For LANES > 16 the engine produces a wider take; the record writer still assembles sixteen values from
+    // the low slice until the stage-2 streamed training path replaces this fixed record interface.
+    localparam int TAKEW = (LANES < N) ? LANES : N;
+    localparam int BEATS = (LANES < N) ? (N / LANES) : 1;
 
     typedef enum logic [2:0] { S_IDLE, S_TAKE, S_SHOW, S_WRITE, S_NEXT, S_DONE } state_e;
     state_e state_q;
@@ -70,6 +74,17 @@ module grad_rec
     logic [3:0]    beat_q;
     logic [N*GW-1:0] hold_q;
     logic [3:0]    wcnt_q;
+    logic [N*GW-1:0] hold_next;
+
+    // Shift-register assembly: each take enters the high slice and the old data moves down one slice. After BEATS
+    // takes slice0 is the first beat. No dynamic write index -> no 4-way write mux across 768 bits.
+    generate
+        if (TAKEW == N) begin : g_full
+            assign hold_next = lane_g[N*GW-1:0];
+        end else begin : g_part
+            assign hold_next = {lane_g[TAKEW*GW-1:0], hold_q[N*GW-1:TAKEW*GW]};
+        end
+    endgenerate
 
     assign dbg_rec  = rec_q;
     assign dbg_beat = beat_q;
@@ -116,7 +131,7 @@ module grad_rec
                 // one lane set a clock: the sixteenth value is the last beat of the block
                 S_TAKE: begin
                     if (vld) begin
-                        hold_q[beat_q*LANES*GW +: LANES*GW] <= lane_g;
+                        hold_q <= hold_next;
                         if (beat_q == 4'(BEATS - 1)) begin
                             beat_q  <= '0;
                             wcnt_q  <= '0;
@@ -131,6 +146,7 @@ module grad_rec
                 S_WRITE: begin
                     wcnt_q <= wcnt_q + 4'(1);
                     addr_q <= addr_q + AW'(1);
+                    hold_q <= hold_q >> 64;
                     if (wcnt_q == 4'(NWORD - 1)) state_q <= S_NEXT;
                 end
                 S_NEXT: begin
@@ -151,7 +167,7 @@ module grad_rec
 
     assign wr_en   = (state_q == S_WRITE) && !stall;
     assign wr_addr = addr_q;
-    assign wr_data = hold_q[wcnt_q*64 +: 64];
+    assign wr_data = hold_q[63:0];
 
     assign done    = (state_q == S_DONE);
 

@@ -32,7 +32,9 @@ module train_top
     parameter int unsigned TAW    = 8,         // log2 of NT: the flat block address is {tile, bank}, TAW + 4 bits
     parameter int unsigned NB     = 8,
     parameter int unsigned NF     = 64,
-    parameter int unsigned RAW    = 32
+    parameter int unsigned RAW    = 32,
+    parameter int unsigned ACC_DEPTH = 2048,
+    parameter int unsigned N_HP  = 1
 )(
     input  logic                     clk,
     input  logic                     clr,
@@ -52,6 +54,9 @@ module train_top
     input  logic                     wl_beat_valid,
     input  logic [63:0]              wl_beat_data,
     output logic                     wl_beat_ready,
+    input  logic                     wl3_beat_valid,
+    input  logic [63:0]              wl3_beat_data[3],
+    output logic                     wl3_beat_ready,
     output logic [31:0]              wl_super_loaded,
     input  logic [14:0]              fwd_acc_base,
     input  logic                     fwd_ext_rd,
@@ -135,6 +140,7 @@ module train_top
     output logic                     tmax_last,
     output logic signed [ACC_W-1:0]  tmax_v[4],
     input  logic signed [ACC_W-1:0]  tmax_mag,
+    input  logic signed [ACC_W-1:0]  tmax_mag_now[4],
     input  logic                     tmax_done
 );
 
@@ -179,14 +185,16 @@ module train_top
 
     // ---- the sequencer
     train_step #(.NLAYER(NLAYER), .BLOCK(BLOCK), .LANES(LANES), .DW(DW), .AW(6), .BAW(3), .GAW(2), .TAW(TAW),
-                 .NT(NT), .GW(GW), .PW(PW), .RAW(RAW))
+                 .NT(NT), .GW(GW), .PW(PW), .RAW(RAW), .ACC_DEPTH(ACC_DEPTH), .N_HP(N_HP))
     u_step (
         .clk(clk), .clr(clr), .start(start & mode), .rec_stall(rec_stall),
         .fwd_start(fwd_start), .fwd_kb(fwd_kb), .fwd_n(fwd_n), .fwd_m(fwd_m),
         .fwd_ac_base(fwd_ac_base), .fwd_wc_base(fwd_wc_base), .fwd_p(fwd_p), .fwd_wstream(fwd_wstream),
         .wl_start(wl_start), .wl_tiles(wl_tiles), .wl_kb(wl_kb),
         .wl_beat_valid(wl_beat_valid), .wl_beat_data(wl_beat_data),
-        .wl_beat_ready(wl_beat_ready), .wl_super_loaded(wl_super_loaded),
+        .wl_beat_ready(wl_beat_ready),
+        .wl3_beat_valid(wl3_beat_valid), .wl3_beat_data(wl3_beat_data), .wl3_beat_ready(wl3_beat_ready),
+        .wl_super_loaded(wl_super_loaded),
         .fwd_acc_base(fwd_acc_base), .fwd_ext_rd(fwd_ext_rd),
         .ext_rd_en(ext_rd_en), .ext_rd_addr(ext_rd_addr), .ext_rd_data(ext_rd_data),
         .dbg_en(dbg_en), .dbg_addr(dbg_addr), .dbg_word(dbg_word),
@@ -224,6 +232,6 @@ module train_top
         .tenc_v(tenc_v), .tenc_vs(tenc_vs), .tenc_amax(tenc_amax), .tenc_amax_ok(tenc_amax_ok),
         .tenc_p(tenc_p), .tenc_scale(tenc_scale), .tenc_clip(tenc_clip), .tenc_done(tenc_done),
         .tmax_start(tmax_start), .tmax_valid(tmax_valid), .tmax_last(tmax_last), .tmax_v(tmax_v),
-        .tmax_mag(tmax_mag), .tmax_done(tmax_done));
+        .tmax_mag(tmax_mag), .tmax_mag_now(tmax_mag_now), .tmax_done(tmax_done));
 
 endmodule

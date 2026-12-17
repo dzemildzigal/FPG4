@@ -62,7 +62,7 @@ module tb_stage_fwd;
         .tenc_start(), .tenc_p_exp(), .tenc_up(), .tenc_v(), .tenc_vs(), .tenc_amax(), .tenc_amax_ok(),
         .tenc_p('{default:'0}), .tenc_scale('0), .tenc_clip(1'b0), .tenc_done(1'b0),
         .tmax_start(), .tmax_valid(), .tmax_last(), .tmax_v(),
-        .tmax_mag('0), .tmax_done(1'b0));
+        .tmax_mag('0), .tmax_mag_now('{default:'0}), .tmax_done(1'b0));
 
     int M, N, KB, PEXP, ACB, WCB;
     int dummy1, dummy2, vtmp;

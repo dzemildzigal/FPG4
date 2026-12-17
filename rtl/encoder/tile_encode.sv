@@ -60,7 +60,9 @@ module tile_encode
     output logic                     win_en,
     output logic [BAW-1:0]           win_blk,
     output logic [AW-1:0]            win_pos,
-    input  logic signed [DW-1:0]     win_vec[16],
+    input  logic signed [DW-1:0]     win_vec[16],      // column: sixteen images of one position
+    input  logic signed [DW-1:0]     win_row_vec[16],  // row: sixteen positions of one image
+    input  logic                     win_row_mode,
     input  logic                     win_valid,
 
     // THE TILE STORE'S WRITE PORT. One record of sixteen payload codes, and the tile's scale once per tile.
@@ -96,10 +98,11 @@ module tile_encode
     output logic                     amax_last_o,
     output logic signed [ACC_W-1:0]  amax_v_o[4],
     input  logic signed [ACC_W-1:0]  amax_mag_i,
-    input  logic                     amax_done_i
+    input  logic                     amax_done_i,
+    input  logic signed [ACC_W-1:0]  amax_mag_now_i[4]
 );
 
-    typedef enum logic [2:0] {S_IDLE, S_AMAX, S_AWAIT, S_COL, S_CODE, S_WRITE, S_NEXT, S_DONE} state_e;
+    typedef enum logic [3:0] {S_IDLE, S_AMAX, S_AWAIT, S_COL, S_MAG, S_CODE, S_WRITE, S_NEXT, S_DONE} state_e;
     state_e st;
 
     // the run's own values, latched when it starts
@@ -132,13 +135,22 @@ module tile_encode
     // UNITS=16 the fold is three 48-bit comparators deep in one clock and the routed build measured it at 11.1 ns
     // (WNS -1.33 ns on bitstream 2, the worst path in the chip). UNITS=4 is one comparator deep, costs a third of
     // the LUTs and half the registers, and the max pass takes four clocks per column instead of one.
+    // THE FOUR-VALUE GROUP IS SHARED BY THE MAX PASS AND THE MAGNITUDE PASS. Both passes walk groups of four
+    // values from the window, so one selector serves both ports and the row/column choice is made once per group.
     logic [1:0]               amax_grp;
-    logic [3:0]               amax_base;
+    logic [1:0]               mag_step_q;
+    logic [1:0]               grp_sel;
+    logic [3:0]               grp_base;
+    logic signed [DW-1:0]     grp_vec[4];
 
     always_comb begin
         amax_grp  = 2'(amc - 3'd2);             // amc 2..5 -> group 0..3
-        amax_base = {amax_grp, 2'b00};          // base 0, 4, 8, 12
-        for (int i = 0; i < 4; i++) amax_v_o[i] = ACC_W'(win_vec[amax_base + 4'(i)]);
+        grp_sel   = (st == S_AMAX) ? amax_grp : mag_step_q;
+        grp_base  = {grp_sel, 2'b00};
+        for (int i = 0; i < 4; i++) begin
+            grp_vec[i] = win_row_mode ? win_row_vec[grp_base + 4'(i)] : win_vec[grp_base + 4'(i)];
+        end
+        for (int i = 0; i < 4; i++) amax_v_o[i] = ACC_W'(grp_vec[i]);
     end
 
     assign amax_valid_o = (st == S_AMAX) && (amc >= 3'd2);
@@ -152,34 +164,45 @@ module tile_encode
     // magnitudes at the layer point, from the collector", and the collector runs `mag48` on each value first. This file
     // fed the signed value into the magnitude port, so every negative integer arrived as a forty eight bit two's
     // complement number, which is a magnitude of about 2^48: every code clipped to the top of the grid.
-    logic [ACC_W-1:0]         enc_mag[BLOCK];
+    // FOUR MAGNITUDE UNITS SHARED OVER FOUR CLOCKS. Sixteen mag48 instances per encoder cost 1,152 LUT; the
+    // magnitude pass is not on a throughput edge that needs all sixteen in one clock. Four units read the held
+    // window column four values per clock and fill the same sixteen-slot magnitude/sign registers.
+    logic signed [DW-1:0]     mag_src[4];
+    logic [ACC_W-1:0]         mag_w[4];
+    logic [ACC_W-1:0]         enc_mag_q[BLOCK];
+    logic [BLOCK-1:0]         enc_sgn_q;
+    logic                     enc_started_q;
 
-    genvar gm;
-    generate
-        for (gm = 0; gm < BLOCK; gm++) begin : g_mag
-            mag48 u_mag (.v(ACC_W'(win_vec[gm])), .mag(enc_mag[gm]));
-        end
-    endgenerate
+    always_comb begin
+        for (int i = 0; i < 4; i++) mag_src[i] = grp_vec[i];
+    end
+    always_comb begin
+        for (int gm = 0; gm < 4; gm++) mag_w[gm] = ACC_W'(amax_mag_now_i[gm]);
+    end
 
     always_comb begin
         for (int i = 0; i < BLOCK; i++) begin
-            enc_v_o[i]  = ACC_W'(enc_mag[i]);    // the magnitude, which is never negative
-            enc_vs_o[i] = win_vec[i][DW-1];      // and its sign
+            enc_v_o[i]  = signed'(enc_mag_q[i]);
+            enc_vs_o[i] = enc_sgn_q[i];
         end
     end
 
-    // ONE WINDOW READ IS EXACTLY ONE RECORD: sixteen images at one position are the record's sixteen payloads, so the mask
-    // is latched here and held until S_WRITE, with no buffer in between.
+    // THE MASK IS MADE WHILE THE MAGNITUDES ARE MADE. Both need the same sixteen selected values, four per
+    // clock, so four comparators replace sixteen and the row/column selection is already done in `grp_vec`.
     logic [BLOCK-1:0] msk_q;
+    logic [3:0]       msk_step;
+    always_comb begin
+        for (int i = 0; i < 4; i++) msk_step[i] = (mag_src[i] > 0);
+    end
     always_ff @(posedge clk) begin
         if (clr) begin
             msk_q <= '0;
-        end else if ((st == S_COL) && phi && win_valid) begin
-            for (int i = 0; i < BLOCK; i++) msk_q[i] <= (win_vec[i] > 0);
+        end else if (st == S_MAG) begin
+            for (int i = 0; i < 4; i++) msk_q[int'(mag_step_q) * 4 + i] <= msk_step[i];
         end
     end
 
-    assign enc_start     = (st == S_COL) && phi && win_valid;
+    assign enc_start     = (st == S_CODE) && !enc_started_q;
     assign enc_start_o   = enc_start;
     assign enc_p_exp_o   = pe_q;
     assign enc_up_o      = up_q;
@@ -222,6 +245,10 @@ module tile_encode
             phi    <= 1'b0;
             reqed  <= 1'b0;
             sc_q   <= '0;
+            mag_step_q <= 2'd0;
+            enc_started_q <= 1'b0;
+            enc_sgn_q <= '0;
+            for (int i = 0; i < BLOCK; i++) enc_mag_q[i] <= '0;
             tiles  <= 32'd0;
             clips  <= 32'd0;
         end else begin
@@ -264,15 +291,29 @@ module tile_encode
                 S_COL: if (!phi) reqed <= 1'b1;
                        else if (win_valid && reqed) begin
                            reqed <= 1'b0;
-                           st <= S_CODE;                        // `enc_start` is combinational on this clock
+                           mag_step_q <= 2'd0;
+                           st <= S_MAG;
                        end
-                S_CODE: if (enc_done_i) begin
-                    if (enc_clip_i) clips <= clips + 32'd1;
-                    // THE TILE'S SCALE IS LATCHED HERE, one clock BEFORE the write that carries it. Latching it in the
-                    // write state put the PREVIOUS tile's scale on the port, because a non-blocking assignment does not
-                    // take effect in the clock that makes it.
-                    sc_q <= enc_scale_i;
-                    st   <= S_WRITE;
+                S_MAG: begin
+                    for (int i = 0; i < 4; i++) begin
+                        enc_mag_q[int'(mag_step_q) * 4 + i] <= mag_w[i];
+                        enc_sgn_q[int'(mag_step_q) * 4 + i] <= mag_src[i][DW-1];
+                    end
+                    if (mag_step_q == 2'd3) begin
+                        enc_started_q <= 1'b0;
+                        st <= S_CODE;
+                    end else begin
+                        mag_step_q <= mag_step_q + 2'd1;
+                    end
+                end
+                S_CODE: begin
+                    if (enc_start) enc_started_q <= 1'b1;
+                    if (enc_done_i) begin
+                        if (enc_clip_i) clips <= clips + 32'd1;
+                        // THE TILE'S SCALE IS LATCHED HERE, one clock BEFORE the write that carries it.
+                        sc_q <= enc_scale_i;
+                        st   <= S_WRITE;
+                    end
                 end
                 S_WRITE: begin
                     // THE COUNTER COUNTS TILES, NOT RECORDS. It is called `tiles` and the caller compares it with the

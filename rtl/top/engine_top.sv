@@ -25,7 +25,10 @@ module engine_top
     parameter int unsigned PW     = 7,
     parameter int unsigned RAW    = 32,
     parameter int unsigned AW     = 12,        // the block address width, 4096 blocks of sixteen
-    parameter int unsigned LANES  = 4
+    parameter int unsigned LANES  = 4,
+    // 0 selects the synthesis default for the lane count: the accumulator holds G_MAX=16 images of the model's
+    // 64 outputs, or the largest training gradient tensor, in words per lane (1024/LANES).
+    parameter int unsigned ACC_DEPTH = 0
 )(
     input  logic        clk,
     input  logic        clr,
@@ -103,10 +106,48 @@ module engine_top
     input  logic [1:0]  m_axi_w_rresp,
     input  logic        m_axi_w_rlast,
     input  logic        m_axi_w_rvalid,
-    output logic        m_axi_w_rready
+    output logic        m_axi_w_rready,
+    // ---- weight read masters 1 and 2: the other two 64-bit HP read ports of the 3-port parallel stream
+    output logic [31:0] m_axi_w1_araddr,
+    output logic [7:0]  m_axi_w1_arlen,
+    output logic [2:0]  m_axi_w1_arsize,
+    output logic [1:0]  m_axi_w1_arburst,
+    output logic        m_axi_w1_arlock,
+    output logic [3:0]  m_axi_w1_arcache,
+    output logic [2:0]  m_axi_w1_arprot,
+    output logic [3:0]  m_axi_w1_arqos,
+    output logic [3:0]  m_axi_w1_arregion,
+    output logic        m_axi_w1_arvalid,
+    input  logic        m_axi_w1_arready,
+    input  logic [63:0] m_axi_w1_rdata,
+    input  logic [1:0]  m_axi_w1_rresp,
+    input  logic        m_axi_w1_rlast,
+    input  logic        m_axi_w1_rvalid,
+    output logic        m_axi_w1_rready,
+    output logic [31:0] m_axi_w2_araddr,
+    output logic [7:0]  m_axi_w2_arlen,
+    output logic [2:0]  m_axi_w2_arsize,
+    output logic [1:0]  m_axi_w2_arburst,
+    output logic        m_axi_w2_arlock,
+    output logic [3:0]  m_axi_w2_arcache,
+    output logic [2:0]  m_axi_w2_arprot,
+    output logic [3:0]  m_axi_w2_arqos,
+    output logic [3:0]  m_axi_w2_arregion,
+    output logic        m_axi_w2_arvalid,
+    input  logic        m_axi_w2_arready,
+    input  logic [63:0] m_axi_w2_rdata,
+    input  logic [1:0]  m_axi_w2_rresp,
+    input  logic        m_axi_w2_rlast,
+    input  logic        m_axi_w2_rvalid,
+    output logic        m_axi_w2_rready
     // THE TRAINING WINDOW IS REACHED THROUGH THE SAME AXI-LITE PORT (addresses 0x100 and above). Its map is
     // described at the training window section below.
 );
+
+    localparam int unsigned ACC_DEPTH_L = (ACC_DEPTH != 0) ? ACC_DEPTH :
+        ((LANES <= 4) ? 2048 : (16 * ((64 + LANES - 1) / LANES)));
+    localparam int unsigned ACC_RGN_L   = (LANES <= 64) ? (64 / LANES) : 1;
+    localparam int unsigned BIAS_DEPTH_L = (LANES <= 64) ? (1024 / LANES) : 16;
 
     // ============================================================================================================================
     // THE STREAMING FRONT END AROUND `fwd_shell` (the old fwd_top body), ON THE SAME ONE ENGINE
@@ -164,6 +205,10 @@ module engine_top
     logic                    bw_en;
     logic [AW-1:0]           bw_addr;
     logic signed [ACC_W-1:0] bw_data[LANES];
+    logic                    bw_lane_we;
+    logic [AW-1:0]           bw_lane_addr;
+    logic [6:0]              bw_lane_idx;
+    logic signed [ACC_W-1:0] bw_lane_data;
 
     logic [AW-1:0] win_base, win_blk;
     logic [15:0]   img_n;
@@ -241,18 +286,27 @@ module engine_top
     logic signed [ACC_W-1:0]  sh_enc_v[BLOCK];
     logic                     sh_enc_vs[BLOCK];
     logic signed [ACC_W-1:0]  sh_enc_amax, sh_amax_mag;
+    logic signed [ACC_W-1:0]  max_mag_now[4];
     logic                     sh_enc_amax_take, sh_enc_clip, sh_enc_done;
     payload_t                 sh_enc_p[BLOCK];
     scale_t                   sh_enc_scale;
     logic                     sh_max_start, sh_max_valid, sh_max_last, sh_max_clr, sh_amax_done;
-    logic signed [ACC_W-1:0]  sh_max_v[LANES];
+    logic signed [ACC_W-1:0]  sh_max_v[4];
     logic                     wload_start;
     logic [31:0]              wload_tiles;
     logic [7:0]               wload_kb;
     logic [31:0]              wload_base;
     logic [31:0]              wload_beats;
+    logic [31:0]              wload_pbeats, wload_poff;
     logic                     wl_beat_valid, wl_beat_ready;
     logic [63:0]              wl_beat_data;
+    logic                     wl3_beat_valid, wl3_beat_ready;
+    logic [63:0]              wl3_beat_data[3];
+    logic                     wm_in_valid[3];
+    logic                     wm_in_ready[3];
+    logic [63:0]              wm_in_data[3];
+    logic                     wm_out_valid, wm_out_ready;
+    logic [63:0]              wm_out_data[3];
     logic [31:0]              wl_super_loaded;
 
     logic signed [8:0]        tenc_p_exp;
@@ -265,12 +319,6 @@ module engine_top
     logic                     tenc_clip, tenc_done;
     logic                     tmax_start, tmax_valid, tmax_last, tmax_done;
     logic signed [ACC_W-1:0]  tmax_v[4];
-    // The training side always feeds a group of four values. When LANES grows, the shared maximum unit is widened to
-    // LANES by padding the training group with zeros; zero never raises a maximum.
-    logic signed [ACC_W-1:0]  tmax_v_pad[LANES];
-    always_comb begin
-        for (int k = 0; k < LANES; k++) tmax_v_pad[k] = (k < 4) ? tmax_v[k] : '0;
-    end
 
     // the handshake wires of the inference window
     logic        f_awready, f_wready, f_bvalid, f_arready, f_rvalid;
@@ -363,7 +411,9 @@ module engine_top
         .dbg_addr(dbg_addr), .dbg_req(dbg_req),
         .wr_pulses(wr_pulses), .first_fire(first_fire), .bridge_bytes(bridge_bytes), .tick_eng(tick_eng),
         .tick_top(tick_top), .start_pulses(start_pulses), .clr_pulses(clr_pulses),
-        .bw_en(bw_en), .bw_addr(bw_addr), .bw_data(bw_data), .wait_cycles(wait_cycles),
+        .bw_en(bw_en), .bw_addr(bw_addr), .bw_data(bw_data),
+        .bw_lane_we(bw_lane_we), .bw_lane_addr(bw_lane_addr), .bw_lane_idx(bw_lane_idx), .bw_lane_data(bw_lane_data),
+        .wait_cycles(wait_cycles),
         .idle_cycles(idle_cycles), .noreq_cycles(noreq_cycles),
         .tick32(tick32), .last_run_at(last_run_at), .done_at(done_at),
         .win_base(win_base), .win_blk(win_blk), .win_n(win_n), .win_credits(win_credits), .win_w(win_w),
@@ -450,7 +500,7 @@ module engine_top
     assign m_axis_result_tvalid = out_mvalid && out_ok;
 
     // ------------------------------------------------------------------ the streaming shell
-    fwd_shell #(.AW(AW), .ACC_DEPTH(1024), .ACC_RGN(16), .ENC_RGN(8), .LANES(LANES), .FMT(SCALE_UE6M2)) u_engine (
+    fwd_shell #(.AW(AW), .ACC_DEPTH(ACC_DEPTH_L), .ACC_RGN(ACC_RGN_L), .BIAS_DEPTH(BIAS_DEPTH_L), .ENC_RGN(8), .LANES(LANES), .FMT(SCALE_UE6M2)) u_engine (
         .clk(clk), .clr(eng_clr),
         .s_valid(s_valid), .s_block(gb_block), .s_scale(gb_scale), .s_ready(s_ready), .base_addr('0),
         .win_base(win_base), .win_blk(win_blk), .win_n(win_n), .win_start(img_done),
@@ -467,6 +517,7 @@ module engine_top
         .acc_over(e_acc_over), .batch_done(batch_done), .batch_last_img(batch_last_img),
         .start(start), .busy(busy), .done(done),
         .bw_en(bw_en), .bw_addr(bw_addr), .bw_data(bw_data),
+        .bw_lane_we(bw_lane_we), .bw_lane_addr(bw_lane_addr), .bw_lane_idx(bw_lane_idx), .bw_lane_data(bw_lane_data),
         .o_req(eng_req), .o_addr(eng_addr), .o_addr_in(ro_addr_in), .o_valid(o_valid), .o_addr_out(o_addr_out),
         .o_data(o_data),
         .words_loaded(words_loaded),
@@ -480,7 +531,7 @@ module engine_top
         .enc_groups(enc_groups), .enc_lost(enc_lost), .enc_hold(enc_hold), .enc_pend(enc_pend_w),
         .eng_start(sh_start), .eng_kb(sh_kb), .eng_n(sh_n), .eng_m(sh_m), .eng_wstream(sh_wstream),
         .wload_start(wload_start), .wload_tiles(wload_tiles), .wload_kb(wload_kb), .wload_base(wload_base),
-        .wload_beats(wload_beats),
+        .wload_beats(wload_beats), .wload_pbeats(wload_pbeats), .wload_poff(wload_poff),
         .eng_ac_base(sh_ac_base), .eng_wc_base(sh_wc_base), .eng_acc_base(sh_acc_base), .eng_p_exp(sh_p_exp),
         .eng_busy(sh_busy), .eng_done(sh_done), .eng_walk_busy(sh_walk_busy),
         .eng_rd_en(sh_rd_en), .eng_rd_addr(sh_rd_addr), .eng_rd_data(sh_rd_data),
@@ -494,7 +545,7 @@ module engine_top
         .sh_enc_clip(sh_enc_clip), .sh_enc_done(sh_enc_done),
         .sh_max_start(sh_max_start), .sh_max_valid(sh_max_valid), .sh_max_last(sh_max_last),
         .sh_max_v(sh_max_v), .sh_max_clr(sh_max_clr),
-        .sh_amax_mag(sh_amax_mag), .sh_amax_done(sh_amax_done));
+        .sh_amax_mag(sh_amax_mag), .sh_mag_now(max_mag_now), .sh_amax_done(sh_amax_done));
 
     // ============================================================================================================================
     // THE TRAINING WINDOW (addresses 0x100 and above) AND THE ONE ENGINE
@@ -682,12 +733,13 @@ module engine_top
         .busy(rec_busy), .wr_stall(rec_stall), .words(rec_words), .bursts(rec_bursts),
         .ovf(rec_ovf), .berr(rec_berr));
 
-    // ------------------------------------------------------------------ the weight read master (5.191.5)
-    // One 64-bit AXI4 read master on the PS HP2 read channel. `wload_tiles` is the number of 16-record tiles; one tile
-    // is two 8-record groups = 18 beats, so n_beats = tiles * 18 = (tiles<<4) + (tiles<<1).
-    weight_axi_rd #(.AXI_AW(32), .MAX_BURST(16), .OUTSTANDING(4)) u_wread (
-        .clk(clk), .clr(clr), .start(wload_start), .base_addr(wload_base), .n_beats(wload_beats),
-        .beat_valid(wl_beat_valid), .beat_ready(wl_beat_ready), .beat_data(wl_beat_data), .beat_last(),
+    // ------------------------------------------------------------------ the three parallel weight read masters (5.191.5a)
+    // Each port reads its own 3-beat chunk of every group from its own HP port. The merge block holds one FIFO per
+    // port and emits one beat from each port per clock (192 bits per clock). `wload_poff = 48*tiles` bytes separates
+    // the three contiguous port substreams inside the layer's weight buffer.
+    weight_axi_rd #(.AXI_AW(32), .MAX_BURST(16), .OUTSTANDING(4)) u_wread0 (
+        .clk(clk), .clr(clr), .start(wload_start), .base_addr(wload_base), .n_beats(wload_pbeats),
+        .beat_valid(wm_in_valid[0]), .beat_ready(wm_in_ready[0]), .beat_data(wm_in_data[0]), .beat_last(),
         .busy(), .done(), .beats(), .bursts(), .err(),
         .m_axi_araddr(m_axi_w_araddr), .m_axi_arlen(m_axi_w_arlen), .m_axi_arsize(m_axi_w_arsize),
         .m_axi_arburst(m_axi_w_arburst), .m_axi_arlock(m_axi_w_arlock), .m_axi_arcache(m_axi_w_arcache),
@@ -695,6 +747,35 @@ module engine_top
         .m_axi_arvalid(m_axi_w_arvalid), .m_axi_arready(m_axi_w_arready),
         .m_axi_rdata(m_axi_w_rdata), .m_axi_rresp(m_axi_w_rresp), .m_axi_rlast(m_axi_w_rlast),
         .m_axi_rvalid(m_axi_w_rvalid), .m_axi_rready(m_axi_w_rready));
+
+    weight_axi_rd #(.AXI_AW(32), .MAX_BURST(16), .OUTSTANDING(4)) u_wread1 (
+        .clk(clk), .clr(clr), .start(wload_start), .base_addr(wload_base + wload_poff), .n_beats(wload_pbeats),
+        .beat_valid(wm_in_valid[1]), .beat_ready(wm_in_ready[1]), .beat_data(wm_in_data[1]), .beat_last(),
+        .busy(), .done(), .beats(), .bursts(), .err(),
+        .m_axi_araddr(m_axi_w1_araddr), .m_axi_arlen(m_axi_w1_arlen), .m_axi_arsize(m_axi_w1_arsize),
+        .m_axi_arburst(m_axi_w1_arburst), .m_axi_arlock(m_axi_w1_arlock), .m_axi_arcache(m_axi_w1_arcache),
+        .m_axi_arprot(m_axi_w1_arprot), .m_axi_arqos(m_axi_w1_arqos), .m_axi_arregion(m_axi_w1_arregion),
+        .m_axi_arvalid(m_axi_w1_arvalid), .m_axi_arready(m_axi_w1_arready),
+        .m_axi_rdata(m_axi_w1_rdata), .m_axi_rresp(m_axi_w1_rresp), .m_axi_rlast(m_axi_w1_rlast),
+        .m_axi_rvalid(m_axi_w1_rvalid), .m_axi_rready(m_axi_w1_rready));
+
+    weight_axi_rd #(.AXI_AW(32), .MAX_BURST(16), .OUTSTANDING(4)) u_wread2 (
+        .clk(clk), .clr(clr), .start(wload_start),
+        .base_addr(wload_base + wload_poff + wload_poff), .n_beats(wload_pbeats),
+        .beat_valid(wm_in_valid[2]), .beat_ready(wm_in_ready[2]), .beat_data(wm_in_data[2]), .beat_last(),
+        .busy(), .done(), .beats(), .bursts(), .err(),
+        .m_axi_araddr(m_axi_w2_araddr), .m_axi_arlen(m_axi_w2_arlen), .m_axi_arsize(m_axi_w2_arsize),
+        .m_axi_arburst(m_axi_w2_arburst), .m_axi_arlock(m_axi_w2_arlock), .m_axi_arcache(m_axi_w2_arcache),
+        .m_axi_arprot(m_axi_w2_arprot), .m_axi_arqos(m_axi_w2_arqos), .m_axi_arregion(m_axi_w2_arregion),
+        .m_axi_arvalid(m_axi_w2_arvalid), .m_axi_arready(m_axi_w2_arready),
+        .m_axi_rdata(m_axi_w2_rdata), .m_axi_rresp(m_axi_w2_rresp), .m_axi_rlast(m_axi_w2_rlast),
+        .m_axi_rvalid(m_axi_w2_rvalid), .m_axi_rready(m_axi_w2_rready));
+
+    weight_merge3 #(.PORTS(3), .DEPTH(32), .AW(5)) u_wmerge (
+        .clk(clk), .clr(clr), .start(wload_start), .n_tuples(wload_pbeats),
+        .in_valid(wm_in_valid), .in_ready(wm_in_ready), .in_data(wm_in_data),
+        .out_valid(wm_out_valid), .out_ready(wm_out_ready), .out_data(wm_out_data), .out_last(),
+        .busy(), .done(), .tuples_done());
 
     // ---- the read data of the training window, combinational from the accepted address
     always_comb begin
@@ -717,13 +798,16 @@ module engine_top
 
     // THE ONE ENGINE, WITH THE TRAINING MECHANISMS AND THE FORWARD PASS ON THE SAME INSTANCE.
     // The forward pass is driven by `fwd_shell` above; the training step by the host window (`go` / `h_mode`).
-    train_top #(.NLAYER(NLAYER), .BLOCK(16), .LANES(LANES), .DW(40), .GW(48), .PW(PW), .NT(256), .TAW(TAW), .RAW(RAW)) u_train (
+    train_top #(.NLAYER(NLAYER), .BLOCK(16), .LANES(LANES), .DW(40), .GW(48), .PW(PW), .NT(256), .TAW(TAW), .RAW(RAW),
+                .ACC_DEPTH(ACC_DEPTH_L), .N_HP(3)) u_train (
         .clk(clk), .clr(clr), .start(go), .mode(h_mode), .rec_stall(rec_stall),
         .fwd_start(sh_start), .fwd_kb(sh_kb), .fwd_n(sh_n), .fwd_m(sh_m), .fwd_wstream(sh_wstream),
         .fwd_ac_base((TAW+4)'(sh_ac_base)), .fwd_wc_base((TAW+4)'(sh_wc_base)), .fwd_p(sh_p_exp),
         .wl_start(wload_start), .wl_tiles(wload_tiles), .wl_kb(wload_kb),
-        .wl_beat_valid(wl_beat_valid), .wl_beat_data(wl_beat_data),
-        .wl_beat_ready(wl_beat_ready), .wl_super_loaded(wl_super_loaded),
+        .wl_beat_valid(1'b0), .wl_beat_data(64'd0),
+        .wl_beat_ready(wl_beat_ready),
+        .wl3_beat_valid(wm_out_valid), .wl3_beat_data(wm_out_data), .wl3_beat_ready(wm_out_ready),
+        .wl_super_loaded(wl_super_loaded),
         .fwd_acc_base(sh_acc_base), .fwd_ext_rd(1'b1),
         .ext_rd_en(sh_rd_en), .ext_rd_addr(sh_rd_addr), .ext_rd_data(sh_rd_data),
         .dbg_en(dbg_req), .dbg_addr(15'(dbg_addr)), .dbg_word(dbg_word),
@@ -753,12 +837,12 @@ module engine_top
         .tenc_v(tenc_v), .tenc_vs(tenc_vs), .tenc_amax(tenc_amax), .tenc_amax_ok(tenc_amax_ok),
         .tenc_p(tenc_p), .tenc_scale(tenc_scale), .tenc_clip(tenc_clip), .tenc_done(tenc_done),
         .tmax_start(tmax_start), .tmax_valid(tmax_valid), .tmax_last(tmax_last), .tmax_v(tmax_v),
-        .tmax_mag(tmax_mag), .tmax_done(tmax_done));
+        .tmax_mag(tmax_mag), .tmax_mag_now(max_mag_now), .tmax_done(tmax_done));
 
     // ------------------------------------------------------------------ one encoder, one maximum unit
     // THE TWO PATHS NEVER RUN IN THE SAME CLOCK: the training step's `busy` selects its side, and while it is low the
     // streaming read-out path owns the encoder. Saves a second `enc_block` (1,525 LUT) and a second `amax16p` (538).
-    enc_share #(.FMT(SCALE_UE6M2), .LANES(BLOCK), .QUNITS(2), .UNITS(LANES)) u_enc (
+    enc_share #(.FMT(SCALE_UE6M2), .LANES(BLOCK), .QUNITS(2), .UNITS(4)) u_enc (
         .clk(clk), .clr(clr), .s_clr(eng_clr), .s_max_clr(sh_max_clr), .sel_train(t_busy),
         .s_p_exp(sh_enc_p_exp), .s_start(sh_enc_start), .s_up(sh_enc_up),
         .s_v(sh_enc_v), .s_vs(sh_enc_vs), .s_amax(sh_enc_amax), .s_amax_ok(sh_enc_amax_ok),
@@ -770,6 +854,7 @@ module engine_top
         .t_v(tenc_v), .t_vs(tenc_vs), .t_amax(tenc_amax), .t_amax_ok(tenc_amax_ok),
         .t_p(tenc_p), .t_scale(tenc_scale), .t_clip(tenc_clip), .t_done(tenc_done),
         .t_max_start(tmax_start), .t_max_valid(tmax_valid), .t_max_last(tmax_last),
-        .t_max_v(tmax_v_pad), .t_amax_mag(tmax_mag), .t_amax_done(tmax_done));
+        .t_max_v(tmax_v), .t_amax_mag(tmax_mag), .t_amax_done(tmax_done),
+        .max_mag_now(max_mag_now));
 
 endmodule

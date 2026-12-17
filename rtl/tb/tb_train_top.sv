@@ -92,6 +92,7 @@ module tb_train_top
     logic                     tenc_clip, tenc_done;
     logic                     tmax_start, tmax_valid, tmax_last, tmax_done;
     logic signed [ACC_W-1:0]  tmax_v[4];
+    logic signed [ACC_W-1:0]  tmax_mag_now[4];
     logic signed [ACC_W-1:0]  s_v_zero[BLOCK], s_max_v_zero[4];
     logic                     s_vs_zero[BLOCK];
     always_comb begin
@@ -131,7 +132,7 @@ module tb_train_top
         .tenc_v(tenc_v), .tenc_vs(tenc_vs), .tenc_amax(tenc_amax), .tenc_amax_ok(tenc_amax_ok),
         .tenc_p(tenc_p), .tenc_scale(tenc_scale), .tenc_clip(tenc_clip), .tenc_done(tenc_done),
         .tmax_start(tmax_start), .tmax_valid(tmax_valid), .tmax_last(tmax_last), .tmax_v(tmax_v),
-        .tmax_mag(tmax_mag), .tmax_done(tmax_done));
+        .tmax_mag(tmax_mag), .tmax_mag_now(tmax_mag_now), .tmax_done(tmax_done));
 
     enc_share #(.FMT(SCALE_UE6M2), .LANES(BLOCK), .QUNITS(2), .UNITS(LANES)) u_enc (
         .clk(clk), .clr(clr), .s_clr(1'b0), .s_max_clr(1'b0), .sel_train(1'b1),
@@ -143,7 +144,8 @@ module tb_train_top
         .t_v(tenc_v), .t_vs(tenc_vs), .t_amax(tenc_amax), .t_amax_ok(tenc_amax_ok),
         .t_p(tenc_p), .t_scale(tenc_scale), .t_clip(tenc_clip), .t_done(tenc_done),
         .t_max_start(tmax_start), .t_max_valid(tmax_valid), .t_max_last(tmax_last),
-        .t_max_v(tmax_v), .t_amax_mag(tmax_mag), .t_amax_done(tmax_done));
+        .t_max_v(tmax_v), .t_amax_mag(tmax_mag), .t_amax_done(tmax_done),
+        .max_mag_now(tmax_mag_now));
 
 
     // ---- bookkeeping: what the sequencer did, in order

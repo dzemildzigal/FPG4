@@ -53,7 +53,8 @@ module collector
     output logic                    max_start,    // the shared maximum unit: first group of a block
     output logic                    max_valid,    // a group arrived
     output logic                    max_last,     // this group is the last of the block
-    output logic signed [ACC_W-1:0] max_v[LANES], // the group, raw
+    output logic signed [ACC_W-1:0] max_v[4], // the group, raw (UNITS=4)
+    input  logic signed [ACC_W-1:0] mag_now[4],
     output logic                    full,         // a complete block is waiting for the encoder to copy it
     output logic                    start,        // one clock, the encoder may copy the block now
     input  logic                    done,         // the encoder has finished with the block
@@ -94,23 +95,21 @@ module collector
     assign max_start = accept && (g == 2'd0);
     assign max_valid = accept;
     assign max_last  = accept && (g == 2'(GROUPS - 1));
-    always_comb for (int k = 0; k < LANES; k++) max_v[k] = v_data[k];
+    always_comb begin
+        for (int k = 0; k < 4; k++) max_v[k] = (k < LANES) ? v_data[k] : '0;
+    end
 
     always_comb for (int i = 0; i < BLOCK; i++) q[i] = shelf[i];
     always_comb for (int i = 0; i < BLOCK; i++) qs[i] = shelf_s[i];
 
-    // ONE MAGNITUDE UNIT PER LANE, ON THE ARRIVING GROUP. Four of them, the same count `amax16p` already holds, so the
-    // device does not grow by more than the two that the quantisers give back.
+    // THE SHARED MAXIMUM UNIT ALREADY COMPUTES THE MAGNITUDES of the same group.
     logic [ACC_W-1:0] vmag[LANES];
     logic             vsgn[LANES];
 
-    generate
-        for (genvar k = 0; k < LANES; k++) begin : g_mag
-            mag48 u_mag (.v(v_data[k]), .mag(vmag[k]));
-        end
-    endgenerate
-
-    always_comb for (int k = 0; k < LANES; k++) vsgn[k] = v_data[k][ACC_W-1];
+    always_comb begin
+        for (int k = 0; k < LANES; k++) vmag[k] = ACC_W'(mag_now[k]);
+        for (int k = 0; k < LANES; k++) vsgn[k] = v_data[k][ACC_W-1];
+    end
 
     // THE MAXIMUM UNIT: `max_start`, `max_valid`, `max_last` and `max_v` above drive it; `amax` and `amax_done`
     // come back from it.

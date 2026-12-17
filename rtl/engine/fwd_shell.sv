@@ -131,6 +131,10 @@ module fwd_shell
     input  logic                    bw_en,
     input  logic [AW-1:0]           bw_addr,
     input  logic signed [ACC_W-1:0] bw_data[LANES],
+    input  logic                    bw_lane_we,
+    input  logic [AW-1:0]           bw_lane_addr,
+    input  logic [6:0]              bw_lane_idx,
+    input  logic signed [ACC_W-1:0] bw_lane_data,
 
     // the way out
     input  logic                    o_req,
@@ -188,9 +192,10 @@ module fwd_shell
     output logic                     sh_max_start,
     output logic                     sh_max_valid,
     output logic                     sh_max_last,
-    output logic signed [ACC_W-1:0]  sh_max_v[LANES],
+    output logic signed [ACC_W-1:0]  sh_max_v[4],
     output logic                     sh_max_clr,
     input  logic signed [ACC_W-1:0]  sh_amax_mag,
+    input  logic signed [ACC_W-1:0]  sh_mag_now[4],
     input  logic                     sh_amax_done,
 
     // ---------------------------------------------------------------- THE ONE ENGINE
@@ -203,6 +208,8 @@ module fwd_shell
     output logic [7:0]              wload_kb,
     output logic [31:0]             wload_base,
     output logic [31:0]             wload_beats,
+    output logic [31:0]             wload_pbeats,   // beats per HP port: 6 * tiles = 3 * groups
+    output logic [31:0]             wload_poff,     // byte offset between port substreams: 48 * tiles
     output logic [AW-1:0]           eng_ac_base, eng_wc_base,
     output logic [14:0]             eng_acc_base,
     output logic signed [8:0]       eng_p_exp,
@@ -393,11 +400,13 @@ module fwd_shell
     logic [15:0] s_img_n;
     logic [31:0] s_rel_left;
     logic        s_done_q;
-    logic        sw_go;
+    logic        sw_arm_ok, sw_go_q;
     logic [8:0]  s_outb9;
     logic [12:0] tiles_c;
     logic [12:0] tiles_q;
     logic [16:0] beats_q;
+    logic [16:0] pbeats_q;
+    logic [31:0] poff_q;
     logic [7:0]  kb_q_ld;
     logic [31:0] base_q_ld;
     logic [31:0] r_w_base;
@@ -420,13 +429,24 @@ module fwd_shell
     // inside each output group, so all G windows must be present before the first fire. The tile count and beat count
     // are registered in SW_DESC and SW_PRE, so the only logic before the read master and loader inputs is a mux.
     wire ring_ok = (s_layer != 4'd0) || (win_n == 5'd0) || (win_credits >= s_img_n[4:0]);
-    assign sw_go     = stream_q && (sw_state == SW_ARM) && desc_vld && quiet && !seq_busy && !s_done_q && ring_ok;
-    assign run_start = stream_q ? sw_go : (want && ready);
-    assign wload_start = sw_go;
+    // THE ARM CONDITION IS REGISTERED BEFORE IT DRIVES THE START PORTS.
+    // In the old shape `sel_q` in layer_seq fed `w_enc_en[ctx_q]`, `enc_pend`,
+    // `quiet`, this condition, `wload_start` (fanout 130) and the stage FSM
+    // enable in one clock: 8.315 ns at LANES=32, -0.568 ns slack. The registered
+    // pulse adds one clock per layer and puts a register in front of the fanout.
+    assign sw_arm_ok = stream_q && (sw_state == SW_ARM) && desc_vld && quiet && !seq_busy && !s_done_q && ring_ok;
+    always_ff @(posedge clk) begin
+        if (clr) sw_go_q <= 1'b0;
+        else     sw_go_q <= sw_arm_ok;
+    end
+    assign run_start = stream_q ? sw_go_q : (want && ready);
+    assign wload_start = sw_go_q;
     assign wload_tiles = 32'(tiles_q);
     assign wload_kb    = kb_q_ld;
     assign wload_base  = base_q_ld;
     assign wload_beats = 32'(beats_q);
+    assign wload_pbeats = 32'(pbeats_q);
+    assign wload_poff   = poff_q;
 
     always_ff @(posedge clk) begin
         // FROZEN FROM THE RUN'S START UNTIL THE BOUNDARY IS QUIET AGAIN, and tracking otherwise. `quiet` is the design's
@@ -716,6 +736,8 @@ module fwd_shell
             s_done_q   <= 1'b0;
             tiles_q    <= 13'd0;
             beats_q    <= 17'd0;
+            pbeats_q   <= 17'd0;
+            poff_q     <= 32'd0;
             kb_q_ld    <= 8'd0;
             base_q_ld  <= 32'd0;
         end else if (start) begin
@@ -728,6 +750,8 @@ module fwd_shell
                 s_done_q   <= 1'b0;
                 tiles_q    <= 13'd0;
                 beats_q    <= 17'd0;
+                pbeats_q   <= 17'd0;
+                poff_q     <= 32'd0;
                 kb_q_ld    <= 8'd0;
                 base_q_ld  <= 32'd0;
             end else begin
@@ -747,10 +771,14 @@ module fwd_shell
                     sw_state  <= SW_PRE;
                 end
                 SW_PRE: begin
+                    // Total beats = 18*tiles. Each of the three HP ports reads its own 3-beat chunk of every group:
+                    // 6 beats per tile = 48 bytes per tile. The three port bases are layer base, +poff, +2*poff.
                     beats_q  <= (17'(tiles_q) << 4) + (17'(tiles_q) << 1);
+                    pbeats_q <= (17'(tiles_q) << 2) + (17'(tiles_q) << 1);
+                    poff_q   <= (32'(tiles_q) << 5) + (32'(tiles_q) << 4);
                     sw_state <= SW_ARM;
                 end
-                SW_ARM: if (sw_go) sw_state <= SW_WALK;
+                SW_ARM: if (sw_arm_ok) sw_state <= SW_WALK;
                 SW_WALK: begin
                     if (eng_done) begin
                         sw_state <= SW_QUIET;
@@ -812,10 +840,6 @@ module fwd_shell
     // plus minus plus minus pattern, which is one bias vector read one word to the right. A counter here would have fixed
     // this case and broken on the next one, because the address belongs to the read out: it is the only block that knows
     // where an image ends.
-    acc_store #(.AW(AW), .LANES(LANES), .DEPTH(BIAS_DEPTH)) u_bias (
-        .clk(clk), .wr_en(bw_en), .wr_addr(bw_addr), .wr_data(bw_data), .rd_en(o_req),
-        .rd_addr(o_addr_in + w_bias_base[ctx_q]), .rd_data(bias_rd));
-
     assign acc_we_seen = acc_we;
 
     // ------------------------------------------------------------------ the way out
@@ -826,9 +850,73 @@ module fwd_shell
         else     req_d <= o_req;
     end
 
-    out_path #(.AW(AW), .LANES(LANES)) u_out (
-        .clk(clk), .clr(clr), .relu_en(w_relu[ctx_q]), .req(req_d), .req_addr(o_addr), .bias(bias_rd), .acc(acc_rd),
-        .o_valid(o_valid), .o_addr(o_addr_out), .o_data(o_data));
+    logic                     out_ser_valid;
+    logic [7:0]               out_ser_idx;
+    logic signed [ACC_W-1:0]  out_ser_data;
+
+    generate
+        if (LANES <= 4) begin : g_bias_narrow
+            acc_store #(.AW(AW), .LANES(LANES), .DEPTH(BIAS_DEPTH), .DISTRIB(1'b1)) u_bias (
+                .clk(clk), .wr_en(bw_en), .wr_addr(bw_addr), .wr_data(bw_data), .rd_en(o_req),
+                .rd_addr(o_addr_in + w_bias_base[ctx_q]), .rd_data(bias_rd));
+            out_path #(.AW(AW), .LANES(LANES)) u_out (
+                .clk(clk), .clr(clr), .relu_en(w_relu[ctx_q]), .req(req_d), .req_addr(o_addr),
+                .bias(bias_rd), .bias_ser('0), .acc(acc_rd),
+                .o_valid(o_valid), .o_addr(o_addr_out), .o_data(o_data),
+                .ser_valid(out_ser_valid), .ser_idx(out_ser_idx), .ser_data(out_ser_data));
+        end else begin : g_bias_wide
+            // ONE FLAT BLOCK-RAM BIAS STORE, 1024 WORDS BY 48 BITS. At LANES=64
+            // the per-lane distributed stores cost 2,048 LUT and the bias mux in
+            // out_path another 768. The host writes one lane per AXI write, and
+            // the serial read-out reads one lane per clock; neither needs a
+            // LANES-wide view of the bias.
+            localparam int unsigned BIAS_FLAT_AW = 10;
+            localparam int unsigned BIAS_LSH     = $clog2(LANES);
+            (* ram_style = "block" *) logic signed [ACC_W-1:0] bias_mem [0:(1<<BIAS_FLAT_AW)-1];
+            logic [BIAS_FLAT_AW-1:0] wr_flat, rd_flat;
+            logic [BIAS_FLAT_AW-1:0] rd_addr_q;
+            logic [7:0]              rd_left_q;
+            logic                    rd_run_q;
+            logic signed [ACC_W-1:0] bias_ser_q;
+            logic signed [ACC_W-1:0] bias_zero[LANES];
+            wire  [AW-1:0]           bias_word = o_addr_in + w_bias_base[ctx_q];
+            wire  [BIAS_FLAT_AW-1:0] bias_base_flat =
+                BIAS_FLAT_AW'({bias_word, {BIAS_LSH{1'b0}}});
+            wire                     bias_rd_en = o_req || rd_run_q;
+            wire  [BIAS_FLAT_AW-1:0] bias_rd_addr = o_req ? bias_base_flat : rd_addr_q;
+            always_comb for (int k = 0; k < LANES; k++) bias_zero[k] = '0;
+            assign wr_flat = BIAS_FLAT_AW'({bw_lane_addr, {BIAS_LSH{1'b0}}}) |
+                             BIAS_FLAT_AW'(bw_lane_idx);
+            always_ff @(posedge clk) begin
+                if (bw_lane_we) bias_mem[wr_flat] <= bw_lane_data;
+                if (bias_rd_en) bias_ser_q <= bias_mem[bias_rd_addr];
+            end
+            always_ff @(posedge clk) begin
+                if (clr) begin
+                    rd_run_q  <= 1'b0;
+                    rd_addr_q <= '0;
+                    rd_left_q <= 8'd0;
+                end else if (o_req) begin
+                    rd_addr_q <= bias_base_flat + BIAS_FLAT_AW'(1);
+                    rd_left_q <= 8'(LANES - 1);
+                    rd_run_q  <= (LANES > 1);
+                end else if (rd_run_q) begin
+                    if (rd_left_q <= 8'd1) begin
+                        rd_run_q  <= 1'b0;
+                        rd_left_q <= 8'd0;
+                    end else begin
+                        rd_addr_q <= rd_addr_q + BIAS_FLAT_AW'(1);
+                        rd_left_q <= rd_left_q - 8'd1;
+                    end
+                end
+            end
+            out_path #(.AW(AW), .LANES(LANES)) u_out (
+                .clk(clk), .clr(clr), .relu_en(w_relu[ctx_q]), .req(req_d), .req_addr(o_addr),
+                .bias(bias_zero), .bias_ser(bias_ser_q), .acc(acc_rd),
+                .o_valid(o_valid), .o_addr(o_addr_out), .o_data(o_data),
+                .ser_valid(out_ser_valid), .ser_idx(out_ser_idx), .ser_data(out_ser_data));
+        end
+    endgenerate
 
 
     // ------------------------------------------------------------------ the encoder: sixteen answers become one block
@@ -893,13 +981,28 @@ module fwd_shell
         end
     end
 
-    collector #(.LANES(LANES), .BLOCK(BLOCK)) u_col (
-        .clk(clk), .clr(clr | ~w_enc_en[ctx_q]), .v_valid(o_valid && feed_enc), .v_data(col_in),
-        .q(col_q), .qs(col_qs),
-        .amax(sh_amax_mag), .amax_ok(col_amax_ok), .amax_take(sh_enc_amax_take), .amax_done(sh_amax_done),
-        .max_start(sh_max_start), .max_valid(sh_max_valid), .max_last(sh_max_last), .max_v(sh_max_v),
-        .full(col_full), .start(col_start), .done(sh_enc_done), .send(col_send),
-        .groups(col_groups), .drops(enc_drops));
+    generate
+        if (LANES <= 4) begin : g_col_small
+            collector #(.LANES(LANES), .BLOCK(BLOCK)) u_col (
+                .clk(clk), .clr(clr | ~w_enc_en[ctx_q]), .v_valid(o_valid && feed_enc), .v_data(col_in),
+                .q(col_q), .qs(col_qs),
+                .amax(sh_amax_mag), .amax_ok(col_amax_ok), .amax_take(sh_enc_amax_take), .amax_done(sh_amax_done),
+                .max_start(sh_max_start), .max_valid(sh_max_valid), .max_last(sh_max_last), .max_v(sh_max_v),
+                .mag_now(sh_mag_now),
+                .full(col_full), .start(col_start), .done(sh_enc_done), .send(col_send),
+                .groups(col_groups), .drops(enc_drops));
+        end else begin : g_col_wide
+            collector_wide #(.LANES(LANES), .BLOCK(BLOCK)) u_col (
+                .clk(clk), .clr(clr | ~w_enc_en[ctx_q]), .v_valid(o_valid && feed_enc),
+                .ser_valid(out_ser_valid && feed_enc), .ser_idx(out_ser_idx), .ser_data(out_ser_data),
+                .q(col_q), .qs(col_qs),
+                .amax(sh_amax_mag), .amax_ok(col_amax_ok), .amax_take(sh_enc_amax_take), .amax_done(sh_amax_done),
+                .max_start(sh_max_start), .max_valid(sh_max_valid), .max_last(sh_max_last), .max_v(sh_max_v),
+                .mag_now(sh_mag_now),
+                .full(col_full), .start(col_start), .done(sh_enc_done), .send(col_send),
+                .groups(col_groups), .drops(enc_drops));
+        end
+    endgenerate
 
     // THE COLLECTOR'S BLOCK, ITS MAXIMUM AND THE ENCODER'S ANSWER GO OUT TO `enc_share`, which holds the one
     // `enc_block` and the one `amax16p` for the whole chip. This side never draws, so the seed bus there is tied off.

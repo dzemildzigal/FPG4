@@ -107,7 +107,15 @@ module tb_board_path
       .m_axi_w_araddr(), .m_axi_w_arlen(), .m_axi_w_arsize(), .m_axi_w_arburst(), .m_axi_w_arlock(),
       .m_axi_w_arcache(), .m_axi_w_arprot(), .m_axi_w_arqos(), .m_axi_w_arregion(), .m_axi_w_arvalid(),
       .m_axi_w_arready(1'b0), .m_axi_w_rdata(64'd0), .m_axi_w_rresp(2'b00), .m_axi_w_rlast(1'b0),
-      .m_axi_w_rvalid(1'b0), .m_axi_w_rready()
+      .m_axi_w_rvalid(1'b0), .m_axi_w_rready(),
+      .m_axi_w1_araddr(), .m_axi_w1_arlen(), .m_axi_w1_arsize(), .m_axi_w1_arburst(), .m_axi_w1_arlock(),
+      .m_axi_w1_arcache(), .m_axi_w1_arprot(), .m_axi_w1_arqos(), .m_axi_w1_arregion(), .m_axi_w1_arvalid(),
+      .m_axi_w1_arready(1'b0), .m_axi_w1_rdata(64'd0), .m_axi_w1_rresp(2'b00), .m_axi_w1_rlast(1'b0),
+      .m_axi_w1_rvalid(1'b0), .m_axi_w1_rready(),
+      .m_axi_w2_araddr(), .m_axi_w2_arlen(), .m_axi_w2_arsize(), .m_axi_w2_arburst(), .m_axi_w2_arlock(),
+      .m_axi_w2_arcache(), .m_axi_w2_arprot(), .m_axi_w2_arqos(), .m_axi_w2_arregion(), .m_axi_w2_arvalid(),
+      .m_axi_w2_arready(1'b0), .m_axi_w2_rdata(64'd0), .m_axi_w2_rresp(2'b00), .m_axi_w2_rlast(1'b0),
+      .m_axi_w2_rvalid(1'b0), .m_axi_w2_rready()
   );
 
   // ------------------------------------------------------------------ the bench's own counters

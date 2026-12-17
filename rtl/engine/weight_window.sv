@@ -33,18 +33,17 @@ module weight_window
     output logic [71:0]       rd_data[LANES]
 );
 
-    logic [71:0] mem[LANES][DEPTH];
-
-    always_ff @(posedge clk) begin
-        for (int k = 0; k < LANES; k++) begin
-            if (wr_en[k]) mem[k][wr_addr[k]] <= wr_data[k];
+    // ONE ARRAY PER LANE IN A GENERATE BLOCK. Vivado has a per-variable synthesis limit of 1,000,000 bits
+    // ([Synth 8-4556]); a single [LANES][DEPTH] variable exceeded it at 32 lanes (1,179,648 bits). Separate
+    // per-lane arrays are also the honest shape: these are independent memories, not one wide memory.
+    generate
+        for (genvar g = 0; g < LANES; g++) begin : g_lane
+            logic [71:0] mem [0:DEPTH-1];
+            always_ff @(posedge clk) begin
+                if (wr_en[g]) mem[wr_addr[g]] <= wr_data[g];
+                if (rd_en)    rd_data[g] <= mem[rd_addr[g]];
+            end
         end
-    end
-
-    always_ff @(posedge clk) begin
-        if (rd_en) begin
-            for (int k = 0; k < LANES; k++) rd_data[k] <= mem[k][rd_addr[k]];
-        end
-    end
+    endgenerate
 
 endmodule

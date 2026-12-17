@@ -1,13 +1,13 @@
 `timescale 1ns/1ps
 // tb_stream_model: the streaming layer-major inference path on engine_top, small batch G=4.
-// DDR weight bytes come from board/wstream3.bin through the AXI4 read master; descriptors from board/desc3_stream.txt
+// DDR weight bytes come from board/wstream3_L4.bin through the AXI4 read master; descriptors from board/desc3_L4.txt
 // with w_base shifted by WBASE; input activations first G windows of act10k.bin; output compared with want10k.txt.
 module tb_stream_model
   import fpg4_pkg::*;
 #(
-    parameter string WSTREAM = "C:/Users/dzemi/fpg4/board/wstream3.bin",
-    parameter string DESC    = "C:/Users/dzemi/fpg4/board/desc3_stream.txt",
-    parameter string BIAS    = "C:/Users/dzemi/fpg4/board/bias3.txt",
+    parameter string WSTREAM = "C:/Users/dzemi/fpg4/board/wstream3_L4.bin",
+    parameter string DESC    = "C:/Users/dzemi/fpg4/board/desc3_L4.txt",
+    parameter string BIAS    = "C:/Users/dzemi/fpg4/board/bias3_L4.txt",
     parameter string ACT     = "C:/Users/dzemi/fpg4/board/act10k.bin",
     parameter string WANT    = "C:/Users/dzemi/fpg4/board/want10k.txt",
     parameter int unsigned G = 4,
@@ -55,6 +55,20 @@ module tb_stream_model
   logic [63:0] wr_rdata;
   logic [1:0] wr_rresp;
   logic wr_rlast, wr_rvalid, wr_rready;
+  logic [31:0] w1_araddr, w2_araddr;
+  logic [7:0]  w1_arlen,  w2_arlen;
+  logic [2:0]  w1_arsize, w2_arsize;
+  logic [1:0]  w1_arburst, w2_arburst;
+  logic w1_arlock, w2_arlock;
+  logic [3:0] w1_arcache, w2_arcache;
+  logic [2:0] w1_arprot, w2_arprot;
+  logic [3:0] w1_arqos, w1_arregion, w2_arqos, w2_arregion;
+  logic w1_arvalid, w1_arready, w2_arvalid, w2_arready;
+  logic [63:0] w1_rdata, w2_rdata;
+  logic [1:0] w1_rresp, w2_rresp;
+  logic w1_rlast, w1_rvalid, w1_rready, w2_rlast, w2_rvalid, w2_rready;
+  logic [31:0] wm_idx0, wm_idx1, wm_idx2;
+  logic [63:0] wm_data0, wm_data1, wm_data2;
 
   engine_top #(.AW(AW), .LANES(LANES)) dut (
     .clk(clk), .clr(clr),
@@ -76,7 +90,17 @@ module tb_stream_model
     .m_axi_w_arlock(wr_arlock), .m_axi_w_arcache(wr_arcache), .m_axi_w_arprot(wr_arprot), .m_axi_w_arqos(wr_arqos),
     .m_axi_w_arregion(wr_arregion), .m_axi_w_arvalid(wr_arvalid), .m_axi_w_arready(wr_arready),
     .m_axi_w_rdata(wr_rdata), .m_axi_w_rresp(wr_rresp), .m_axi_w_rlast(wr_rlast), .m_axi_w_rvalid(wr_rvalid),
-    .m_axi_w_rready(wr_rready));
+    .m_axi_w_rready(wr_rready),
+    .m_axi_w1_araddr(w1_araddr), .m_axi_w1_arlen(w1_arlen), .m_axi_w1_arsize(w1_arsize), .m_axi_w1_arburst(w1_arburst),
+    .m_axi_w1_arlock(w1_arlock), .m_axi_w1_arcache(w1_arcache), .m_axi_w1_arprot(w1_arprot), .m_axi_w1_arqos(w1_arqos),
+    .m_axi_w1_arregion(w1_arregion), .m_axi_w1_arvalid(w1_arvalid), .m_axi_w1_arready(w1_arready),
+    .m_axi_w1_rdata(w1_rdata), .m_axi_w1_rresp(w1_rresp), .m_axi_w1_rlast(w1_rlast), .m_axi_w1_rvalid(w1_rvalid),
+    .m_axi_w1_rready(w1_rready),
+    .m_axi_w2_araddr(w2_araddr), .m_axi_w2_arlen(w2_arlen), .m_axi_w2_arsize(w2_arsize), .m_axi_w2_arburst(w2_arburst),
+    .m_axi_w2_arlock(w2_arlock), .m_axi_w2_arcache(w2_arcache), .m_axi_w2_arprot(w2_arprot), .m_axi_w2_arqos(w2_arqos),
+    .m_axi_w2_arregion(w2_arregion), .m_axi_w2_arvalid(w2_arvalid), .m_axi_w2_arready(w2_arready),
+    .m_axi_w2_rdata(w2_rdata), .m_axi_w2_rresp(w2_rresp), .m_axi_w2_rlast(w2_rlast), .m_axi_w2_rvalid(w2_rvalid),
+    .m_axi_w2_rready(w2_rready));
 
   // ------------------------------------------------------------------ weight memory and read slave
   logic [63:0] wm [0:4095];
@@ -90,51 +114,26 @@ module tb_stream_model
     if (fails < 16) $display("FAIL: STREAM_MODEL %s", s);
   endtask
 
-  logic [31:0] q_base[0:15];
-  logic [7:0]  q_len[0:15];
-  int q_head = 0, q_tail = 0, q_cnt = 0, cur_beat = 0;
-  logic serving = 1'b0;
-  logic [31:0] cur_base;
-  logic [7:0] cur_len;
-  assign wr_arready = (q_cnt < 12);
-  assign wr_rvalid  = serving;
-  assign wr_rdata   = wm[((cur_base - WBASE) >> 3) + 32'(cur_beat)];
-  assign wr_rlast   = serving && (cur_beat == int'(cur_len));
-  assign wr_rresp   = 2'b00;
+  // Three independent AXI4 read slave channels into one weight word memory.
+  assign wm_data0 = wm[wm_idx0];
+  assign wm_data1 = wm[wm_idx1];
+  assign wm_data2 = wm[wm_idx2];
 
-  always @(posedge clk) begin
-    if (clr) begin
-      q_head <= 0; q_tail <= 0; q_cnt <= 0; serving <= 1'b0; cur_beat <= 0;
-    end else begin
-      logic push, pop;
-      push = wr_arvalid && wr_arready;
-      pop  = wr_rvalid && wr_rready && wr_rlast;
-      if (push) begin
-        q_base[q_tail[3:0]] <= wr_araddr;
-        q_len[q_tail[3:0]]  <= wr_arlen;
-        q_tail <= q_tail + 1;
-      end
-      if (wr_rvalid && wr_rready) begin
-        if (wr_rlast) begin
-          if (q_cnt > 0) q_cnt <= q_cnt - 1 + (push ? 1 : 0) - 0;
-          q_head <= q_head + 1;
-          serving <= 1'b0;
-          cur_beat <= 0;
-        end else begin
-          cur_beat <= cur_beat + 1;
-          if (push) q_cnt <= q_cnt + 1;
-        end
-      end else if (push) begin
-        q_cnt <= q_cnt + 1;
-      end
-      if (!serving && q_cnt > 0) begin
-        serving  <= 1'b1;
-        cur_base <= q_base[q_head[3:0]];
-        cur_len  <= q_len[q_head[3:0]];
-        cur_beat <= 0;
-      end
-    end
-  end
+  axi_rd_slave #(.BASE(WBASE)) u_wr_sl0 (
+    .clk(clk), .clr(clr),
+    .araddr(wr_araddr), .arlen(wr_arlen), .arvalid(wr_arvalid), .arready(wr_arready),
+    .rdata(wr_rdata), .rresp(wr_rresp), .rlast(wr_rlast), .rvalid(wr_rvalid), .rready(wr_rready),
+    .mem_idx(wm_idx0), .mem_data(wm_data0));
+  axi_rd_slave #(.BASE(WBASE)) u_wr_sl1 (
+    .clk(clk), .clr(clr),
+    .araddr(w1_araddr), .arlen(w1_arlen), .arvalid(w1_arvalid), .arready(w1_arready),
+    .rdata(w1_rdata), .rresp(w1_rresp), .rlast(w1_rlast), .rvalid(w1_rvalid), .rready(w1_rready),
+    .mem_idx(wm_idx1), .mem_data(wm_data1));
+  axi_rd_slave #(.BASE(WBASE)) u_wr_sl2 (
+    .clk(clk), .clr(clr),
+    .araddr(w2_araddr), .arlen(w2_arlen), .arvalid(w2_arvalid), .arready(w2_arready),
+    .rdata(w2_rdata), .rresp(w2_rresp), .rlast(w2_rlast), .rvalid(w2_rvalid), .rready(w2_rready),
+    .mem_idx(wm_idx2), .mem_data(wm_data2));
 
   // ------------------------------------------------------------------ AXI-Lite and stream helpers
   task automatic axil_wr(input int unsigned a, input logic [31:0] d);
@@ -288,7 +287,7 @@ module tb_stream_model
       if (!st[1]) begin
         note_fail($sformatf("timeout, status %08h, sw_state %0d layer %0d loader %0d/%0d wread beats %0d/%0d",
                             st, dut.u_engine.sw_state, dut.mlayer, dut.u_train.wl_super_loaded,
-                            dut.u_engine.wload_tiles, dut.u_wread.beats, dut.wload_beats));
+                            dut.u_engine.wload_tiles, dut.u_wread0.beats, dut.wload_beats));
         $display("DBG eng: busy %b done %b walk_busy %b kb %0d n %0d m %0d ac %0d wc %0d stream %b",
                  dut.sh_busy, dut.sh_done, dut.sh_walk_busy, dut.sh_kb, dut.sh_n, dut.sh_m,
                  dut.sh_ac_base, dut.sh_wc_base, dut.sh_wstream);

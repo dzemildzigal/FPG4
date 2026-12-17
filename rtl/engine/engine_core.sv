@@ -104,7 +104,7 @@ module engine_core
         .ia(ia), .iw(iw), .sc_a(sc_a), .sc_w(sc_w), .p_exp(p_exp),
         .acc(acc), .ovf(ovf), .nan(nan), .acc_valid(acc_valid), .acc_last(acc_last));
 
-    acc_store #(.AW(AW), .LANES(LANES), .DEPTH(ACC_DEPTH)) u_acc (
+    acc_store #(.AW(AW), .LANES(LANES), .DEPTH(ACC_DEPTH), .DISTRIB(ACC_DEPTH <= 512)) u_acc (
         .clk(clk), .wr_en(acc_we), .wr_addr(acc_addr), .wr_data(acc),
         .rd_en(as_rd_en), .rd_addr(as_rd_addr), .rd_data(as_rd_data));
 

@@ -46,14 +46,16 @@ module tb_collector;
     // does: the collector offers the group strobes, the unit answers `amax_mag` and `amax_done`.
     assign amax = $signed(amax_mag);
 
+    logic signed [W-1:0] amax_mag_now[4];
     amax16p #(.UNITS(LANES)) u_max (
         .clk(clk), .clr(clr), .start(max_start), .in_valid(max_valid), .in_last(max_last),
-        .v(max_v), .mag(amax_mag), .done(amax_done));
+        .v(max_v), .mag_now_o(amax_mag_now), .mag(amax_mag), .done(amax_done));
 
     collector #(.LANES(LANES), .BLOCK(BLOCK)) dut (
         .clk(clk), .clr(clr), .v_valid(v_valid), .v_data(v_data), .q(q), .qs(qs),
         .amax(amax), .amax_ok(amax_ok), .amax_take(amax_take), .amax_done(amax_done),
         .max_start(max_start), .max_valid(max_valid), .max_last(max_last), .max_v(max_v),
+        .mag_now(amax_mag_now),
         .full(full), .start(start), .done(done), .send(send), .groups(groups), .drops(drops));
 
     int fd, n, checks = 0, fails = 0, blocks = 0;

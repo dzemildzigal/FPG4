@@ -102,18 +102,28 @@ module out_stream
     logic [AW-1:0]      w_left;           // addresses left in this image
     logic [15:0]        left;             // images still to walk, a counter and not a product
     localparam int unsigned LIDXW = (LANES > 2) ? $clog2(LANES) : 1;
+    localparam int unsigned NPAIR = (LANES >= 2) ? (LANES / 2) : 1;
+    localparam int unsigned PIDXW = (NPAIR > 1) ? $clog2(NPAIR) : 1;
+    localparam int unsigned PBUF_N = (LANES > 4) ? NPAIR : (2 * NPAIR);
+    localparam int unsigned PBUF_B1 = (LANES > 4) ? 0 : NPAIR;
     logic [LIDXW-1:0]   lane;             // which word pair is on the stream
     // THE SECOND ANSWER SLOT. One request goes out while the previous address is still being sent, so its answer arrives
     // before there is a send path free for it. `ans` holds it, and `req_out` says one request is in the air so a second
     // is never asked for on top of it.
-    logic               ans_ok, req_out, o_valid_d;
-    logic signed [ACC_W-1:0] ans[LANES];
+    logic               pending, req_out, o_valid_d;
+    logic               send_bank;        // which bank is on the stream; the other receives the next answer
+    // At LANES > 4 the serial out_path takes LANES clocks to answer and the sender takes
+    // LANES/2 beats. The next answer therefore lands after the previous send ends, unless
+    // m_ready stalls; a pending hold covers that rare case. One bank replaces two banks
+    // and the 64:1 mux becomes 32:1.
+    logic [63:0]        pbuf[0:PBUF_N-1];
+    logic               early_now, load_wait, load_any;
+    logic               load_bank0, load_bank1;
     // THE ADDRESS THAT BELONGS TO THE ANSWER ON ITS WAY, WHICH IS NOT THE ADDRESS BEING SENT. `o_addr_in` feeds the bias
     // adder, and the bias must be the one for the answer `out_path` is producing right now. Once a request is in the air
     // while the previous words are still going out, those two addresses are different: measured on the narrow join bench,
     // every logit was off by a few counts because each answer wore its neighbour's bias.
     logic [AW-1:0]      req_in;
-    logic signed [ACC_W-1:0] hold[LANES]; // the answer, held while it is sent
     logic [31:0]        sent_q;
     logic [31:0]        stalls_q;
     logic [31:0]        busy_q;
@@ -144,12 +154,33 @@ module out_stream
     // accumulator is narrower than the answer needs and the software sign extends it exactly as it does today.
     // THE BEAT IS TWO WORDS, and the low half is the lower lane: a sixty four bit write of {word1, word0} lands word0 at
     // the lower address on a little endian bus, which is the order the thirty two bit channel produced byte for byte.
-    assign m_data = {hold[int'(lane) + 1][31:0], hold[int'(lane)][31:0]};
+    // TWO BANKS OF 64-BIT BEATS, ONE STREAM MUX. Pair p of a bank is {lane 2p+1, lane 2p}; the bank writes
+    // fixed slices of o_data. The stream index is {send_bank, pair}, so one mux selects the current beat.
+    logic [PIDXW-1:0] pair_idx;
+    logic [LIDXW-1:0] stream_idx;
+    assign pair_idx   = PIDXW'(lane >> 1);
+    assign stream_idx = send_bank ? LIDXW'(int'(NPAIR) + int'(pair_idx)) : LIDXW'(pair_idx);
+    wire [LIDXW-1:0] mux_idx = (LANES > 4) ? LIDXW'(pair_idx) : stream_idx;
+    assign m_data     = pbuf[int'(mux_idx)];
 
     // `tlast` IS COMBINATIONAL, BECAUSE IT MUST BE TRUE ON THE SAME CLOCK AS THE WORD IT MARKS. Registered, it rose one
     // clock after the final word, which is the clock `m_valid` had already gone low, so the DMA channel never saw a last
     // beat and the transfer never completed. `m_valid` is the register; the marking is not.
     assign m_last = m_valid && last_word;
+
+    assign early_now  = o_valid && !o_valid_d && (st != WAIT);
+    assign load_wait  = (st == WAIT) && o_valid;
+    assign load_any   = early_now || load_wait;
+    assign load_bank0 = load_any && send_bank;
+    assign load_bank1 = load_any && !send_bank;
+    // WIDE SINGLE BANK: load when the send path is idle, or on the last beat when a
+    // pending answer waits. o_data stays stable until the next request, so holding the
+    // answer there costs no second bank.
+    wire send_last_take = (st == SEND) && m_valid && m_ready && last_beat;
+    wire load_single = (LANES > 4) &&
+                       ((load_any && (st != SEND)) || ((pending || early_now) && send_last_take));
+    wire load_eff0 = (LANES > 4) ? load_single : load_bank0;
+    wire load_eff1 = (LANES > 4) ? 1'b0 : load_bank1;
 
     always_ff @(posedge clk) begin
         if (clr) begin
@@ -160,7 +191,8 @@ module out_stream
             left   <= 16'd1;
             lane   <= '0;
             req_in <= '0;
-            ans_ok <= 1'b0;
+            pending <= 1'b0;
+            send_bank <= 1'b0;
             req_out <= 1'b0;
             o_valid_d <= 1'b0;
             o_req  <= 1'b0;
@@ -173,15 +205,13 @@ module out_stream
             // `busy_q` IS NOT CLEARED HERE. It has its own block below, and a register written by two `always_ff` blocks
             // is fault 38: the synthesiser refuses it with MDRV-1 after the whole gate has passed. `check_drivers.py`
             // named this line the first time it ran.
-            for (int k = 0; k < LANES; k++) hold[k] <= '0;
         end else begin
             o_req <= 1'b0;                       // it is a one clock pulse, so it is cleared every clock and set below
-            // AN ANSWER THAT ARRIVES WHILE THE SEND PATH IS BUSY IS KEPT, NOT LOST. Only one request is ever in the air,
-            // so at most one answer can arrive unasked and one slot is enough.
+            // AN ANSWER THAT ARRIVES WHILE THE SEND PATH IS BUSY IS KEPT IN THE OTHER BANK, NOT LOST.
+            // Only one request is ever in the air, so one pending bank is enough.
             o_valid_d <= o_valid;
-            if (o_valid && !o_valid_d && st != WAIT) begin
-                for (int k = 0; k < LANES; k++) ans[k] <= o_data[k];
-                ans_ok  <= 1'b1;
+            if (early_now) begin
+                if ((LANES <= 4) || (st == SEND)) pending <= 1'b1;
                 req_out <= 1'b0;
             end
             case (st)
@@ -189,7 +219,8 @@ module out_stream
                     m_valid <= 1'b0;
                     // `img_n` of zero would mean no images, so it means one, the same rule the engine uses.
                     if (start) begin
-                        ans_ok <= 1'b0;
+                        pending <= 1'b0;
+                        send_bank <= 1'b0;
                         req_out <= 1'b0;
                         words  <= acc_words;
                         w_left <= acc_words;
@@ -217,11 +248,12 @@ module out_stream
 
                 WAIT: begin
                     if (o_valid) begin
-                        for (int k = 0; k < LANES; k++) hold[k] <= o_data[k];
-                        lane    <= '0;
-                        m_valid <= 1'b1;         // offered on the very next clock, not two clocks later
-                        req_out <= 1'b0;
-                        st      <= SEND;
+                        lane       <= '0;
+                        m_valid    <= 1'b1;      // offered on the very next clock, not two clocks later
+                        req_out    <= 1'b0;
+                        pending    <= 1'b0;
+                        send_bank  <= ~send_bank; // the bank loaded by load_bank0/load_bank1
+                        st         <= SEND;
                     end
                 end
 
@@ -250,12 +282,11 @@ module out_stream
                                     w_left <= w_left - 1'b1;
                                 end
                                 // THE NEXT GROUP IS ALREADY IN HAND WHEN THE PREVIOUS ONE FINISHED, so the send path
-                                // never goes idle between two addresses. That is the whole of the saving: four clocks an
-                                // address instead of six, and no other change to the contract.
-                                if (ans_ok) begin
-                                    for (int k = 0; k < LANES; k++) hold[k] <= ans[k];
-                                    ans_ok  <= 1'b0;
-                                    m_valid <= 1'b1;
+                                // never goes idle between two addresses. The other bank holds it.
+                                if (pending || early_now) begin
+                                    send_bank <= ~send_bank;
+                                    pending   <= 1'b0;
+                                    m_valid   <= 1'b1;
                                 end else if (req_out) begin
                                     // A REQUEST IS IN THE AIR, so the answer is coming: wait for it.
                                     st <= WAIT;
@@ -290,6 +321,23 @@ module out_stream
 
     assign o_addr_in = req_in;
     assign busy  = (st != IDLE);
+
+    // THE ANSWER BUFFER. Each beat loads from fixed slices of o_data. LANES <= 4 keeps two banks;
+    // LANES > 4 uses one bank and the pending hold described above.
+    always_ff @(posedge clk) begin
+        if (clr) begin
+            for (int k = 0; k < PBUF_N; k++) pbuf[k] <= '0;
+        end else begin
+            if (load_eff0) begin
+                for (int p = 0; p < NPAIR; p++)
+                    pbuf[p] <= {o_data[2*p + 1][31:0], o_data[2*p][31:0]};
+            end
+            if (load_eff1) begin
+                for (int p = 0; p < NPAIR; p++)
+                    pbuf[PBUF_B1 + p] <= {o_data[2*p + 1][31:0], o_data[2*p][31:0]};
+            end
+        end
+    end
 
     // ONE COUNT PER CLOCK THE WALK IS NOT IDLE, which is exactly the window the overlap can steal back.
     always_ff @(posedge clk) begin

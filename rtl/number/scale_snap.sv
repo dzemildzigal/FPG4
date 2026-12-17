@@ -1,7 +1,7 @@
 // scale_snap.sv
 //
 // One building block: the largest magnitude of a block goes in, and the 8 bit scale code of that block comes out
-// three clocks later. No multiplier, no division.
+// four clocks later. No multiplier, no division.
 //
 // WHERE IT SITS. This is spec 4.4 step 2, the scale choice. `amax16` finds the largest |v| of the block and this
 // block turns it into the code whose scale puts that magnitude at six payload units, because the payload codes
@@ -99,12 +99,14 @@ module scale_snap
     // ---------------------------------------------------------------- the register after stage one
     logic        [ACC_W-1:0] r_amax;
     logic        [5:0]       r_b;
+    logic signed [8:0]       r_pe, r_pe2, r_pe3;
     logic                    r_up, r_v1;
     logic                    r_z1, r_z2;    // an all zero block, carried down the pipeline beside its own value
 
     always_ff @(posedge clk) begin
         r_amax <= amax;
         r_b    <= b;
+        r_pe   <= p_exp;
         r_up   <= up;
         r_v1   <= in_valid;
         r_z1   <= (amax == '0);
@@ -156,12 +158,11 @@ module scale_snap
         r_win  <= win;
         r_stw  <= stw;
         r_sh   <= sh;
+        r_pe2  <= r_pe;
         r_up2  <= r_up;
         r_v2   <= r_v1;
         r_z2   <= r_z1;
     end
-
-    assign out_valid = r_v2;
 
     // ================================================================== stage three: the rungs and the code
     // The mantissa is the number of boundaries the value has passed. `nearest` compares against the midpoints
@@ -201,13 +202,37 @@ module scale_snap
     logic [3:0] cnt;                                        // 0 to NCOD inclusive
     assign cnt = (NCOD == 8) ? cnt8 : cnt4;
 
+    // ---------------------------------------------------------------- register after the rungs
+    // The rung count no longer shares a clock with the exponent add, shift and
+    // clamp. That last clock was the worst path at LANES=32: 9.013 ns from
+    // r_win_reg[2] to scale_q_reg[0]. The encoder waits on snap_valid, so the
+    // extra clock costs nothing at the system level.
+    logic [2:0]        r_man;
+    logic              r_carry, r_v3, r_z3;
+    logic signed [6:0] r_sh3;
+    logic              carry_w;
+    logic [2:0]        man_w;
+    assign carry_w = (cnt == 4'(NCOD));
+    assign man_w   = carry_w ? 3'd0 : 3'(cnt);
+
+    always_ff @(posedge clk) begin
+        r_man   <= man_w;
+        r_carry <= carry_w;
+        r_sh3   <= r_sh;
+        r_pe3   <= r_pe2;
+        r_v3    <= r_v2;
+        r_z3    <= r_z2;
+    end
+
+    assign out_valid = r_v3;
+
     logic        carry;
     logic [2:0]  man;                                       // the mantissa field of the code
-    assign carry = (cnt == 4'(NCOD));                       // past the last rung: the next step, mantissa zero
-    assign man   = carry ? 3'd0 : 3'(cnt);
+    assign carry = r_carry;
+    assign man   = r_man;
 
     logic signed [10:0] e;                                  // the exponent field before saturation
-    assign e = 11'(r_sh) - 11'(SH0) + 11'(p_exp) + 11'(carry);
+    assign e = 11'(r_sh3) - 11'(SH0) + 11'(r_pe3) + 11'(carry);
 
     // The code is the exponent field above the mantissa, `code = e * 2^M + man`. An exponent field of zero is a
     // legal field, so only a field BELOW zero saturates at zero; anything past 254 saturates at 254. Code 255 is
@@ -220,7 +245,7 @@ module scale_snap
     // It matters because `layer_point` SKIPS blocks whose code is zero, so a dead block with a live code drags the
     // point of the whole layer with it.
     logic [14:0] raw;
-    assign raw = r_z2 ? 15'd0 : ((e < 11'sd0) ? 15'd0 : (15'(e) << M) + 15'(man));
+    assign raw = r_z3 ? 15'd0 : ((e < 11'sd0) ? 15'd0 : (15'(e) << M) + 15'(man));
 
     always_comb begin
         if (raw > 15'd254) code = 8'd254;

@@ -97,15 +97,16 @@ module tb_encode_da
         .v(enc_v), .vs(enc_vs), .amax(enc_amax), .amax_ok(enc_amax_ok), .amax_take(),
         .p(enc_p), .scale(enc_scale), .clip(enc_clip), .nan(), .done(enc_done), .draw_dbg());
 
+    logic signed [ACC_W-1:0] amax_mag_now[4];
     amax16p #(.UNITS(4)) u_amax (
         .clk(clk), .clr(clr), .start(amax_start), .in_valid(amax_valid), .in_last(amax_last),
-        .v(amax_v), .mag(amax_mag), .done(amax_done));
+        .v(amax_v), .mag_now_o(amax_mag_now), .mag(amax_mag), .done(amax_done));
 
     tile_encode #(.DW(DW), .AW(AW), .BAW(BAW), .GAW(GAW), .TAW(TAW)) u_enc (
         .clk(clk), .clr(clr), .start(start), .p_exp(p_exp), .up(1'b1),
         .n_groups(n_groups), .n_blocks(n_blocks), .base(base),
         .busy(busy), .done(done),
-        .win_en(win_en), .win_blk(win_blk), .win_pos(win_pos), .win_vec(win_vec_q), .win_valid(win_valid_q),
+        .win_en(win_en), .win_blk(win_blk), .win_pos(win_pos), .win_vec(win_vec_q), .win_row_vec(win_vec_q), .win_row_mode(1'b0), .win_valid(win_valid_q),
         .tw_en(tw_en), .tw_tile(tw_tile), .tw_bank(tw_bank), .tw_block(tw_block),
         .tw_msk_en(tw_msk_en), .tw_msk(tw_msk),
         .tw_sc_en(tw_sc_en), .tw_sc_code(tw_sc_code),
@@ -114,7 +115,7 @@ module tb_encode_da
         .enc_v_o(enc_v), .enc_vs_o(enc_vs), .enc_amax_o(enc_amax), .enc_amax_ok_o(enc_amax_ok),
         .enc_p_i(enc_p), .enc_scale_i(enc_scale), .enc_clip_i(enc_clip), .enc_done_i(enc_done),
         .amax_start_o(amax_start), .amax_valid_o(amax_valid), .amax_last_o(amax_last), .amax_v_o(amax_v),
-        .amax_mag_i(amax_mag), .amax_done_i(amax_done));
+        .amax_mag_i(amax_mag), .amax_done_i(amax_done), .amax_mag_now_i(amax_mag_now));
 
     // ---- the store
     logic        row_en, col_en, quad_en;

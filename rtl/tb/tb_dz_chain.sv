@@ -93,8 +93,9 @@ module tb_dz_chain
     grad_window #(.N(64), .DW(W), .AW(6), .NB(8), .BAW(3)) u_ans (
         .clk(clk), .clr(clr),
         .wr_en(awr_en), .wr_blk(awr_blk), .wr_img(awr_img), .wr_pos(awr_pos), .wr_val(awr_val),
-        .col_en(an_col_en), .col_blk(an_col_blk), .col_pos(an_col_pos), .tr_en(1'b0),
-        .col_vec(an_col_vec), .col_valid(an_col_valid));
+        .col_en(an_col_en), .col_blk(an_col_blk), .col_pos(an_col_pos),
+        .col_vec(an_col_vec), .col_valid(an_col_valid),
+        .tr_en(1'b0), .row_vec(), .row_valid());
 
     int checks = 0, fails = 0;
     logic [OW-1:0] got[IMAX][FMAX];

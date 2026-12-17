@@ -80,10 +80,16 @@ module layer_seq
     state_e st[CTX];
     logic [LAYER_W-1:0] lyr[CTX];
     logic [15:0]        im[CTX];
+    // Images left in this context, including the one it is on. The last image is
+    // `left == 1`, a constant compare instead of `im + step >= n_img`. That
+    // compare was the worst path at LANES=32 (8.668 ns, -0.675 ns slack, two
+    // contexts and the pick mux behind it).
+    logic [15:0]        left[CTX];
 
     state_e nx_st[CTX];
     logic [LAYER_W-1:0] nx_lyr[CTX];
     logic [15:0]        nx_im[CTX];
+    logic [15:0]        nx_left[CTX];
     logic               nx_sel, nx_adv, nx_adv_slot, nx_started, nx_done;
     logic [7:0]         nx_stall;
 
@@ -159,9 +165,10 @@ module layer_seq
         nx_stall    = stall_q;
 
         for (int i = 0; i < CTX; i++) begin
-            nx_st[i]  = st[i];
-            nx_lyr[i] = lyr[i];
-            nx_im[i]  = im[i];
+            nx_st[i]   = st[i];
+            nx_lyr[i]  = lyr[i];
+            nx_im[i]   = im[i];
+            nx_left[i] = left[i];
         end
 
         if (start) begin
@@ -173,6 +180,8 @@ module layer_seq
                 nx_im[i]  = 16'(i);
                 nx_st[i]  = S_IDLE;
             end
+            nx_left[0] = (n_img_next + 16'd1) >> 1;
+            nx_left[1] = n_img_next >> 1;
             nx_st[0] = S_RUN;
             if (n_img_next > 16'd1) nx_st[1] = S_RUN;
         end else begin
@@ -191,10 +200,11 @@ module layer_seq
                         if (run_done) begin
                             if (model_en) nx_st[i] = S_QUIET;
                             else begin
-                                if (last_ctx && ((im[i] + 16'(img_step)) >= n_img)) nx_st[i] = S_IDLE;
+                                if (last_ctx && (left[i] == 16'd1)) nx_st[i] = S_IDLE;
                                 else if (last_ctx) begin
                                     nx_lyr[i]   = '0;
-                                    nx_im[i]    = im[i] + 16'(img_step);
+                                    nx_im[i]    = im[i] + 16'd2;
+                                    nx_left[i]  = left[i] - 16'd1;
                                     nx_adv      = 1'b1;
                                     nx_adv_slot = (i == 0) ? 1'b0 : 1'b1;
                                     nx_st[i]    = S_RUN;
@@ -207,10 +217,11 @@ module layer_seq
                     end
                     S_QUIET: begin
                         if (quiet) begin
-                            if (last_ctx && ((im[i] + 16'(img_step)) >= n_img)) nx_st[i] = S_IDLE;
+                            if (last_ctx && (left[i] == 16'd1)) nx_st[i] = S_IDLE;
                             else if (last_ctx) begin
                                 nx_lyr[i]   = '0;
-                                nx_im[i]    = im[i] + 16'(img_step);
+                                nx_im[i]    = im[i] + 16'd2;
+                                nx_left[i]  = left[i] - 16'd1;
                                 nx_adv      = 1'b1;
                                 nx_adv_slot = (i == 0) ? 1'b0 : 1'b1;
                                 nx_st[i]    = S_RUN;
@@ -241,9 +252,10 @@ module layer_seq
     always_ff @(posedge clk) begin
         if (clr) begin
             for (int i = 0; i < CTX; i++) begin
-                st[i]  <= S_IDLE;
-                lyr[i] <= '0;
-                im[i]  <= '0;
+                st[i]   <= S_IDLE;
+                lyr[i]  <= '0;
+                im[i]   <= '0;
+                left[i] <= 16'd0;
             end
             sel_q      <= 1'b0;
             pick_q     <= 1'b1;
@@ -257,9 +269,10 @@ module layer_seq
             done       <= 1'b0;
         end else begin
             for (int i = 0; i < CTX; i++) begin
-                st[i]  <= nx_st[i];
-                lyr[i] <= nx_lyr[i];
-                im[i]  <= nx_im[i];
+                st[i]   <= nx_st[i];
+                lyr[i]  <= nx_lyr[i];
+                im[i]   <= nx_im[i];
+                left[i] <= nx_left[i];
             end
             sel_q      <= nx_sel;
             pick_q     <= nx_pick;

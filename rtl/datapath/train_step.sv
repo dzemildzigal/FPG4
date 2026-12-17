@@ -32,7 +32,9 @@ module train_step
     parameter int unsigned NT     = 256,       // tiles: 4,096 blocks of sixteen = the board's model store
     parameter int unsigned GW     = 48,
     parameter int unsigned PW     = 7,
-    parameter int unsigned RAW    = 32
+    parameter int unsigned RAW    = 32,
+    parameter int unsigned ACC_DEPTH = 2048,
+    parameter int unsigned N_HP  = 1
 )(
     input  logic                     clk,
     input  logic                     clr,
@@ -52,6 +54,9 @@ module train_step
     input  logic                     wl_beat_valid,
     input  logic [63:0]              wl_beat_data,
     output logic                     wl_beat_ready,
+    input  logic                     wl3_beat_valid,
+    input  logic [63:0]              wl3_beat_data[3],
+    output logic                     wl3_beat_ready,
     output logic [31:0]              wl_super_loaded,
     input  logic [14:0]              fwd_acc_base,
     input  logic                     fwd_ext_rd,
@@ -182,6 +187,7 @@ module train_step
     output logic                     tmax_last,
     output logic signed [ACC_W-1:0]  tmax_v[4],
     input  logic signed [ACC_W-1:0]  tmax_mag,
+    input  logic signed [ACC_W-1:0]  tmax_mag_now[4],
     input  logic                     tmax_done
 );
 
@@ -298,7 +304,8 @@ module train_step
         end
     end
 
-    stage_seq #(.BLOCK(BLOCK), .LANES(LANES), .DW(DW), .AW(AW), .BAW(BAW), .GAW(GAW), .TAW(TAW), .NT(NT), .GW(GW))
+    stage_seq #(.BLOCK(BLOCK), .LANES(LANES), .DW(DW), .AW(AW), .BAW(BAW), .GAW(GAW), .TAW(TAW), .NT(NT), .GW(GW),
+                .ACC_DEPTH(ACC_DEPTH), .N_HP(N_HP))
     u_stage (
         .clk(clk), .clr(clr), .start((st == S_STAGE) || fwd_start), .hold(hold),
         .p_a(p_a[lay]), .p_z(p_z[lay]), .p_w(p_w[lay]), .p_g_dw(p_g_dw[lay]), .p_g_da(p_g_da[lay]),
@@ -311,7 +318,9 @@ module train_step
         .fwd_ac_base(fwd_ac_base), .fwd_wc_base(fwd_wc_base), .fwd_p(fwd_p), .fwd_wstream(fwd_wstream),
         .wl_start(wl_start), .wl_tiles(wl_tiles), .wl_kb(wl_kb),
         .wl_beat_valid(wl_beat_valid), .wl_beat_data(wl_beat_data),
-        .wl_beat_ready(wl_beat_ready), .wl_super_loaded(wl_super_loaded),
+        .wl_beat_ready(wl_beat_ready),
+        .wl3_beat_valid(wl3_beat_valid), .wl3_beat_data(wl3_beat_data), .wl3_beat_ready(wl3_beat_ready),
+        .wl_super_loaded(wl_super_loaded),
         .fwd_acc_base(fwd_acc_base), .fwd_ext_rd(fwd_ext_rd),
         .ext_rd_en(ext_rd_en), .ext_rd_addr(ext_rd_addr), .ext_rd_data(ext_rd_data),
         .dbg_en(dbg_en), .dbg_addr(dbg_addr), .dbg_word(dbg_word),
@@ -333,7 +342,7 @@ module train_step
         .tenc_v(tenc_v), .tenc_vs(tenc_vs), .tenc_amax(tenc_amax), .tenc_amax_ok(tenc_amax_ok),
         .tenc_p(tenc_p), .tenc_scale(tenc_scale), .tenc_clip(tenc_clip), .tenc_done(tenc_done),
         .tmax_start(tmax_start), .tmax_valid(tmax_valid), .tmax_last(tmax_last), .tmax_v(tmax_v),
-        .tmax_mag(tmax_mag), .tmax_done(tmax_done));
+        .tmax_mag(tmax_mag), .tmax_mag_now(tmax_mag_now), .tmax_done(tmax_done));
 
     // THE WEIGHT GRADIENT: one take is four values of one record, and the record is sixteen rows of one column.
     grad_rec #(.N(16), .GW(GW), .AW(RAW), .LANES(LANES)) u_dw (

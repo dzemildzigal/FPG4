@@ -38,7 +38,9 @@ module stage_seq
     parameter int unsigned GAW   = 2,
     parameter int unsigned TAW   = 8,
     parameter int unsigned NT    = 256,
-    parameter int unsigned GW    = 48
+    parameter int unsigned GW    = 48,
+    parameter int unsigned ACC_DEPTH = 2048,
+    parameter int unsigned N_HP  = 1
 )(
     input  logic                      clk,
     input  logic                      clr,
@@ -67,6 +69,10 @@ module stage_seq
     input  logic                      wl_beat_valid,
     input  logic [63:0]               wl_beat_data,
     output logic                      wl_beat_ready,
+    // Three-port parallel tuple from `weight_merge3` (used when N_HP == 3).
+    input  logic                      wl3_beat_valid,
+    input  logic [63:0]               wl3_beat_data[3],
+    output logic                      wl3_beat_ready,
     output logic [31:0]               wl_super_loaded,
     input  logic                      blk_we,
     input  logic [TAW+3:0]            blk_addr,
@@ -155,6 +161,7 @@ module stage_seq
     output logic                      tmax_last,
     output logic signed [ACC_W-1:0]   tmax_v[4],
     input  logic signed [ACC_W-1:0]   tmax_mag,
+    input  logic signed [ACC_W-1:0]   tmax_mag_now[4],
     input  logic                      tmax_done
 );
 
@@ -184,6 +191,8 @@ module stage_seq
     logic [BAW-1:0] win_blk;
     logic [AW-1:0]  win_pos;
     logic signed [DW-1:0] win_vec[BLOCK];
+    logic signed [DW-1:0] win_row_vec[BLOCK];
+    logic        win_col_valid, win_row_valid;
 
     // A NET THAT IS CONNECTED BY NAME BUT NOT DECLARED IS AN IMPLICIT ONE BIT WIRE, and it reaches the store as `z`
     // rather than as a bank number. `row_bank` did exactly that and the store answered X for every read while its memory
@@ -191,9 +200,6 @@ module stage_seq
     logic        tr_q, z2_q, row_en, rb_on;
     logic [15:0] row_tile;
     logic [3:0]  row_bank;
-    logic [15:0] fd_row_tile;
-    logic [3:0]  fd_row_bank;
-    logic        fd_row_en;
     // the feeder ports are not used by the walker (fault 165: tie every unused input, an unconnected port is z)
     logic [15:0] col_tile, quad_tile;
     logic [3:0]  col_nib, quad_bank[4];
@@ -239,7 +245,7 @@ module stage_seq
     logic [FAW-1:0]       as_rd_addr;
     logic signed [GW-1:0] as_wdata[LANES], as_rdata[LANES];
     logic                 dr_on, dr_start, dr_done, dr_arm, dr_kick, dr_go;
-    logic [FAW-1:0]       dr_word, dr_last_word;
+    logic [FAW-1:0]       dr_word;
     logic [7:0]           dr_m, dr_n0, dr_rows, dr_cols;
 
     logic        mode_w, busy_seen, fwd_mode_q;
@@ -257,7 +263,10 @@ module stage_seq
     grad_window #(.N(64), .DW(DW), .AW(AW), .NB(8), .BAW(BAW)) u_win (
         .clk(clk), .clr(clr),
         .wr_en(wn_wr_en), .wr_blk(wn_wr_blk), .wr_img(wn_wr_img), .wr_pos(wn_wr_pos), .wr_val(wn_wr_val),
-        .col_en(win_en), .col_blk(win_blk), .col_pos(win_pos), .tr_en(tr_q), .col_vec(win_vec), .col_valid(win_valid));
+        .col_en(win_en), .col_blk(win_blk), .col_pos(win_pos),
+        .col_vec(win_vec), .col_valid(win_col_valid),
+        .tr_en(tr_q), .row_vec(win_row_vec), .row_valid(win_row_valid));
+    assign win_valid = tr_q ? win_row_valid : win_col_valid;
 
     // ------------------------------------------------------------------ the operand's shape, chosen by `enc_sel`
     always_comb begin
@@ -272,7 +281,8 @@ module stage_seq
         .clk(clk), .clr(clr), .start(enc_start), .p_exp(enc_p), .up(1'b1),
         .n_groups(enc_ng), .n_blocks(enc_nb), .base(enc_base),
         .busy(enc_busy), .done(enc_done),
-        .win_en(win_en), .win_blk(win_blk), .win_pos(win_pos), .win_vec(win_vec), .win_valid(win_valid),
+        .win_en(win_en), .win_blk(win_blk), .win_pos(win_pos),
+        .win_vec(win_vec), .win_row_vec(win_row_vec), .win_row_mode(tr_q), .win_valid(win_valid),
         .tw_en(tw_en), .tw_tile(tw_tile), .tw_bank(tw_bank), .tw_block(tw_block),
         .tw_sc_en(tw_sc_en), .tw_sc_code(tw_sc),
         .tw_msk_en(tw_msk_en), .tw_msk(tw_msk),
@@ -281,13 +291,13 @@ module stage_seq
         .enc_v_o(tenc_v), .enc_vs_o(tenc_vs), .enc_amax_o(tenc_amax), .enc_amax_ok_o(tenc_amax_ok),
         .enc_p_i(tenc_p), .enc_scale_i(tenc_scale), .enc_clip_i(tenc_clip), .enc_done_i(tenc_done),
         .amax_start_o(tmax_start), .amax_valid_o(tmax_valid), .amax_last_o(tmax_last), .amax_v_o(tmax_v),
-        .amax_mag_i(tmax_mag), .amax_done_i(tmax_done));
+        .amax_mag_i(tmax_mag), .amax_done_i(tmax_done), .amax_mag_now_i(tmax_mag_now));
 
     // ------------------------------------------------------------------ the store
     // THREE OWNERS, exclusive by phase: the mask read while the rotation runs, the reduction's readback, the feeders.
-    assign row_en   = mk_en ? mk_en : (rb_on ? rb_en : fd_row_en);
-    assign row_tile = mk_en ? mk_tile : (rb_on ? rb_tile : fd_row_tile);
-    assign row_bank = mk_en ? mk_bank : (rb_on ? rb_bank : fd_row_bank);
+    assign row_en   = mk_en ? mk_en : rb_en;
+    assign row_tile = mk_en ? mk_tile : rb_tile;
+    assign row_bank = mk_en ? mk_bank : rb_bank;
 
     // THE MASK IS THE STORE'S OWN ANSWER: the store reads the tile and the bank asked for and hands back sixteen bits, one
     // per image, and that is exactly what the rectifier needs.
@@ -371,33 +381,66 @@ module stage_seq
     end
 
     // ------------------------------------------------------------------ the lane-private weight window and loader
-    weight_loader #(.LANES(LANES), .AW(9)) u_wload (
-        .clk(clk), .clr(clr), .start(wl_start), .n_tiles(wl_tiles), .kb_count(wl_kb),
-        .buf_release(fs_super_done),
-        .beat_valid(wl_beat_valid), .beat_ready(wl_beat_ready), .beat_data(wl_beat_data),
-        .wr_en(ww_wr_en), .wr_addr(ww_wr_addr), .wr_data(ww_wr_data),
-        .busy(), .done(), .recs_written(), .tiles_done(), .beats_in(),
-        .super_loaded(wl_super_loaded), .buf_free0(), .buf_free1());
-
-    // Decode the 72-bit records and mux the walker's weight port between the tile store and the lane window.
-    always_comb begin
-        for (int l = 0; l < LANES; l++) begin
-            ww_rd_addr[l] = fs_rd_w[l][8:0];
-            for (int i = 0; i < BLOCK; i++) begin
-                ww_blk_w[l][i] = payload_t'(ww_rd_data[l][i*4 +: 4]);
-                fs_blk_w_mux[l][i] = lws ? ww_blk_w[l][i] : ((l < 4) ? fl_blk_w[l % 4][i] : payload_t'(0));
-            end
-            ww_sc_w[l] = scale_t'(ww_rd_data[l][64 +: 8]);
-            fs_sc_w_mux[l] = lws ? ww_sc_w[l] : ((l < 4) ? fl_sc_w_tile[l % 4] : scale_t'(0));
+    generate
+        if (N_HP == 3) begin : g_wl3
+            weight_loader3 #(.LANES(LANES), .AW(9)) u_wload (
+                .clk(clk), .clr(clr), .start(wl_start), .n_tiles(wl_tiles), .kb_count(wl_kb),
+                .buf_release(fs_super_done),
+                .beat_valid(wl3_beat_valid), .beat_ready(wl3_beat_ready), .beat_data(wl3_beat_data),
+                .wr_en(ww_wr_en), .wr_addr(ww_wr_addr), .wr_data(ww_wr_data),
+                .busy(), .done(), .recs_written(), .tiles_done(), .beats_in(),
+                .super_loaded(wl_super_loaded), .buf_free0(), .buf_free1());
+            assign wl_beat_ready = 1'b0;
+        end else begin : g_wl1
+            weight_loader #(.LANES(LANES), .AW(9)) u_wload (
+                .clk(clk), .clr(clr), .start(wl_start), .n_tiles(wl_tiles), .kb_count(wl_kb),
+                .buf_release(fs_super_done),
+                .beat_valid(wl_beat_valid), .beat_ready(wl_beat_ready), .beat_data(wl_beat_data),
+                .wr_en(ww_wr_en), .wr_addr(ww_wr_addr), .wr_data(ww_wr_data),
+                .busy(), .done(), .recs_written(), .tiles_done(), .beats_in(),
+                .super_loaded(wl_super_loaded), .buf_free0(), .buf_free1());
+            assign wl3_beat_ready = 1'b0;
         end
-    end
+    endgenerate
+
+    // Decode the 72-bit records. ABOVE FOUR LANES THE WINDOW IS THE ONLY WEIGHT SOURCE:
+    // the old tile-store fallback only carries four lanes, so at LANES=8/16/32/64 its
+    // unselected lanes are zero and a per-bit mux between the window and zero cost about
+    // 2,000 LUT at LANES=64. The four-lane build keeps the mux unchanged.
+    generate
+        if (LANES <= 4) begin : g_wmux
+            always_comb begin
+                for (int l = 0; l < LANES; l++) begin
+                    ww_rd_addr[l] = fs_rd_w[l][8:0];
+                    for (int i = 0; i < BLOCK; i++) begin
+                        ww_blk_w[l][i] = payload_t'(ww_rd_data[l][i*4 +: 4]);
+                        fs_blk_w_mux[l][i] = lws ? ww_blk_w[l][i] : fl_blk_w[l % 4][i];
+                    end
+                    ww_sc_w[l] = scale_t'(ww_rd_data[l][64 +: 8]);
+                    fs_sc_w_mux[l] = lws ? ww_sc_w[l] : fl_sc_w_tile[l % 4];
+                end
+            end
+        end else begin : g_wide
+            always_comb begin
+                for (int l = 0; l < LANES; l++) begin
+                    ww_rd_addr[l] = fs_rd_w[l][8:0];
+                    for (int i = 0; i < BLOCK; i++) begin
+                        ww_blk_w[l][i] = payload_t'(ww_rd_data[l][i*4 +: 4]);
+                        fs_blk_w_mux[l][i] = ww_blk_w[l][i];
+                    end
+                    ww_sc_w[l] = scale_t'(ww_rd_data[l][64 +: 8]);
+                    fs_sc_w_mux[l] = ww_sc_w[l];
+                end
+            end
+        end
+    endgenerate
 
     weight_window #(.LANES(LANES), .AW(9)) u_wwin (
         .clk(clk), .wr_en(ww_wr_en), .wr_addr(ww_wr_addr), .wr_data(ww_wr_data),
         .rd_en(fs_rd_en), .rd_addr(ww_rd_addr), .rd_data(ww_rd_data));
 
     // THE HEART: ONE `engine_core` INSTANCE, THE SAME WALKER AND LANES THE INFERENCE PASS RUNS.
-    engine_core #(.FMT(SCALE_UE6M2), .LANES(LANES), .AW(FAW), .ACC_DEPTH(2048)) u_core (
+    engine_core #(.FMT(SCALE_UE6M2), .LANES(LANES), .AW(FAW), .ACC_DEPTH(ACC_DEPTH)) u_core (
         .clk(clk), .clr(clr), .start(fs_start),
         .kb_count(fs_kb), .n_count(fs_n), .m_count(dg_m),
         .ac_base(fs_ac_base), .wc_base(fs_wc_base),
@@ -463,7 +506,6 @@ module stage_seq
             dr_on        <= 1'b0;
             dr_done      <= 1'b0;
             dr_word      <= '0;
-            dr_last_word <= '0;
             dr_m         <= '0;
             dr_n0        <= '0;
         end else if (dr_arm) begin
@@ -476,7 +518,6 @@ module stage_seq
             dr_v         <= 1'b0;
             dr_last_q    <= 1'b0;
             dr_word      <= '0;
-            dr_last_word <= FAW'((int'(dr_rows) * int'(dr_cols) / LANES) - 1);
             dr_m         <= '0;
             dr_n0        <= '0;
         end else if (dr_on) begin
@@ -489,7 +530,11 @@ module stage_seq
                 dr_v      <= 1'b1;
                 dr_m_q    <= dr_m;
                 dr_n0_q   <= dr_n0;
-                dr_last_q <= (dr_word == dr_last_word);
+                // THE LAST REQUEST IS THE LAST COLUMN OF THE LAST ROW. Comparing row and column
+                // counters removes the 8x8 multiply that used to feed dr_last_word; that multiply
+                // was the worst path at LANES=32 (9.486 ns from tr_regs to dr_last_word_reg).
+                dr_last_q <= ((int'(dr_n0) + LANES) >= int'(dr_cols)) &&
+                             ((dr_m + 8'd1) >= dr_rows);
                 dr_word   <= dr_word + FAW'(1);
                 if ((int'(dr_n0) + LANES) >= int'(dr_cols)) begin
                     dr_n0 <= '0;

@@ -44,12 +44,14 @@ module tb_grad_window
     logic [5:0] wr_pos_a = '0, col_pos_a = '0;
     logic signed [DW-1:0] wr_val_a = '0;
     logic signed [DW-1:0] col_vec_a[16];
-    logic col_valid_a;
+    logic signed [DW-1:0] row_vec_a[16];
+    logic col_valid_a, row_valid_a;
 
     grad_window #(.N(NA), .DW(DW), .AW(6), .NB(BLK), .BAW(BAW)) dut_a (
         .clk(clk), .clr(clr),
         .wr_en(wr_en_a), .wr_blk(wr_blk_a), .wr_img(wr_img_a), .wr_pos(wr_pos_a), .wr_val(wr_val_a),
-        .col_en(col_en_a), .col_blk(col_blk_a), .col_pos(col_pos_a), .tr_en(1'b0), .col_vec(col_vec_a), .col_valid(col_valid_a));
+        .col_en(col_en_a), .col_blk(col_blk_a), .col_pos(col_pos_a), .col_vec(col_vec_a), .col_valid(col_valid_a),
+        .tr_en(1'b0), .row_vec(row_vec_a), .row_valid(row_valid_a));
 
     // ---- DUT_B, the loss gradient window
     logic wr_en_b = 1'b0, col_en_b = 1'b0;
@@ -58,12 +60,14 @@ module tb_grad_window
     logic [3:0] wr_pos_b = '0, col_pos_b = '0;
     logic signed [DW-1:0] wr_val_b = '0;
     logic signed [DW-1:0] col_vec_b[16];
-    logic col_valid_b;
+    logic signed [DW-1:0] row_vec_b[16];
+    logic col_valid_b, row_valid_b;
 
     grad_window #(.N(NB), .DW(DW), .AW(4), .NB(1), .BAW(1)) dut_b (
         .clk(clk), .clr(clr),
         .wr_en(wr_en_b), .wr_blk(wr_blk_b), .wr_img(wr_img_b), .wr_pos(wr_pos_b), .wr_val(wr_val_b),
-        .col_en(col_en_b), .col_blk(col_blk_b), .col_pos(col_pos_b), .tr_en(1'b0), .col_vec(col_vec_b), .col_valid(col_valid_b));
+        .col_en(col_en_b), .col_blk(col_blk_b), .col_pos(col_pos_b), .col_vec(col_vec_b), .col_valid(col_valid_b),
+        .tr_en(1'b0), .row_vec(row_vec_b), .row_valid(row_valid_b));
 
     int checks = 0, fails = 0, clocks = 0;
 

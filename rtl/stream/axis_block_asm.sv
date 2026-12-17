@@ -115,27 +115,18 @@ module axis_block_asm
         wmask  = (17'h1FFFF << n) & ~(17'h1FFFF << endpos);
     end
 
-    // THE BEAT'S BYTES PLACED WHERE THEY LAND. This is the same selection the write used to do in its index, moved out of
-    // the clock enable path and into the data path, where a multiplexer belongs.
-    logic [7:0] bs [BB];
-    always_comb begin
-        for (int p = 0; p < BB; p++) begin
-            bs[p] = '0;
-            for (int i = 0; i < BEAT; i++) begin
-                if (5'(p) == (n + 5'(i))) bs[p] = b0[8*i +: 8];
-            end
-        end
-    end
+    // THE BEAT'S BYTES PLACED WHERE THEY LAND. One byte-granular barrel shift puts the beat at position n; the
+    // termometer mask already says which positions take a new byte. No nested equality comparisons over n and the
+    // beat index remain.
+    logic [BB*8-1:0] shifted;
+    assign shifted = {{(BB*8 - BEAT*8){1'b0}}, b0} << {n, 3'b000};
 
-    // THE STAGING AREA AS IT WILL BE AFTER THIS CLOCK, because a block that completes here must be copied WHOLE, including
-    // the bytes arriving now. It is the same mux the write already needs, so it costs no extra logic.
+    // THE STAGING AREA AS IT WILL BE AFTER THIS CLOCK, because a block that completes here must be copied WHOLE,
+    // including the bytes arriving now. Every written byte selects one aligned byte; every other byte keeps stage.
     logic [7:0] nxt [BB];
     always_comb begin
         for (int i = 0; i < BB; i++) begin
-            nxt[i] = stage[i];
-            for (int j = 0; j < BEAT; j++) begin
-                if ((n + 5'(j)) == 5'(i)) nxt[i] = (5'(j) < take) ? b0[8*j +: 8] : stage[i];
-            end
+            nxt[i] = wmask[i] ? shifted[8*i +: 8] : stage[i];
         end
     end
 
@@ -181,7 +172,7 @@ module axis_block_asm
                 // EVERY BYTE'S ENABLE IS THE MASK AND NOTHING ELSE. `stage_we` is one net and `wmask[i]` is one lookup
                 // table away from `n`, which is the whole point of the change above.
                 for (int i = 0; i < BB; i++) begin
-                    if (wmask[i]) stage[i] <= bs[i];
+                    if (wmask[i]) stage[i] <= shifted[8*i +: 8];
                 end
                 if (block_here) begin
                     for (int i = 0; i < BB; i++) hold[i] <= nxt[i];

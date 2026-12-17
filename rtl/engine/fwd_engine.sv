@@ -182,11 +182,12 @@ module fwd_engine
     logic signed [ACC_W-1:0]  sh_enc_v[BLOCK];
     logic                     sh_enc_vs[BLOCK];
     logic signed [ACC_W-1:0]  sh_enc_amax, sh_amax_mag;
+    logic signed [ACC_W-1:0]  sh_mag_now[4];
     logic                     sh_enc_amax_take, sh_enc_clip, sh_enc_done;
     payload_t                 sh_enc_p[BLOCK];
     scale_t                   sh_enc_scale;
     logic                     sh_max_start, sh_max_valid, sh_max_last, sh_max_clr, sh_amax_done;
-    logic signed [ACC_W-1:0]  sh_max_v[LANES];
+    logic signed [ACC_W-1:0]  sh_max_v[4];
 
     logic signed [8:0]        tenc_p_exp;
     logic                     tenc_start, tenc_up, tenc_amax_ok;
@@ -215,6 +216,7 @@ module fwd_engine
         .acc_over(acc_over), .batch_done(batch_done), .batch_last_img(batch_last_img),
         .mlayer(mlayer), .stall(stall), .relu_en(relu_en), .start(start), .busy(busy), .done(done),
         .bw_en(bw_en), .bw_addr(bw_addr), .bw_data(bw_data),
+        .bw_lane_we(1'b0), .bw_lane_addr('0), .bw_lane_idx(7'd0), .bw_lane_data('0),
         .o_req(o_req), .o_addr(o_addr), .o_addr_in(o_addr_in), .o_valid(o_valid), .o_addr_out(o_addr_out), .o_data(o_data),
         .raw_acc(raw_acc), .fires32(fires32), .acc_stats(acc_stats), .busy_cycles(busy_cycles), .wr_pulses(wr_pulses),
         .first_fire(first_fire), .bridge_bytes(bridge_bytes), .tick_eng(tick_eng), .fires(fires), .phase(phase),
@@ -224,7 +226,7 @@ module fwd_engine
         .enc_en(enc_en), .enc_up(enc_up), .enc_base(enc_base), .enc_blocks(enc_blocks), .enc_clips(enc_clips),
         .enc_drops(enc_drops), .enc_groups(enc_groups), .enc_lost(enc_lost), .enc_hold(enc_hold), .enc_pend(enc_pend),
         .eng_start(eng_start), .eng_kb(eng_kb), .eng_n(eng_n), .eng_m(eng_m), .eng_wstream(eng_wstream),
-        .wload_start(), .wload_tiles(), .wload_kb(), .wload_base(), .wload_beats(),
+        .wload_start(), .wload_tiles(), .wload_kb(), .wload_base(), .wload_beats(), .wload_pbeats(), .wload_poff(),
         .eng_ac_base(eng_ac_base), .eng_wc_base(eng_wc_base), .eng_acc_base(eng_acc_base), .eng_p_exp(eng_p_exp),
         .eng_busy(eng_busy), .eng_done(eng_done), .eng_walk_busy(tap_walk_busy),
         .eng_rd_en(eng_rd_en), .eng_rd_addr(eng_rd_addr), .eng_rd_data(ext_rd_data),
@@ -238,14 +240,15 @@ module fwd_engine
         .sh_enc_clip(sh_enc_clip), .sh_enc_done(sh_enc_done),
         .sh_max_start(sh_max_start), .sh_max_valid(sh_max_valid), .sh_max_last(sh_max_last),
         .sh_max_v(sh_max_v), .sh_max_clr(sh_max_clr),
-        .sh_amax_mag(sh_amax_mag), .sh_amax_done(sh_amax_done));
+        .sh_amax_mag(sh_amax_mag), .sh_mag_now(sh_mag_now), .sh_amax_done(sh_amax_done));
 
     train_top #(.NLAYER(2), .BLOCK(BLOCK), .LANES(LANES), .DW(40), .GW(48), .PW(7), .NT(256), .TAW(8), .NB(8), .NF(64), .RAW(32))
     u_train (
         .clk(clk), .clr(clr), .start(1'b0), .mode(1'b0), .rec_stall(1'b0),
         .fwd_start(eng_start), .fwd_kb(eng_kb), .fwd_n(eng_n), .fwd_m(eng_m), .fwd_wstream(eng_wstream),
         .wl_start(1'b0), .wl_tiles('0), .wl_kb('0), .wl_beat_valid(1'b0), .wl_beat_data(64'd0),
-        .wl_beat_ready(), .wl_super_loaded(),
+        .wl_beat_ready(), .wl3_beat_valid(1'b0), .wl3_beat_data('{default:64'd0}), .wl3_beat_ready(),
+        .wl_super_loaded(),
         .fwd_ac_base(14'(eng_ac_base)), .fwd_wc_base(14'(eng_wc_base)), .fwd_p(eng_p_exp),
         .fwd_acc_base(eng_acc_base), .fwd_ext_rd(1'b1),
         .ext_rd_en(eng_rd_en), .ext_rd_addr(eng_rd_addr), .ext_rd_data(ext_rd_data),
@@ -274,7 +277,7 @@ module fwd_engine
         .tenc_v(tenc_v), .tenc_vs(tenc_vs), .tenc_amax(tenc_amax), .tenc_amax_ok(tenc_amax_ok),
         .tenc_p(tenc_p), .tenc_scale(tenc_scale), .tenc_clip(tenc_clip), .tenc_done(tenc_done),
         .tmax_start(tmax_start), .tmax_valid(tmax_valid), .tmax_last(tmax_last), .tmax_v(tmax_v),
-        .tmax_mag(tmax_mag), .tmax_done(tmax_done));
+        .tmax_mag(tmax_mag), .tmax_mag_now(sh_mag_now), .tmax_done(tmax_done));
 
     enc_share #(.FMT(FMT), .LANES(BLOCK), .QUNITS(2), .UNITS(LANES)) u_enc (
         .clk(clk), .clr(clr), .s_clr(clr), .s_max_clr(sh_max_clr), .sel_train(1'b0),
@@ -284,6 +287,7 @@ module fwd_engine
         .s_clip(sh_enc_clip), .s_done(sh_enc_done),
         .s_max_start(sh_max_start), .s_max_valid(sh_max_valid), .s_max_last(sh_max_last),
         .s_max_v(sh_max_v), .s_amax_mag(sh_amax_mag), .s_amax_done(sh_amax_done),
+        .max_mag_now(sh_mag_now),
         .t_p_exp(tenc_p_exp), .t_start(tenc_start), .t_up(tenc_up),
         .t_v(tenc_v), .t_vs(tenc_vs), .t_amax(tenc_amax), .t_amax_ok(tenc_amax_ok),
         .t_p(tenc_p), .t_scale(tenc_scale), .t_clip(tenc_clip), .t_done(tenc_done),

@@ -10802,3 +10802,95 @@ accumulator/bias windows.
   `amax16p UNITS=4` in sub-groups when LANES > 4.
 - Post-fix 20-bench subset gate PASS (`GATES DONE`): stream model/restart/lane benches, board path, engine_top,
   fwd_model, img_batch, stage_fwd, train_top, collector, enc_block, tile_encode, pack/weight/merge/stream/tile_reencode.
+
+### 5.192c THREE-PORT STREAM, WIDE LANES AND THE LUT CUTS (2026-12-17)
+
+**Three-port weight path (as built).**
+- `weight_merge3.sv` merges N_HP ports. Each port has one 32-entry FIFO; the block emits one tuple of N_HP beats per
+  clock. Its 32 x N_HP x 64-bit register bank cost about 1,931 LUT and 6,144 FF. The bank now uses three 1-D
+  `(* ram_style = "distributed" *)` arrays `fmem0/1/2`; each port has its own read and write in one `always_ff`.
+  `tb_weight_merge3` PASS 47 checks.
+- `pack_unpack3.sv` accepts the three beats of a 9-beat group directly (3 x 64 = 192 bits). The slot and beat
+  counters pick one of eight `sc*/pay*` registers through one explicit `case`; the previous form built six 8:1
+  muxes, about 774 LUT. `tb_pack_unpack3` PASS 72 checks.
+- `weight_loader3.sv` routes each tuple directly into `weight_window`. It has no tile buffer and no write mux.
+  `tb_weight_loader3` PASS 75 checks.
+- `engine_top` has three `weight_axi_rd` masters on `m_axi_w`, `m_axi_w1`, `m_axi_w2`. `bd_wread3.tcl` in
+  `../bdmig_w3` added the two extra AXI4 read interfaces and wrote `rtl/fwd.bd` (97,707 bytes).
+- `python/model3_stream.py` emits the striped DDR view. Group g's nine beats go to three contiguous port
+  substreams: port p base = `w_base + p * 24 * G`, and each port reads `3 * G` beats. The payload bits are still
+  100 % useful (8 payload + 1 scale = 576 bits per 9 beats).
+- `collector_wide.sv` replaces the wide shelf and LANES-to-one mux. For LANES >= 16, `out_path` emits one lane per
+  clock on `ser_valid/ser_idx/ser_data`; `collector_wide` stores four banked distributed RAMs and encodes LANES/16
+  blocks per arrival. For LANES < 16 it accumulates 16/LANES read-out groups before one block of sixteen.
+- `out_stream.sv` holds answers in two 64-bit-beat banks. `axis_block_asm.sv` places an incoming beat with a barrel
+  shift. `grad_window.sv` uses one image in one memory. `stage_seq.sv` removes the `dr_rows*dr_cols/LANES`
+  multiply from the request path and uses `((int'(dr_n0) + LANES) >= int'(dr_cols)) && ((dr_m + 1) >= dr_rows)`
+  for the last request.
+- `tb_stream_model_lane` wrappers run the full `engine_top` stream at LANES 8/16/32/64: L8 259, L16 259, L32 515,
+  L64 1027 checks, all exact. `tb_stream_model16` 195, `tb_stream_restart` 102, `tb_img_batch` 1309, `tb_board_path`
+  1541, `tb_engine_top` 217 all PASS on the wide tree.
+
+**Wide-lane bias path.**
+- For LANES > 4, `axil_regs` receives one lane per AXI write on `bw_lane_we/addr/idx/data`. `fwd_shell` writes
+  one flat `(* ram_style = "block" *)` 1024 x 48-bit bias memory at index `{word, lane}`. Two BRAM total. The
+  read-out walks one lane per clock into `out_path.bias_ser`.
+- For LANES <= 4 the indexed stream `0x40` then `0x44/0x48` into `acc_store` stays unchanged.
+- This removes the per-lane distributed bias banks and the LANES-wide bias mux (was about 2,048 LUT + 768 LUT at
+  LANES=64).
+
+**Shared maximum magnitude.**
+- `amax16p` now outputs `mag_now_o[UNITS]`; `enc_share` exposes `max_mag_now[UNITS]`.
+- `collector_wide`, `collector` and `tile_encode` take `mag_now` and delete their four private `mag48` units.
+  `tb_collector` 2777, `tb_tile_encode` 11528, `tb_encode_da` 11653, `tb_encode_dw` 11653, `tb_stage_fwd` 1538,
+  `tb_stage_seq` 8968, `tb_train_top` 7, `tb_engine_top` 217 all PASS after the port change. Saves about 576 LUT.
+
+**scale_snap fourth stage.**
+- `rtl/number/scale_snap.sv` adds `r_pe`, `r_pe2`, `r_pe3`, `r_man`, `r_carry`, `r_sh3`, `r_v3`, `r_z3`.
+  `out_valid = r_v3`; `e = 11'(r_sh3) - 11'(SH0) + 11'(r_pe3) + 11'(carry)`. `r_pe2 <= r_pe` in stage 2 is present
+  and `tb_snap_ue6m2`/`tb_snap_ue5m3` PASS 243,432 checks each. The encoder waits on `snap_valid`, so the extra
+  clock costs no throughput.
+
+**LANES=32 and LANES=64 synthesis.**
+- Before cut round 1: LANES=32 `syn_l32g` 45,004 LUT / 43,179 FF / 81 BRAM, path 9.486 ns, WNS -1.493 ns,
+  83 failing endpoints. LANES=64 `syn_l64b` 65,292 LUT (122.77 % of 53,200) / 57,924 FF / 120 BRAM, path 9.205 ns.
+- `syn_brk.tcl` now takes `TOP [PARAMS] [TAG]`, runs `-flatten_hierarchy none`, writes `util_brk_*` and
+  `hier_*`, and prints `BRK PATH` / `BRK DONE`. The LANES=64 map showed the shared blocks are small:
+  `engine_top` glue 204 LUT / 355 FF, `u_desc desc_ram` 100 LUT, `u_enc enc_share` 2,564 LUT / 1,699 FF
+  (`u_amax amax16p` 539 LUT / 533 FF, each `mag48` about 72 LUT). The cost is per-lane (`g_lane[*]`).
+- Cut round 1: `weight_merge3` distributed RAMs; `stage_seq` no multiply, direct `ww_blk_w/ww_sc_w` at
+  LANES > 4; `pack_unpack3` explicit case; `out_path` serial lane output as a shift register; `forward_seq`
+  `generate if (LANES > 16)` gives every lane the one shared window address and deletes the per-lane offset chain
+  at wide lanes.
+- `syn_l32_new`: 35,198 LUT / 32,484 FF / 56 BRAM / 0 DSP, path 9.013 ns, 29 failing endpoints, WNS -1.020 ns.
+- `syn_l32_full` after the bias store, shared `mag_now`, four-stage `scale_snap` and `syn.tcl` `fail_*.rpt`:
+  **32,179 LUT / 29,377 FF / 58 BRAM / 0 DSP**, path **8.668 ns** (12 levels), worst slack **-0.675 ns**.
+  The 28 failing endpoints were two groups. Group 1: `n_img_reg[1]` through `im + img_step >= n_img` to
+  `adv_slot_q`, `older_q`, `pick_q`, `done`, `im` and the state (worst -0.675 ns). Group 2: `sel_q` through
+  `w_enc_en[ctx_q]`, `enc_pend`, `quiet`, `sw_go`, `wload_start` (fanout 130), `sh_start`, the stage FSM enable
+  (worst -0.568 ns).
+- Fix 1 (`layer_seq.sv`): the loop keeps `left[CTX]`, the number of images left in the context. Its last image
+  has `left == 1`, a constant compare. The loop advances `im` by constant 2 and decrements `left`. It no longer
+  computes `img_step` and a 16-bit compare in the decision path. `tb_layer_seq` PASS 56 checks.
+- Fix 2 (`fwd_shell.sv`): `sw_arm_ok` is registered into `sw_go_q`; `sw_go_q` drives `wload_start` and
+  `run_start`/`eng_start`. `SW_ARM` moves to `SW_WALK` on `sw_arm_ok`. This adds one clock per layer and puts a
+  register in front of the 130-fanout start net.
+- After fix 1 and fix 2, a nine-bench subset gate (`tb_layer_seq`, `tb_board_path`, `tb_engine_top`,
+  `tb_stream_model_l8/l32/l64`, `tb_stream_model16`, `tb_stream_restart`, `tb_img_batch`) PASS `GATES DONE`.
+- **`syn_l32_c` on the fixed tree: 32,207 LUT / 29,378 FF / 58 BRAM / 0 DSP, path 7.481 ns (8 levels),
+  WNS +0.266 ns, 0 failing endpoints.** The worst path is `u_regs/win_n_r_reg[1]` to
+  `u_train/u_step/u_stage/FSM_sequential_st_reg[0]/CE`, 7.481 ns (logic 1.699 ns, route 5.782 ns, 77.3 %).
+  LANES=32 meets 100 MHz.
+- `out_stream` single wide bank: for LANES > 4 the serial `out_path` takes LANES clocks and the sender takes
+  LANES/2 beats, so the next answer arrives after the send ends unless `m_ready` stalls. The wide path now uses
+  one `pbuf` bank and holds a stalled early answer on `o_data` with `pending`; the read mux is 32:1 instead of
+  64:1. LANES <= 4 keeps the two banks. Bench subset after this edit: `tb_out_stream` 456, `stream_model_lane`
+  L8 259 / L16 259 / L32 515 / L64 1027, `stream_model16` 195, `stream_restart` 102, `board_path` 1541 all PASS
+  (`GATES DONE`).
+- LANES=64 must be re-run after the cuts; its 65,292 LUT number comes from the pre-cut tree. `syn_l64_c` on
+  the fixed tree is running.
+
+**Checkers.** `check_drivers.py` DRIVERS 0; `check_ports.py` PORT_CHECK PASS + WRAPPER_CHECK PASS;
+`board/check_sources.py` SOURCES PASS 102 files; `board/check_instances.py` INSTANCES PASS 108 instances.
+`fwd_engine.sv` now connects `tmax_mag_now(sh_mag_now)` on its `train_top` and `store_project.sv` names
+`.mag_now_o()` on its `amax16p`.

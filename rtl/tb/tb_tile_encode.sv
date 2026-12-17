@@ -48,11 +48,14 @@ module tb_tile_encode
     logic [BAW-1:0]           win_blk;
     logic [AW-1:0]            win_pos;
     logic signed [DW-1:0]     win_vec[NIMG];
+    logic signed [DW-1:0]     win_row_vec[NIMG];
+    logic                     win_row_valid;
 
     grad_window #(.N(NPOS_MAX), .DW(DW), .AW(AW), .NB(8), .BAW(BAW)) u_win (
         .clk(clk), .clr(clr),
         .wr_en(win_wr_en), .wr_blk(win_wr_blk), .wr_img(win_wr_img), .wr_pos(win_wr_pos), .wr_val(win_wr_val),
-        .col_en(win_en), .col_blk(win_blk), .col_pos(win_pos), .tr_en(1'b0), .col_vec(win_vec), .col_valid(win_valid));
+        .col_en(win_en), .col_blk(win_blk), .col_pos(win_pos), .col_vec(win_vec), .col_valid(win_valid),
+        .tr_en(1'b0), .row_vec(win_row_vec), .row_valid(win_row_valid));
 
     // ---- the tile store
     logic                     tw_en, tw_sc_en, tw_msk_en;
@@ -113,15 +116,17 @@ module tb_tile_encode
         .v(enc_v), .vs(enc_vs), .amax(enc_amax), .amax_ok(enc_amax_ok), .amax_take(),
         .p(enc_p), .scale(enc_scale), .clip(enc_clip), .nan(), .done(enc_done), .draw_dbg());
 
+    logic signed [ACC_W-1:0] amax_mag_now[4];
     amax16p #(.UNITS(4)) u_amax (
         .clk(clk), .clr(clr), .start(amax_start), .in_valid(amax_valid), .in_last(amax_last),
-        .v(amax_v), .mag(amax_mag), .done(amax_done));
+        .v(amax_v), .mag_now_o(amax_mag_now), .mag(amax_mag), .done(amax_done));
 
     tile_encode #(.DW(DW), .AW(AW), .BAW(BAW), .GAW(GAW), .TAW(TAW)) dut (
         .clk(clk), .clr(clr), .start(start), .p_exp(p_exp), .up(up),
         .n_groups(n_groups), .n_blocks(n_blocks), .base(base),
         .busy(busy), .done(done),
-        .win_en(win_en), .win_blk(win_blk), .win_pos(win_pos), .win_vec(win_vec), .win_valid(win_valid),
+        .win_en(win_en), .win_blk(win_blk), .win_pos(win_pos), .win_vec(win_vec),
+        .win_row_vec(win_row_vec), .win_row_mode(1'b0), .win_valid(win_valid),
         .tw_en(tw_en), .tw_tile(tw_tile), .tw_bank(tw_bank), .tw_block(tw_block),
         .tw_msk_en(tw_msk_en), .tw_msk(tw_msk),
         .tw_sc_en(tw_sc_en), .tw_sc_code(tw_sc_code),
@@ -130,7 +135,7 @@ module tb_tile_encode
         .enc_v_o(enc_v), .enc_vs_o(enc_vs), .enc_amax_o(enc_amax), .enc_amax_ok_o(enc_amax_ok),
         .enc_p_i(enc_p), .enc_scale_i(enc_scale), .enc_clip_i(enc_clip), .enc_done_i(enc_done),
         .amax_start_o(amax_start), .amax_valid_o(amax_valid), .amax_last_o(amax_last), .amax_v_o(amax_v),
-        .amax_mag_i(amax_mag), .amax_done_i(amax_done));
+        .amax_mag_i(amax_mag), .amax_done_i(amax_done), .amax_mag_now_i(amax_mag_now));
 
     // ------------------------------------------------------------------ the vectors
     int nop = 0, nfile = 0;

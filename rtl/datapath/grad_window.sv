@@ -2,26 +2,18 @@
 //
 // THE OPERAND WINDOW. A layer's input integers sit here while the encoder reads them.
 //
-// ONE RECORD IS ONE WORD. A record is sixteen values, one per image, and the sixteen values are stored TOGETHER in
-// one 640-bit word. The old shape held them in sixteen separate rows and served the record with sixteen parallel
-// reads of sixteen different words: a block RAM has two ports, so Vivado dissolved 8 x 16 x 64 x 40 = 327,680 bits
-// into 327,680 flip-flops and 104,783 LUT of muxes (docs/rtl-plan.md 5.168). One word, one read port, one write port.
+// ONE IMAGE, ONE MEMORY. The window holds sixteen images of a block of positions. The old shape packed sixteen
+// images into one 640-bit word, so every single-value write paid a 640-bit read-modify-write mux and every column
+// read paid a 640-bit row/column output mux. Both muxes cost about 1,300 LUT for no arithmetic. Here each image owns
+// its own forty-bit memory. A write goes straight into one memory selected by `wr_img`, and a column read returns
+// sixteen independent memory outputs with no selection. These are simple dual-port BRAM shapes, so the memory stays
+// in block RAM and the LUTs go away.
 //
-// THE FILL IS READ-MODIFY-WRITE. Values arrive one per clock with their image number, which is the interface the
-// callers already use. Each value reads its record, replaces its own field, and writes the record back one clock
-// later: one read and one write per clock, which is exactly one simple dual-port block RAM.
-//
-// A WRITE TO THE SAME (block, position) MUST BE AT LEAST TWO CLOCKS APART, because the read of the next fill could
-// collide with the write-back of the previous one. The fills walk position-inner, so consecutive clocks hit
-// consecutive records and one record recurs only after N clocks.
-//
-// TWO READ ORIENTATIONS, ONE MEMORY:
-//   tr_en = 0  (column)  one record per clock: all sixteen images at one position. One clock of latency.
-//   tr_en = 1  (row)     all sixteen positions of one image. The sweep issues sixteen reads, one per clock, and
-//                        returns the record when the last one lands: eighteen clocks of latency, signalled by
-//                        col_valid. The encoder waits for win_valid, so a slower answer costs clocks and no
-//                        correctness. The result is HELD until the next request, because the encoder samples
-//                        win_valid on its data clock (phi = 1) and a one-clock pulse on the address clock is missed.
+// TWO READ ORIENTATIONS, TWO PORTS:
+//   column mode (`tr_en = 0`): one position, sixteen images, answered one clock after the request on `col_vec`.
+//   row mode (`tr_en = 1`): sixteen positions of one image, a sixteen-clock sweep, answered on `row_vec` and held
+//   on `row_valid` until the next row request. The image is selected once per sweep from the sixteen memory
+//   outputs; no column output mux exists in this module. The consumer selects the port it needs.
 //
 // Copyright 2026 FPG4 project
 `timescale 1ns/1ps
@@ -38,82 +30,85 @@ module grad_window
     input  logic                     clk,
     input  logic                     clr,
 
-    // WRITE: one value of one image. Sixteen images of N values are N*16 clocks and nothing is ever overwritten
-    // before it is read.
+    // WRITE: one value of one image. Sixteen images of N values are N*16 clocks.
     input  logic                     wr_en,
     input  logic [BAW-1:0]           wr_blk,
     input  logic [3:0]               wr_img,
     input  logic [AW-1:0]            wr_pos,
     input  logic signed [DW-1:0]     wr_val,
 
-    // READ: one record, sixteen values, one clock (column) or eighteen clocks (row).
+    // COLUMN READ: one record, sixteen images, one clock of latency.
     input  logic                     col_en,
     input  logic [BAW-1:0]           col_blk,
     input  logic [AW-1:0]            col_pos,
-    input  logic                     tr_en,     // the record is a ROW of the block, not a column
     output logic signed [DW-1:0]     col_vec[16],
-    output logic                     col_valid
+    output logic                     col_valid,
+
+    // ROW READ: the record is a ROW of the block, sixteen positions of one image.
+    input  logic                     tr_en,
+    output logic signed [DW-1:0]     row_vec[16],
+    output logic                     row_valid
 );
 
     localparam int unsigned NWORD = NB * N;   // one word per (block, position)
-    localparam int unsigned WW    = 16 * DW;  // one record: sixteen values
     localparam int unsigned IW    = BAW + AW; // the word index width
 
-    logic [WW-1:0] mem [0:NWORD-1];
-    logic [WW-1:0] rdata_q;
+    logic [IW-1:0] wr_addr, col_addr, row_addr, raddr;
 
-    // ------------------------------------------------------------------ the fill: read, modify, write
-    logic                  wr_q;
-    logic [IW-1:0]         wr_addr_q;
-    logic [3:0]            wr_img_q;
-    logic signed [DW-1:0]  wr_val_q;
+    // THE FILL WRITES DIRECTLY. Each memory has its own write enable, and no read-modify-write path exists.
+    assign wr_addr  = IW'(wr_blk) * IW'(N) + IW'(wr_pos);
+    assign col_addr = IW'(col_blk) * IW'(N) + IW'(col_pos);
 
-    // ------------------------------------------------------------------ the reads
-    logic                  col_rd;       // a column read was issued last clock
-    logic                  tr_busy;      // a row sweep is running
-    logic [3:0]            tr_i;         // the position being read this clock
-    logic [3:0]            tr_img_q;     // the image whose row is wanted
-    logic [BAW-1:0]        tr_blk_q;
-    logic                  tr_iss_v;     // a sweep read was issued last clock
-    logic [3:0]            tr_iss_slot;
-    logic                  tr_served;    // this address has been answered; wait for the request to end
-    logic [1:0]            tr_low;       // how many consecutive clocks the request has been low
-    logic                  tr_v_q;       // the row record is ready and held
-    logic signed [DW-1:0]  tr_acc [16];
+    // ------------------------------------------------------------------ the row sweep state
+    logic             tr_busy;      // a row sweep is running
+    logic [3:0]       tr_i;         // the position being read this clock
+    logic [3:0]       tr_img_q;     // the image whose row is wanted
+    logic [BAW-1:0]   tr_blk_q;
+    logic             tr_iss_v;     // a sweep read was issued last clock
+    logic [3:0]       tr_iss_slot;
+    logic             tr_served;    // this address has been answered; wait for the request to end
+    logic [1:0]       tr_low;       // how many consecutive clocks the request has been low
+    logic             tr_v_q;       // the row record is ready and held
+    logic signed [DW-1:0] tr_acc [16];
 
-    logic [IW-1:0]         raddr;
+    assign row_addr = IW'(tr_blk_q) * IW'(N) + IW'(tr_i);
+    assign raddr    = tr_busy ? row_addr : col_addr;
 
-    always_comb begin
-        if (wr_en)         raddr = IW'(wr_blk) * IW'(N) + IW'(wr_pos);
-        else if (tr_busy)  raddr = IW'(tr_blk_q) * IW'(N) + IW'(tr_i);
-        else               raddr = IW'(col_blk) * IW'(N) + IW'(col_pos);
-    end
-
-    function automatic [WW-1:0] ins(input [WW-1:0] w, input [3:0] k, input logic signed [DW-1:0] v);
-        ins = w;
-        ins[int'(k) * DW +: DW] = v;
-    endfunction
-
-    always_ff @(posedge clk) begin
-        rdata_q <= mem[raddr];
-        wr_q    <= wr_en;
-        if (wr_en) begin
-            wr_addr_q <= IW'(wr_blk) * IW'(N) + IW'(wr_pos);
-            wr_img_q  <= wr_img;
-            wr_val_q  <= wr_val;
+    // SIXTEEN IMAGE MEMORIES. Each one is a forty-bit simple dual-port RAM: one write address and one read
+    // address. The read data is registered inside the same always_ff so Vivado infers block RAM.
+    logic signed [DW-1:0] rdata [16];
+    generate
+        for (genvar g = 0; g < 16; g++) begin : g_img
+            logic [DW-1:0] mem [0:NWORD-1];
+            always_ff @(posedge clk) begin
+                if (wr_en && (wr_img == 4'(g))) mem[wr_addr] <= DW'(wr_val);
+                rdata[g] <= $signed(mem[raddr]);
+            end
         end
-        if (wr_q) mem[wr_addr_q] <= ins(rdata_q, wr_img_q, wr_val_q);
-    end
+    endgenerate
 
-    // ------------------------------------------------------------------ the column read is one clock behind its ask
+    // THE COLUMN READ IS ONE CLOCK BEHIND ITS ASK, and needs no selection.
+    logic col_rd;
     always_ff @(posedge clk) begin
         if (clr) col_rd <= 1'b0;
         else     col_rd <= col_en && !tr_en;
     end
 
+    always_comb begin
+        for (int m = 0; m < 16; m++) col_vec[m] = rdata[m];
+    end
+    assign col_valid = col_rd;
+
     // ------------------------------------------------------------------ the row sweep
-    logic tr_req;
+    logic             tr_req;
+    logic signed [DW-1:0] tr_sel;
     assign tr_req = col_en && tr_en;
+
+    // ONE IMAGE SELECTION PER SWEEP, NOT A WIDE OUTPUT MUX. The selected memory output is copied into the slot
+    // of the position that was read on the previous clock.
+    always_comb begin
+        tr_sel = rdata[tr_img_q];
+    end
 
     always_ff @(posedge clk) begin
         if (clr) begin
@@ -130,22 +125,14 @@ module grad_window
         end else begin
             tr_iss_v <= 1'b0;
 
-            // the word issued last clock has arrived: take this image's field into its slot
-            if (tr_iss_v) tr_acc[tr_iss_slot] <= $signed(rdata_q[int'(tr_img_q) * DW +: DW]);
-            // the last slot completes the record and holds it
+            if (tr_iss_v) tr_acc[tr_iss_slot] <= tr_sel;
             if (tr_iss_v && (tr_iss_slot == 4'd15)) tr_v_q <= 1'b1;
 
-            // the request is followed by two quiet clocks at most while the encoder waits, so only two
-            // consecutive quiet clocks mean the request has ended and the same address may be asked again.
             if (!tr_req && !tr_busy) tr_low <= (tr_low == 2'd2) ? 2'd2 : tr_low + 2'd1;
             else                     tr_low <= '0;
             if (tr_low == 2'd2) tr_served <= 1'b0;
 
-            // A NEW ADDRESS IS A NEW REQUEST even when the previous row was just served. `tr_served` exists to ignore the
-            // repeated pulses the encoder makes while it waits for THIS row; a request whose (block, image) differs is
-            // the next row, and the encoder does not pause two quiet clocks between two rows of one amax pass (with
-            // QU=2 the phase changed and the second bank read the first bank's row; tb_stage_seq dA failed).
-            if (tr_req && !tr_busy && (!tr_served || (col_blk != tr_blk_q) || (col_pos[3:0] != tr_img_q))) begin
+            if (tr_req && !tr_busy && (!tr_served || (tr_blk_q != col_blk) || (tr_img_q != col_pos[3:0]))) begin
                 tr_busy   <= 1'b1;
                 tr_served <= 1'b1;
                 tr_blk_q  <= col_blk;
@@ -161,17 +148,9 @@ module grad_window
         end
     end
 
-    // THE ROW RESULT IS A ROW-MODE RESULT ONLY. `tr_v_q` is held until the next row request, so a column-mode read
-    // that came after any row-mode encode saw `tr_v_q` still one and took the stale row out of `tr_acc`: the first
-    // layer of the next step encoded ZEROS and the second layer repeated one record into all sixteen banks, while
-    // the memory held the right values (tb_engine_top, 2026-12-16: the zero step's transposed dZ encode left
-    // tr_v_q high and every column read after it answered the stale row). Gated by `tr_en`, the held row belongs to
-    // row mode only and column mode is `rdata_q` again.
     always_comb begin
-        for (int m = 0; m < 16; m++)
-            col_vec[m] = (tr_v_q && tr_en) ? tr_acc[m] : $signed(rdata_q[int'(m) * DW +: DW]);
+        for (int m = 0; m < 16; m++) row_vec[m] = tr_acc[m];
     end
-
-    assign col_valid = col_rd || (tr_v_q && tr_en);
+    assign row_valid = tr_v_q;
 
 endmodule

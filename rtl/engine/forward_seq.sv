@@ -184,6 +184,8 @@ module forward_seq
     localparam int unsigned WIN_AW = 9;
     localparam int unsigned QW     = (LANES < 16) ? $clog2(16 / LANES) : 1;
     localparam int unsigned KBW    = WIN_AW - 1 - QW;
+    // Supergroup index shift: one supergroup is 16 outputs when LANES <= 16 and LANES outputs when LANES > 16.
+    localparam int unsigned SG_SH  = (LANES > 16) ? LSH : 4;
     logic                  w_stream_q;
     logic [AW-1:0]         wgrp_q;
     logic [AW-1:0]         wg_base_q;
@@ -265,7 +267,7 @@ module forward_seq
     // The fire follows the read by one clock, and at a boundary it belongs to the element that is FINISHING while the
     // read already belongs to the element that is STARTING. That is why the element travels in `f_*` beside the block.
     // A streamed walk waits at a supergroup boundary until its weight buffer is loaded. Non-streamed runs ignore it.
-    wire sg_ready    = !w_stream_q || (32'(n0 >> 4) < wbuf_loaded);
+    wire sg_ready    = !w_stream_q || (32'(n0 >> SG_SH) < wbuf_loaded);
     wire step        = running && sg_ready;                   // this clock advances the walk and presents a read
     wire fire        = ans_v;                                 // the memory handed this block over last clock
     wire closing     = fire && (kb_q != 8'd0) && (f_kb == (kb_q - 8'd1));  // last block of its element
@@ -287,23 +289,45 @@ module forward_seq
     wire [AW-1:0] ac_2d = ac_base_r + ac_grp + AW'(m & 15) + ac_kb;
     assign rd_addr_a = st_mode_q ? ac_2d : (ac_row + AW'(kb));
 
-    // ONE OUTPUT COLUMN IS `n_off` PLUS THE LANE'S OWN OFFSET. With the forward strides that is `n0 + k`; with the
-    // exchanged ones it is `(n0 + k) * img_blocks`. `k * w_nst_q` is a shift and two adds of a four-wide constant, not a
-    // multiply: k is nought, one, two or three.
-    always_comb begin
-        for (int k = 0; k < LANES; k++) begin
-            if (st_mode_q) begin
-                // the same 2-D form, with the output element `n0 + k` in place of the row
-                rd_addr_w[k] = wc_base_r + w_grp + AW'(n0 & 8'd15) + AW'(k) + w_kb;
-            end else if (w_stream_q) begin
-                // tile-major supergroup window: lane k reads its own bank at {parity, group, kb}.
-                rd_addr_w[k] = AW'({(n0[4]), QW'((n0 >> LSH) & ((16 / LANES) - 1)), KBW'(kb)});
-            end else begin
-                rd_addr_w[k] = w_swap_q ? (w_row + n_off + AW'(k) * w_nst_q)
-                                        : (w_row + AW'(n0) + AW'(k));
+    // ONE OUTPUT COLUMN IS `n_off` PLUS THE LANE'S OWN OFFSET. `k * w_nst_q` is built as a running sum of w_nst_q
+    // (`w_lane_off[k] = w_lane_off[k-1] + w_nst_q`), NOT as a multiply: at LANES=32/64 the multiply in every lane
+    // synthesized into a separate LUT multiplier and bloated the lane sweep.
+    //
+    // ABOVE SIXTEEN LANES THE WEIGHT ADDRESS IS THE SAME FOR EVERY LANE. The
+    // streaming window holds one record per lane at one shared address `{parity, 0, kb}`.
+    // The per-lane running-sum adders are only needed by the old tile-store path, which
+    // stops at four lanes; at LANES=64 that dead chain cost about 1,000 LUT.
+    generate
+        if (LANES > 16) begin : g_wide_stream_addr
+            always_comb begin
+                logic par_w;
+                par_w = (n0 >> SG_SH) & 8'd1;
+                for (int k = 0; k < LANES; k++)
+                    rd_addr_w[k] = AW'({par_w, QW'(1'b0), KBW'(kb)});
+            end
+        end else begin : g_narrow_addr
+            logic [AW-1:0] w_lane_off[LANES];
+            always_comb begin
+                w_lane_off[0] = '0;
+                for (int k = 1; k < LANES; k++) w_lane_off[k] = w_lane_off[k-1] + w_nst_q;
+                for (int k = 0; k < LANES; k++) begin
+                    if (st_mode_q) begin
+                        rd_addr_w[k] = wc_base_r + w_grp + AW'(n0 & 8'd15) + AW'(k) + w_kb;
+                    end else if (w_stream_q) begin
+                        logic par_w;
+                        par_w = (n0 >> SG_SH) & 8'd1;
+                        if (LANES < 16)
+                            rd_addr_w[k] = AW'({par_w, QW'((n0 >> LSH) & ((16 / LANES) - 1)), KBW'(kb)});
+                        else
+                            rd_addr_w[k] = AW'({par_w, QW'(1'b0), KBW'(kb)});
+                    end else begin
+                        rd_addr_w[k] = w_swap_q ? (w_row + n_off + w_lane_off[k])
+                                                : (w_row + AW'(n0) + AW'(k));
+                    end
+                end
             end
         end
-    end
+    endgenerate
 
     // THE FIRE, AND THE CLEAR ON THE FIRST STEP OF A TILE. The activation is the same for all four lanes: the four
     // outputs differ in the weight. `lane_clr` is a level on the first step, which is one clock, so the lanes clear
@@ -510,7 +534,7 @@ module forward_seq
                         if ((n0 + 8'(LANES)) < n_q) begin
                             n0    <= n0 + 8'(LANES);
                             if (((n0 & 8'd15) + 8'(LANES)) >= 8'd16) w_grp <= w_grp + w_grp_st_q;
-                            if (w_swap_q) n_off <= n_off + AW'(LANES) * w_nst_q;
+                            if (w_swap_q) n_off <= n_off + (w_nst_q << LSH);
                         end else begin
                             // THE COLUMN OFFSET WRAPS WITH THE COLUMN. `n_off` carries `n0 * w_nst` so the multiply stays out
                             // of the memory's path; leaving it standing when `n0` wrapped walked the next row at the end of

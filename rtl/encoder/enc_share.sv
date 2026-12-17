@@ -76,7 +76,11 @@ module enc_share
     input  logic                     t_max_last,
     input  logic signed [ACC_W-1:0]  t_max_v[UNITS],
     output logic signed [ACC_W-1:0]  t_amax_mag,
-    output logic                     t_amax_done
+    output logic                     t_amax_done,
+    // |v| of the currently selected maximum-unit group. The collector and the
+    // tile encoder both need this magnitude for the same group they send to
+    // the maximum unit; sharing these four mag48 units saves 576 LUT.
+    output logic signed [ACC_W-1:0]  max_mag_now[UNITS]
 );
 
     // ------------------------------------------------------------------ the encoder's inputs, one side selected
@@ -136,10 +140,12 @@ module enc_share
         for (int k = 0; k < UNITS; k++) max_v_m[k] = sel_train ? t_max_v[k] : s_max_v[k];
     end
 
+    logic [ACC_W-1:0] max_mag_now_w[UNITS];
     amax16p #(.UNITS(UNITS)) u_amax (
         .clk(clk), .clr(clr | (s_max_clr & ~sel_train)),
         .start(max_start_m), .in_valid(max_valid_m), .in_last(max_last_m),
-        .v(max_v_m), .mag(max_mag_w), .done(max_done_w));
+        .v(max_v_m), .mag_now_o(max_mag_now_w), .mag(max_mag_w), .done(max_done_w));
+    always_comb for (int k = 0; k < UNITS; k++) max_mag_now[k] = $signed(max_mag_now_w[k]);
 
     assign s_amax_mag  = $signed(max_mag_w);
     assign t_amax_mag  = $signed(max_mag_w);

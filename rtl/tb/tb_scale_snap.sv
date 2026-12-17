@@ -6,7 +6,7 @@
 //
 // The vector file carries both rules on every value: `nearest` for the forward pass and `up` for the backward
 // pass, so one run proves both. The block has three stages, so the stimulus changes on the falling edge and the
-// answer is read three clocks later.
+// answer is read four clocks later.
 `timescale 1ns/1ps
 
 module tb_scale_snap
@@ -44,7 +44,7 @@ module tb_scale_snap
         amax = vamax;
         up   = (vup != 0);
         pe_r = 9'(vpe);
-        repeat (3) @(negedge clk);          // three stages
+        repeat (4) @(negedge clk);          // four stages
         checks += 3;
         if (out_valid !== 1'b1) begin
           fails++;
@@ -64,7 +64,7 @@ module tb_scale_snap
     $fclose(fd);
     @(negedge clk);
     in_valid = 1'b0;
-    repeat (3) @(negedge clk);
+    repeat (4) @(negedge clk);
     if (out_valid !== 1'b0) begin
       fails++;
       $display("FAIL %s: out_valid stayed high after the last value", NAME);

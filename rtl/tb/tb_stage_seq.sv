@@ -79,6 +79,7 @@ module tb_stage_seq
     logic                     tenc_clip, tenc_done;
     logic                     tmax_start, tmax_valid, tmax_last, tmax_done;
     logic signed [ACC_W-1:0]  tmax_v[4];
+    logic signed [ACC_W-1:0]  tmax_mag_now[4];
     logic signed [ACC_W-1:0]  s_v_zero[BLOCK], s_max_v_zero[4];
     logic                     s_vs_zero[BLOCK];
     always_comb begin
@@ -111,7 +112,7 @@ module tb_stage_seq
         .tenc_v(tenc_v), .tenc_vs(tenc_vs), .tenc_amax(tenc_amax), .tenc_amax_ok(tenc_amax_ok),
         .tenc_p(tenc_p), .tenc_scale(tenc_scale), .tenc_clip(tenc_clip), .tenc_done(tenc_done),
         .tmax_start(tmax_start), .tmax_valid(tmax_valid), .tmax_last(tmax_last), .tmax_v(tmax_v),
-        .tmax_mag(tmax_mag), .tmax_done(tmax_done));
+        .tmax_mag(tmax_mag), .tmax_mag_now(tmax_mag_now), .tmax_done(tmax_done));
 
     enc_share #(.FMT(SCALE_UE6M2), .LANES(BLOCK), .QUNITS(2), .UNITS(4)) u_enc (
         .clk(clk), .clr(clr), .s_clr(1'b0), .s_max_clr(1'b0), .sel_train(1'b1),
@@ -123,7 +124,8 @@ module tb_stage_seq
         .t_v(tenc_v), .t_vs(tenc_vs), .t_amax(tenc_amax), .t_amax_ok(tenc_amax_ok),
         .t_p(tenc_p), .t_scale(tenc_scale), .t_clip(tenc_clip), .t_done(tenc_done),
         .t_max_start(tmax_start), .t_max_valid(tmax_valid), .t_max_last(tmax_last),
-        .t_max_v(tmax_v), .t_amax_mag(tmax_mag), .t_amax_done(tmax_done));
+        .t_max_v(tmax_v), .t_amax_mag(tmax_mag), .t_amax_done(tmax_done),
+        .max_mag_now(tmax_mag_now));
 
     localparam int DW_RECS  = (MMAX / BLOCK) * 12;      // dW: four feature blocks by twelve classes
     localparam int DA_RECS  = (IMAX / BLOCK) * FMAX;    // dA: eight image blocks by sixty four features
@@ -538,16 +540,10 @@ module tb_stage_seq
                 wn_wr_en = 1'b0;
                 // READ THE WINDOW'S OWN MEMORY, which is a read and not a drive: a bench may not assign to a module's
                 // input port (xelab refuses it, and it is right to). `row_mem[blk][img][pos]` is the plain truth.
-                $display("PEEK after fill %0d, (blk 1, pos 0) = %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d",
+                $display("PEEK after fill %0d, (blk 1, pos 0) = %0d %0d %0d %0d",
                          nfill,
-                         int'(40'(dut.u_win.mem[64][  0 +: 40])), int'(40'(dut.u_win.mem[64][ 40 +: 40])),
-                         int'(40'(dut.u_win.mem[64][ 80 +: 40])), int'(40'(dut.u_win.mem[64][120 +: 40])),
-                         int'(40'(dut.u_win.mem[64][160 +: 40])), int'(40'(dut.u_win.mem[64][200 +: 40])),
-                         int'(40'(dut.u_win.mem[64][240 +: 40])), int'(40'(dut.u_win.mem[64][280 +: 40])),
-                         int'(40'(dut.u_win.mem[64][320 +: 40])), int'(40'(dut.u_win.mem[64][360 +: 40])),
-                         int'(40'(dut.u_win.mem[64][400 +: 40])), int'(40'(dut.u_win.mem[64][440 +: 40])),
-                         int'(40'(dut.u_win.mem[64][480 +: 40])), int'(40'(dut.u_win.mem[64][520 +: 40])),
-                         int'(40'(dut.u_win.mem[64][560 +: 40])), int'(40'(dut.u_win.mem[64][600 +: 40])));
+                         int'(dut.u_win.g_img[0].mem[64]), int'(dut.u_win.g_img[1].mem[64]),
+                         int'(dut.u_win.g_img[2].mem[64]), int'(dut.u_win.g_img[3].mem[64]));
                 $display("NOTE window %0d filled, selector %0d", nfill, int'(win_sel));
                 win_ack = 1'b1;
                 nfill++;

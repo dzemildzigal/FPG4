@@ -40,6 +40,7 @@ module amax16p
     input  logic                    in_valid,     // one group of UNITS values is on v this clock
     input  logic                    in_last,      // this group is the last of the block
     input  logic signed [ACC_W-1:0] v[UNITS],     // the group
+    output logic        [ACC_W-1:0] mag_now_o[UNITS], // |v| of the current group, combinational
     output logic        [ACC_W-1:0] mag,          // the largest magnitude of the block
     output logic                    done          // 1 when mag is the answer
 );
@@ -64,6 +65,7 @@ module amax16p
     generate
         for (u = 0; u < UNITS; u++) begin : g_unit
             mag48 u_mag (.v(v[u]), .mag(m_now[u]));
+            assign mag_now_o[u] = m_now[u];
         end
     endgenerate
 

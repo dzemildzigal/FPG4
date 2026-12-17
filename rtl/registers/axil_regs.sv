@@ -161,6 +161,12 @@ module axil_regs
     output logic                    bw_en,
     output logic [AW-1:0]           bw_addr,
     output logic signed [ACC_W-1:0] bw_data[LANES],
+    // WIDE-LANE BIAS STREAM: one value per host write, so the flat bias memory needs
+    // no LANES-wide register bank in this block.
+    output logic                    bw_lane_we,
+    output logic [AW-1:0]           bw_lane_addr,
+    output logic [6:0]              bw_lane_idx,
+    output logic signed [ACC_W-1:0] bw_lane_data,
 
     // ---------------------------------------------------------------- the per layer descriptor, section 5.62
     // THE TABLE IS FILLED THROUGH TWO ADDRESSES THAT WERE ALREADY THERE. The eight bit window is full, so the write
@@ -240,6 +246,8 @@ module axil_regs
     // expected element is the accumulator plus the bias. Measured, every element differed by exactly its bias.
     logic                    bias_pend;
     logic [AW-1:0]           bias_addr_r;
+    logic [6:0]              bias_lane_q;
+    logic [31:0]             bias_lo_r;
     // THE RING DESCRIPTOR LIVES HERE, because the descriptor belongs to the register file and the bridge only reads it.
     // `win_n` zero means the bridge free runs, which is how a store load still loads.
     logic [AW-1:0]           win_base_r;
@@ -261,7 +269,15 @@ module axil_regs
             dbg_pend   <= 1'b0;
             bias_pend  <= 1'b0;
             bias_addr_r <= '0;
-            for (int k = 0; k < LANES; k++) bias_d[k] <= '0;
+            bias_lane_q <= 7'd0;
+            bias_lo_r   <= 32'd0;
+            bw_lane_we   <= 1'b0;
+            bw_lane_addr <= '0;
+            bw_lane_idx  <= 7'd0;
+            bw_lane_data <= '0;
+            if (LANES <= 4) begin
+                for (int k = 0; k < LANES; k++) bias_d[k] <= '0;
+            end
             for (int i = 0; i < 16; i++) regs[i] <= '0;
             enc_base_r <= '0;
             // FIVE REGISTERS THAT WERE NEVER RESET, and silicon hid it for a year. `win_n_r` decides whether the bridge
@@ -285,6 +301,7 @@ module axil_regs
             req_pend      <= 1'b0;
             dbg_pend      <= 1'b0;
             bias_pend     <= 1'b0;
+            bw_lane_we    <= 1'b0;
             ro_pend       <= 1'b0;      // one clock wide, like `start`
             if (do_write) begin
                 // BYTE STROBES ARE HONOURED, because a driver that writes one byte must not clear the other three.
@@ -307,8 +324,35 @@ module axil_regs
                 dbg_pend   <= (aw_addr_q == 8'h5C);
                 // THE BIAS WINDOW. One address register, eight data registers, two per lane, and a write that pulses
                 // the engine's bias strobe for one clock. Nothing else touches the bias store.
-                if (aw_addr_q == 8'h80) bias_addr_r <= w_data_q[AW-1:0];
+                if (aw_addr_q == 8'h80) begin bias_addr_r <= w_data_q[AW-1:0]; bias_lane_q <= 7'd0; end
                 if (aw_addr_q == 8'hA4) bias_pend   <= 1'b1;
+                // INDEXED BIAS STREAM (all lane counts): write word address, then (LO,HI) per lane. The last lane's
+                // HI write pulses bw_en once, so all LANES bias values land in the store together.
+                if (aw_addr_q == 8'h40) begin bias_addr_r <= w_data_q[AW-1:0]; bias_lane_q <= 7'd0; end
+                if (aw_addr_q == 8'h44) begin
+                    if (LANES <= 4) bias_d[int'(bias_lane_q)][31:0] <= w_data_q;
+                    else            bias_lo_r <= w_data_q;
+                end
+                if (aw_addr_q == 8'h48) begin
+                    if (LANES <= 4) begin
+                        bias_d[int'(bias_lane_q)][ACC_W-1:32] <= w_data_q[15:0];
+                        if (int'(bias_lane_q) + 1 >= int'(LANES)) begin
+                            bias_lane_q <= 7'd0;
+                            bias_pend   <= 1'b1;
+                        end else begin
+                            bias_lane_q <= bias_lane_q + 7'd1;
+                        end
+                    end else begin
+                        // One flat-memory write per lane value. The AXI writes are
+                        // far apart, so the next one cannot collide with this pulse.
+                        bw_lane_we   <= 1'b1;
+                        bw_lane_addr <= bias_addr_r;
+                        bw_lane_idx  <= bias_lane_q;
+                        bw_lane_data <= {w_data_q[15:0], bias_lo_r};
+                        if (int'(bias_lane_q) + 1 >= int'(LANES)) bias_lane_q <= 7'd0;
+                        else                                       bias_lane_q <= bias_lane_q + 7'd1;
+                    end
+                end
                 // THE RING DESCRIPTOR IS WRITTEN BEFORE THE CLEAR, so the bridge resets straight into ring mode.
                 if (aw_addr_q == 8'hAC) win_base_r <= w_data_q[AW-1:0];
                 if (aw_addr_q == 8'hB0) win_blk_r  <= w_data_q[AW-1:0];
@@ -317,9 +361,13 @@ module axil_regs
                 if (aw_addr_q == 8'hC0) acc_words_r <= w_data_q[AW-1:0];
                 if (aw_addr_q == 8'hDC) ro_pend     <= 1'b1;
                 if (aw_addr_q == 8'hE8) enc_base_r  <= w_data_q[AW-1:0];
-                for (int k = 0; k < LANES; k++) begin
-                    if (aw_addr_q == 8'h84 + 8'd8*k) bias_d[k][31:0]          <= w_data_q;
-                    if (aw_addr_q == 8'h88 + 8'd8*k) bias_d[k][ACC_W-1:32]    <= w_data_q[15:0];
+                if (LANES <= 4) begin
+                    for (int k = 0; k < 4; k++) begin
+                        if (k < LANES) begin
+                            if (aw_addr_q == 8'h84 + 8'd8*k) bias_d[k][31:0]          <= w_data_q;
+                            if (aw_addr_q == 8'h88 + 8'd8*k) bias_d[k][ACC_W-1:32]    <= w_data_q[15:0];
+                        end
+                    end
                 end
             end else if (regs[1][0]) begin
                 // START IS A COMMAND, NOT A LEVEL, SO IT CLEARS ITSELF. The processing system holds the bit high for
@@ -341,9 +389,15 @@ module axil_regs
     assign win_n    = win_n_r;
     assign img_n    = img_n_r;
     assign acc_words = acc_words_r;
-    assign bw_en    = bias_pend;
+    assign bw_en    = (LANES <= 4) ? bias_pend : 1'b0;
     assign bw_addr  = bias_addr_r;
-    assign bw_data  = bias_d;
+    generate
+        if (LANES <= 4) begin : g_bw_narrow
+            always_comb for (int k = 0; k < LANES; k++) bw_data[k] = bias_d[k];
+        end else begin : g_bw_wide
+            always_comb for (int k = 0; k < LANES; k++) bw_data[k] = '0;
+        end
+    endgenerate
     assign st_addr = regs[9][AW-1:0];
     assign st_data = w_data_q;
 

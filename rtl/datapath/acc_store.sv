@@ -2,47 +2,43 @@
 //
 // One building block: where the finished accumulators of a layer wait.
 //
-// FOUR BANKS AND NOT ONE WIDE WORD. The four lanes finish together, so the store takes four numbers in one clock
-// and gives four numbers back in one clock. A memory of four times the width at a quarter of the depth does the
-// same job and asks the tool for a forty eight bit times four word, which it will not infer as a block RAM. Four
-// banks of forty eight bits infer perfectly, cost one address each and no logic at all.
-//
-// The address is the element index divided by four: the store holds the row times the output count, and each
-// address covers four output elements of one row.
+// One bank per lane. The read answers one clock after the address. Each bank is its own array inside a generate
+// block: Vivado rejects a two-dimensional bank array as a distributed RAM (`incorrect usage` on the 2-D variable),
+// while one DEPTH x ACC_W array per lane infers LUT RAM cleanly and stays far below the synthesis variable limit.
+// Small banks use distributed RAM (`DISTRIB=1`); the dirty deep training store keeps block RAM.
 `timescale 1ns/1ps
 
 module acc_store
   import fpg4_pkg::*;
 #(
-    parameter int unsigned AW    = 8,           // address width in elements divided by four
-    parameter int unsigned LANES = 4,
-    parameter int unsigned DEPTH = 256
+    parameter int unsigned AW      = 8,
+    parameter int unsigned LANES   = 4,
+    parameter int unsigned DEPTH   = 256,
+    parameter bit          DISTRIB = 1'b0
 )(
     input  logic                    clk,
-
     input  logic                    wr_en,
     input  logic [AW-1:0]           wr_addr,
     input  logic signed [ACC_W-1:0] wr_data[LANES],
-
     input  logic                    rd_en,
     input  logic [AW-1:0]           rd_addr,
     output logic signed [ACC_W-1:0] rd_data[LANES]
 );
 
-    // One bank per lane. The read answers one clock after the address, the same shape as the tile memory, so a
-    // reader can pipeline the two the same way.
-    logic signed [ACC_W-1:0] bank[LANES][DEPTH];
-
-    always_ff @(posedge clk) begin
-        if (wr_en) begin
-            for (int k = 0; k < LANES; k++) bank[k][wr_addr] <= wr_data[k];
+    generate
+        for (genvar g = 0; g < LANES; g++) begin : g_bank
+            (* ram_style = "distributed" *) logic signed [ACC_W-1:0] mem_d [0:DEPTH-1];
+            logic signed [ACC_W-1:0] mem_b [0:DEPTH-1];
+            always_ff @(posedge clk) begin
+                if (DISTRIB) begin
+                    if (wr_en) mem_d[wr_addr] <= wr_data[g];
+                    if (rd_en) rd_data[g] <= mem_d[rd_addr];
+                end else begin
+                    if (wr_en) mem_b[wr_addr] <= wr_data[g];
+                    if (rd_en) rd_data[g] <= mem_b[rd_addr];
+                end
+            end
         end
-    end
-
-    always_ff @(posedge clk) begin
-        if (rd_en) begin
-            for (int k = 0; k < LANES; k++) rd_data[k] <= bank[k][rd_addr];
-        end
-    end
+    endgenerate
 
 endmodule

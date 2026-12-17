@@ -136,7 +136,15 @@ module tb_engine_top
         .m_axi_w_araddr(), .m_axi_w_arlen(), .m_axi_w_arsize(), .m_axi_w_arburst(), .m_axi_w_arlock(),
         .m_axi_w_arcache(), .m_axi_w_arprot(), .m_axi_w_arqos(), .m_axi_w_arregion(), .m_axi_w_arvalid(),
         .m_axi_w_arready(1'b0), .m_axi_w_rdata(64'd0), .m_axi_w_rresp(2'b00), .m_axi_w_rlast(1'b0),
-        .m_axi_w_rvalid(1'b0), .m_axi_w_rready());
+        .m_axi_w_rvalid(1'b0), .m_axi_w_rready(),
+      .m_axi_w1_araddr(), .m_axi_w1_arlen(), .m_axi_w1_arsize(), .m_axi_w1_arburst(), .m_axi_w1_arlock(),
+      .m_axi_w1_arcache(), .m_axi_w1_arprot(), .m_axi_w1_arqos(), .m_axi_w1_arregion(), .m_axi_w1_arvalid(),
+      .m_axi_w1_arready(1'b0), .m_axi_w1_rdata(64'd0), .m_axi_w1_rresp(2'b00), .m_axi_w1_rlast(1'b0),
+      .m_axi_w1_rvalid(1'b0), .m_axi_w1_rready(),
+      .m_axi_w2_araddr(), .m_axi_w2_arlen(), .m_axi_w2_arsize(), .m_axi_w2_arburst(), .m_axi_w2_arlock(),
+      .m_axi_w2_arcache(), .m_axi_w2_arprot(), .m_axi_w2_arqos(), .m_axi_w2_arregion(), .m_axi_w2_arvalid(),
+      .m_axi_w2_arready(1'b0), .m_axi_w2_rdata(64'd0), .m_axi_w2_rresp(2'b00), .m_axi_w2_rlast(1'b0),
+      .m_axi_w2_rvalid(1'b0), .m_axi_w2_rready());
 
     int checks = 0, fails = 0;
 
@@ -221,7 +229,12 @@ module tb_engine_top
                         logic [39:0] want, gotv;
                         jv = longint'(((( (ws + ci * 16 + cp) * 37 + 11) % 23) - 11)) * 64'sd17179869184 + 64'sd5;
                         want = 40'(jv);
-                        gotv = 40'(dut.u_train.u_step.u_stage.u_win.mem[cp][ci*40 +: 40]);
+                        case (ci)
+                            0: gotv = 40'(dut.u_train.u_step.u_stage.u_win.g_img[0].mem[cp]);
+                            1: gotv = 40'(dut.u_train.u_step.u_stage.u_win.g_img[1].mem[cp]);
+                            2: gotv = 40'(dut.u_train.u_step.u_stage.u_win.g_img[2].mem[cp]);
+                            default: gotv = 40'(dut.u_train.u_step.u_stage.u_win.g_img[3].mem[cp]);
+                        endcase
                         checks++;
                         if (gotv !== want) begin
                             badw++; fails++;
@@ -404,7 +417,12 @@ module tb_engine_top
                     logic [39:0] want, gotv;
                     iv = longint'(((( (1792 + i * 16 + pp) * 37 + 11) % 23) - 11)) * 64'sd17179869184 + 64'sd5;
                     want = 40'(iv);
-                    gotv = 40'(dut.u_train.u_step.u_stage.u_win.mem[pp][i*40 +: 40]);
+                    case (i)
+                        0: gotv = 40'(dut.u_train.u_step.u_stage.u_win.g_img[0].mem[pp]);
+                        1: gotv = 40'(dut.u_train.u_step.u_stage.u_win.g_img[1].mem[pp]);
+                        2: gotv = 40'(dut.u_train.u_step.u_stage.u_win.g_img[2].mem[pp]);
+                        default: gotv = 40'(dut.u_train.u_step.u_stage.u_win.g_img[3].mem[pp]);
+                    endcase
                     checks++;
                     if (gotv !== want) begin
                         bad++; fails++;

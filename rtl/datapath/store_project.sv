@@ -130,7 +130,7 @@ module store_project
 
     amax16p #(.UNITS(N)) u_amax (
         .clk(clk), .clr(clr), .start(amax_start), .in_valid(amax_start), .in_last(amax_start),
-        .v(tgt), .mag(amax_mag), .done(amax_done));
+        .v(tgt), .mag(amax_mag), .done(amax_done), .mag_now_o());
 
     // ---------------------------------------------------------------- the encoder
     logic                    enc_start;
