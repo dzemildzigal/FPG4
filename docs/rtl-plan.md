@@ -10783,3 +10783,8 @@ accumulator/bias windows.
   `tb_stream_lanes16`), but the full `engine_top` still builds at LANES=4: the training store has 4 weight read ports and
   the output packet layout is sized for 4 lanes. The lane-only scaling sweep needs the stage 2 streamed training store.
 - `tile_reencode` is proven standalone (row and transposed, 578 checks) but not yet connected to the training dA path.
+
+**Full gate on the completed stage 1 tree**: 99 ` PASS: ` lines, `GATES DONE`, 1207 s. The new benches in the suite:
+`tb_pack_unpack` 10, `tb_weight_window` 262, `tb_weight_axi_rd` 24, `tb_weight_loader` 79, `tb_weight_merge`,
+`tb_stream_path` 100, `tb_stream_lanes8` 68, `tb_stream_lanes16` 68, `tb_stream_model` 51, `tb_stream_model16` 195,
+`tb_stream_restart` 102, `tb_tile_reencode` 578; all prior benches unchanged and PASS.
