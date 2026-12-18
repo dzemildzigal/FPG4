@@ -493,7 +493,7 @@ module engine_top
 
     logic                    sh_ser_valid;
     logic [7:0]              sh_ser_idx;
-    logic signed [ACC_W-1:0] sh_ser_data;
+    logic signed [ACC_W-1:0] sh_ser_data[4];
     out_stream #(.AW(AW), .LANES(LANES)) u_out (
         .clk(clk), .clr(clr),
         .start(ro_start), .img_n(model_en ? (e_wstream ? img_n : 16'd1) : img_n), .acc_words(e_acc_words), .ends_packet(ro_tlast),

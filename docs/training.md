@@ -52,4 +52,4 @@ The batch window holds 16 images so a tile can be filled before a record is comp
 
 ## Current bottleneck and next work
 
-At 64 lanes the inference read-out takes 4,620 of 7,710 busy clocks per 16-image batch. The serial `out_path` accounts for 3,072 of them. The planned next step is a wider read-out that processes 4 or 8 lanes per clock. This also benefits training read-out.
+At 64 lanes the read-out runs four shared 48-bit paths over `LANES/4` clocks and sends four lanes per clock. Over 10 profile batches, total busy time is 70,639 clocks (7,064 per batch). Read-out busy time is 38,400 clocks total, and 16,840 of those clocks are stalls where the read-out waits for the encoder. The next step is to finish one whole training step on the board.

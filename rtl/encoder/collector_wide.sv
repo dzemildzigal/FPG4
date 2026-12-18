@@ -2,16 +2,16 @@
 //
 // THE COLLECTOR FOR LANES > 4 (docs/rtl-plan.md 5.191.3).
 //
-// The read-out produces LANES values per address, one lane per clock on the serial lane stream, and the shared
+// The read-out produces LANES values per address, four lanes per clock on the group lane stream, and the shared
 // encoder still takes a block of sixteen values with four magnitude units. The old shape held every lane in a
 // raw shelf and used a LANES-to-one read multiplexer to pick four values at a time. That multiplexer grows with
 // LANES and costs thousands of LUTs at 64 lanes.
 //
-// FOUR SMALL BANKS REPLACE THE WIDE SHELF. Lane i is captured on the serial stream into bank i[1:0] at row i>>2.
+// FOUR SMALL BANKS REPLACE THE WIDE SHELF. Lane i is captured on the group stream into bank i[1:0] at row i>>2.
 // A group of four values is four banks read at one row address; no multiplexer exists over the lane count. The
 // banks are small distributed RAMs (4 x 48 bits x LANES/4 at most), so the area stays small as LANES grows.
 //
-// PING-PONG AT LANES >= 16. The read-out serializes one address in LANES clocks while the encoder now works on
+// PING-PONG AT LANES >= 16. The read-out sends one address in LANES/4 clocks while the encoder now works on
 // the previous full row. One bank set made the read-out wait for the whole encode of four blocks and cost 2,400
 // clocks per 16-image batch on the board. Two bank sets let the serial capture of the next address overlap the
 // encoder pass of the previous one; `full` rises only when both sets hold an unfinished row.
@@ -29,9 +29,9 @@ module collector_wide
     input  logic                    clk,
     input  logic                    clr,
     input  logic                    v_valid,      // an address row is complete (o_valid && feed_enc)
-    input  logic                    ser_valid,    // one lane value, in lane order
-    input  logic [7:0]              ser_idx,      // that lane number
-    input  logic signed [ACC_W-1:0] ser_data,
+    input  logic                    ser_valid,    // one group of four lane values
+    input  logic [7:0]              ser_idx,      // first lane number of that group
+    input  logic signed [ACC_W-1:0] ser_data[4],
     output logic signed [ACC_W-1:0] q[BLOCK],
     output logic                    qs[BLOCK],
     input  logic signed [ACC_W-1:0] amax,
@@ -91,15 +91,15 @@ module collector_wide
             always_ff @(posedge clk) begin
                 if (!clr && ser_valid) begin
                     if (!cap_bank_q) begin
-                        if (ser_idx[1:0] == 2'd0) bank0_a[int'(wr_row)] <= ser_data;
-                        if (ser_idx[1:0] == 2'd1) bank1_a[int'(wr_row)] <= ser_data;
-                        if (ser_idx[1:0] == 2'd2) bank2_a[int'(wr_row)] <= ser_data;
-                        if (ser_idx[1:0] == 2'd3) bank3_a[int'(wr_row)] <= ser_data;
+                        bank0_a[int'(wr_row)] <= ser_data[0];
+                        bank1_a[int'(wr_row)] <= ser_data[1];
+                        bank2_a[int'(wr_row)] <= ser_data[2];
+                        bank3_a[int'(wr_row)] <= ser_data[3];
                     end else begin
-                        if (ser_idx[1:0] == 2'd0) bank0_b[int'(wr_row)] <= ser_data;
-                        if (ser_idx[1:0] == 2'd1) bank1_b[int'(wr_row)] <= ser_data;
-                        if (ser_idx[1:0] == 2'd2) bank2_b[int'(wr_row)] <= ser_data;
-                        if (ser_idx[1:0] == 2'd3) bank3_b[int'(wr_row)] <= ser_data;
+                        bank0_b[int'(wr_row)] <= ser_data[0];
+                        bank1_b[int'(wr_row)] <= ser_data[1];
+                        bank2_b[int'(wr_row)] <= ser_data[2];
+                        bank3_b[int'(wr_row)] <= ser_data[3];
                     end
                 end
             end
@@ -243,17 +243,12 @@ module collector_wide
             assign wr_row_full = (RW+1)'(wr_base_q) + (RW+1)'(ser_idx >> 2);
             assign wr_row      = wr_row_full[RW-1:0];
 
-            wire wr_b0 = ser_valid && (ser_idx[1:0] == 2'd0);
-            wire wr_b1 = ser_valid && (ser_idx[1:0] == 2'd1);
-            wire wr_b2 = ser_valid && (ser_idx[1:0] == 2'd2);
-            wire wr_b3 = ser_valid && (ser_idx[1:0] == 2'd3);
-
             always_ff @(posedge clk) begin
-                if (!clr) begin
-                    if (wr_b0) bank0[int'(wr_row)] <= ser_data;
-                    if (wr_b1) bank1[int'(wr_row)] <= ser_data;
-                    if (wr_b2) bank2[int'(wr_row)] <= ser_data;
-                    if (wr_b3) bank3[int'(wr_row)] <= ser_data;
+                if (!clr && ser_valid) begin
+                    bank0[int'(wr_row)] <= ser_data[0];
+                    bank1[int'(wr_row)] <= ser_data[1];
+                    bank2[int'(wr_row)] <= ser_data[2];
+                    bank3[int'(wr_row)] <= ser_data[3];
                 end
             end
 

@@ -36,4 +36,4 @@ FPG4 is a configurable FP4 accelerator for inference and training. A user choose
 
 ## Current target
 
-The current board build reaches 120,000 exact logits and passes the LANES=64 training fixture. The next targets are the full board training loop and a faster read-out toward 2.1 GB/s end-to-end weight throughput. See `roadmap.md`.
+The current board build reaches 120,000 exact logits and passes the LANES=64 training fixture. The next targets are the full board training loop and a faster encoder and end-to-end flow toward 2.1 GB/s weight throughput. See `roadmap.md`.

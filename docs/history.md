@@ -11,7 +11,8 @@ This file replaces the old long build log, experiment reports, and ADR folder. I
 | 2026-12-08 | 90 | Batch inference. Same answers in 0.4 s with one transfer per 250 images. |
 | 2026-12-08 | 97/99 | LANES=4 speed work. 0.115 s for 10,000 images, about 87,000 images/s, weights in block RAM. |
 | 2026-12-17 | LANES=32 | Streaming weights from DDR over three AXI ports. 3,600 of 3,600 sampled logits exact. |
-| 2026-12-18 | LANES=64 `build_l64t` | Current build. 120,000 of 120,000 exact; training fixture 24 of 24 record words exact; 0.629 s wall time. |
+| 2026-12-18 | LANES=64 `build_l64t` | First 64-lane checkpoint. 120,000 of 120,000 exact; training fixture 24 of 24 record words exact; 0.629 s wall time. |
+| 2026-12-18 | LANES=64 `build_l64v` | Current build. Four-lane read-out. 120,000 of 120,000 exact; training fixture 24 of 24 record words exact; 0.562 s wall time. |
 
 ## Training experiments
 
@@ -51,4 +52,5 @@ The training work moved from float32 to an integer-only loop using the same FP4 
 - A wide design needs its benches run at the same lane count as the board build. The LANES=64 training row address bug only appeared in the new `tb_engine_top_l64` bench.
 - The shared point register `p27_q` fixed the 64-lane timing failure: -1.171 ns to +0.056 ns for 11 flip-flops.
 - Double buffering the wide collector removed 2,036 clocks per batch and cut read-out stalls from 2,400 to 364 per batch.
-- The serial read-out is now the largest measured cost: 3,072 of 7,710 busy clocks per 16-image batch.
+- Four shared read-out paths cut active read-out time from 4,256 to 2,156 clocks per 16-image batch. The read-out then waited on the encoder, so stalls rose from 364 to 1,684 clocks per batch.
+- A reset on the four bias output registers kept them in slice flip-flops and missed placement by 7 slices at `build_l64u`. Removing the reset let Vivado use the block RAM output registers, and removing the second group register stage saved another 192 flip-flops.

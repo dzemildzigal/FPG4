@@ -28,6 +28,8 @@ module tb_out_stream
   localparam int unsigned TOTAL = NIMG * WORDS * LANES;
 
   logic clk = 1'b0;
+  logic signed [ACC_W-1:0] ser_zero[4];
+  always_comb for (int k = 0; k < 4; k++) ser_zero[k] = '0;
   logic clr = 1'b1;
 
   logic          start = 1'b0;
@@ -68,7 +70,7 @@ module tb_out_stream
       // and it made `tlast` unknown: measured, four failures and a walker that never stopped.
       .ends_packet(1'b1),
       .o_req(o_req), .o_addr(o_addr), .o_valid(o_valid), .o_data(o_data),
-      .ser_valid(1'b0), .ser_idx(8'd0), .ser_data('0),
+      .ser_valid(1'b0), .ser_idx(8'd0), .ser_data(ser_zero),
       .m_valid(m_valid), .m_data(m_data), .m_last(m_last), .m_ready(m_ready),
       .busy(busy), .sent(sent), .clocks_busy(clocks_busy));
 

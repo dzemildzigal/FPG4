@@ -143,10 +143,10 @@ module fwd_shell
     output logic                    o_valid,
     output logic [AW-1:0]           o_addr_out,
     output logic signed [ACC_W-1:0] o_data[LANES],
-    // Serial lane stream for the wide output stream (LANES > 4). It is also the collector's tap.
+    // Group lane stream for the wide output stream (LANES > 4). It is also the collector's tap.
     output logic                    o_ser_valid,
     output logic [7:0]              o_ser_idx,
-    output logic signed [ACC_W-1:0] o_ser_data,
+    output logic signed [ACC_W-1:0] o_ser_data[4],
 
     // THE READ BACK PORTS. `raw_acc` is one accumulator lane before the bias and before the way out, so a wrong answer
     // names itself as arithmetic or as the output stage. `fires32` counts sequencer fires without the eight bit wrap of
@@ -872,47 +872,66 @@ module fwd_shell
 
     logic                     out_ser_valid;
     logic [7:0]               out_ser_idx;
-    logic signed [ACC_W-1:0]  out_ser_data;
+    logic signed [ACC_W-1:0]  out_ser_data[4];
     assign o_ser_valid = out_ser_valid;
     assign o_ser_idx   = out_ser_idx;
-    assign o_ser_data  = out_ser_data;
+    always_comb for (int k = 0; k < 4; k++) o_ser_data[k] = out_ser_data[k];
 
     generate
         if (LANES <= 4) begin : g_bias_narrow
+            logic signed [ACC_W-1:0] bias_grp_zero[4];
+            always_comb for (int k = 0; k < 4; k++) bias_grp_zero[k] = '0;
             acc_store #(.AW(AW), .LANES(LANES), .DEPTH(BIAS_DEPTH), .DISTRIB(1'b1)) u_bias (
                 .clk(clk), .wr_en(bw_en), .wr_addr(bw_addr), .wr_data(bw_data), .rd_en(o_req),
                 .rd_addr(o_addr_in + w_bias_base[ctx_q]), .rd_data(bias_rd));
             out_path #(.AW(AW), .LANES(LANES)) u_out (
                 .clk(clk), .clr(clr), .relu_en(w_relu[ctx_q]), .req(req_d), .req_addr(o_addr),
-                .bias(bias_rd), .bias_ser('0), .acc(acc_rd),
+                .bias(bias_rd), .bias_grp(bias_grp_zero), .acc(acc_rd),
                 .o_valid(o_valid), .o_addr(o_addr_out), .o_data(o_data),
                 .ser_valid(out_ser_valid), .ser_idx(out_ser_idx), .ser_data(out_ser_data));
         end else begin : g_bias_wide
-            // ONE FLAT BLOCK-RAM BIAS STORE, 1024 WORDS BY 48 BITS. At LANES=64
-            // the per-lane distributed stores cost 2,048 LUT and the bias mux in
-            // out_path another 768. The host writes one lane per AXI write, and
-            // the serial read-out reads one lane per clock; neither needs a
-            // LANES-wide view of the bias.
+            // FOUR BLOCK-RAM BANKS, EACH 256 WORDS BY 48 BITS. Bank b holds lanes with lane[1:0] == b.
+            // One address reads four bias values for a lane group, matching the four shared read-out paths.
             localparam int unsigned BIAS_FLAT_AW = 10;
             localparam int unsigned BIAS_LSH     = $clog2(LANES);
-            (* ram_style = "block" *) logic signed [ACC_W-1:0] bias_mem [0:(1<<BIAS_FLAT_AW)-1];
-            logic [BIAS_FLAT_AW-1:0] wr_flat, rd_flat;
-            logic [BIAS_FLAT_AW-1:0] rd_addr_q;
+            localparam int unsigned BIAS_NG      = LANES / 4;
+            (* ram_style = "block" *) logic signed [ACC_W-1:0] bias_b0 [0:255];
+            (* ram_style = "block" *) logic signed [ACC_W-1:0] bias_b1 [0:255];
+            (* ram_style = "block" *) logic signed [ACC_W-1:0] bias_b2 [0:255];
+            (* ram_style = "block" *) logic signed [ACC_W-1:0] bias_b3 [0:255];
+            logic [BIAS_FLAT_AW-1:0] wr_flat;
+            logic [7:0]              rd_addr_q;
             logic [7:0]              rd_left_q;
             logic                    rd_run_q;
-            logic signed [ACC_W-1:0] bias_ser_q;
+            logic signed [ACC_W-1:0] bias_grp_q[4];
             logic signed [ACC_W-1:0] bias_zero[LANES];
             wire  [AW-1:0]           bias_word = o_addr_in + w_bias_base[ctx_q];
             wire  [BIAS_FLAT_AW-1:0] bias_base_flat =
                 BIAS_FLAT_AW'({bias_word, {BIAS_LSH{1'b0}}});
+            wire  [7:0]              bias_base_bank = bias_base_flat[9:2];
             wire                     bias_rd_en = o_req || rd_run_q;
-            wire  [BIAS_FLAT_AW-1:0] bias_rd_addr = o_req ? bias_base_flat : rd_addr_q;
+            wire  [7:0]              bias_rd_addr = o_req ? bias_base_bank : rd_addr_q;
             always_comb for (int k = 0; k < LANES; k++) bias_zero[k] = '0;
             assign wr_flat = BIAS_FLAT_AW'({bw_lane_addr, {BIAS_LSH{1'b0}}}) |
                              BIAS_FLAT_AW'(bw_lane_idx);
+            // NO RESET ON THE READ REGISTER. A reset here keeps the four 48-bit values in slice flip-flops
+            // instead of the block RAM output registers, and that added 192 flip-flops to an already full
+            // device (placement missed by seven slices at build_l64u).
             always_ff @(posedge clk) begin
-                if (bw_lane_we) bias_mem[wr_flat] <= bw_lane_data;
-                if (bias_rd_en) bias_ser_q <= bias_mem[bias_rd_addr];
+                if (bw_lane_we) begin
+                    case (wr_flat[1:0])
+                        2'd0: bias_b0[int'(wr_flat[9:2])] <= bw_lane_data;
+                        2'd1: bias_b1[int'(wr_flat[9:2])] <= bw_lane_data;
+                        2'd2: bias_b2[int'(wr_flat[9:2])] <= bw_lane_data;
+                        2'd3: bias_b3[int'(wr_flat[9:2])] <= bw_lane_data;
+                    endcase
+                end
+                if (bias_rd_en) begin
+                    bias_grp_q[0] <= bias_b0[int'(bias_rd_addr)];
+                    bias_grp_q[1] <= bias_b1[int'(bias_rd_addr)];
+                    bias_grp_q[2] <= bias_b2[int'(bias_rd_addr)];
+                    bias_grp_q[3] <= bias_b3[int'(bias_rd_addr)];
+                end
             end
             always_ff @(posedge clk) begin
                 if (clr) begin
@@ -920,22 +939,22 @@ module fwd_shell
                     rd_addr_q <= '0;
                     rd_left_q <= 8'd0;
                 end else if (o_req) begin
-                    rd_addr_q <= bias_base_flat + BIAS_FLAT_AW'(1);
-                    rd_left_q <= 8'(LANES - 1);
-                    rd_run_q  <= (LANES > 1);
+                    rd_addr_q <= bias_base_bank + 8'd1;
+                    rd_left_q <= 8'(BIAS_NG - 1);
+                    rd_run_q  <= 1'b1;
                 end else if (rd_run_q) begin
                     if (rd_left_q <= 8'd1) begin
                         rd_run_q  <= 1'b0;
                         rd_left_q <= 8'd0;
                     end else begin
-                        rd_addr_q <= rd_addr_q + BIAS_FLAT_AW'(1);
+                        rd_addr_q <= rd_addr_q + 8'd1;
                         rd_left_q <= rd_left_q - 8'd1;
                     end
                 end
             end
             out_path #(.AW(AW), .LANES(LANES)) u_out (
                 .clk(clk), .clr(clr), .relu_en(w_relu[ctx_q]), .req(req_d), .req_addr(o_addr),
-                .bias(bias_zero), .bias_ser(bias_ser_q), .acc(acc_rd),
+                .bias(bias_zero), .bias_grp(bias_grp_q), .acc(acc_rd),
                 .o_valid(o_valid), .o_addr(o_addr_out), .o_data(o_data),
                 .ser_valid(out_ser_valid), .ser_idx(out_ser_idx), .ser_data(out_ser_data));
         end
@@ -1020,13 +1039,15 @@ module fwd_shell
             // collector took the raw `out_ser_data`, so a value that sits on a payload midpoint after the
             // point shift rounded the other way. Apply the same mask to the serial value here. The stream
             // that leaves to `out_stream` stays raw: the last layer has no next point and must not be masked.
-            logic signed [ACC_W-1:0] col_ser_in;
+            logic signed [ACC_W-1:0] col_ser_in[4];
             always_comb begin
-                case (w_rq_mode[ctx_q])
-                    2'd1:    col_ser_in = $signed(out_ser_data & ~w_mask[ctx_q]);
-                    2'd2:    col_ser_in = $signed({ACC_W{out_ser_data[ACC_W-1]}});
-                    default: col_ser_in = out_ser_data;
-                endcase
+                for (int k = 0; k < 4; k++) begin
+                    case (w_rq_mode[ctx_q])
+                        2'd1:    col_ser_in[k] = $signed(out_ser_data[k] & ~w_mask[ctx_q]);
+                        2'd2:    col_ser_in[k] = $signed({ACC_W{out_ser_data[k][ACC_W-1]}});
+                        default: col_ser_in[k] = out_ser_data[k];
+                    endcase
+                end
             end
             collector_wide #(.LANES(LANES), .BLOCK(BLOCK)) u_col (
                 .clk(clk), .clr(clr | ~w_enc_en[ctx_q]), .v_valid(o_valid && feed_enc),

@@ -50,7 +50,7 @@ A value that cannot align is flushed to zero. An overflow saturates. The lane re
 
 The read-out reads one accumulator word, adds the bias, applies ReLU if enabled, and presents the answer.
 
-For `LANES <= 4`, the read-out runs four parallel arithmetic paths. For wider builds, `out_path` uses one shared 48-bit adder, saturator, and ReLU over `LANES` clocks. That serial path is the current bottleneck at 64 lanes: about 64 clocks per word and 3,072 clocks per 16-image batch.
+For `LANES <= 4`, the read-out runs four parallel arithmetic paths. For wider builds, `out_path` runs four shared 48-bit adder, saturator, and ReLU paths over `LANES/4` clocks. Four bias banks, one per lane modulo four, feed all four paths in one clock. The group stream leaves `out_path` directly from the select registers and enters the collector and output FIFO as four lane values per clock. At 64 lanes, active read-out time fell from 4,256 to 2,156 clocks per 16-image batch; read-out stalls rose to 1,684 clocks per batch because the encoder is slower than the read-out.
 
 The read-out also feeds the encoder in model mode. The wide read-out applies the requantisation mask before the encoder so the next layer gets the right point.
 

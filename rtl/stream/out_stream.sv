@@ -63,11 +63,11 @@ module out_stream
     output logic [AW-1:0]           o_addr_in,
     input  logic                    o_valid,
     input  logic signed [ACC_W-1:0] o_data[LANES],
-    // Serial lane stream from out_path for LANES > 4. Pairs are written into a distributed FIFO as they arrive:
-    // one pair every two clocks, read one pair per clock. A narrow build leaves these tied low.
+    // Group lane stream from out_path for LANES > 4. Each valid group carries four lanes, written as two
+    // 64-bit pairs into a distributed FIFO and sent as two beats. A narrow build leaves these tied low.
     input  logic                    ser_valid,
     input  logic [7:0]              ser_idx,
-    input  logic signed [ACC_W-1:0] ser_data,
+    input  logic signed [ACC_W-1:0] ser_data[4],
 
     // the stream out. TWO WORDS PER BEAT, because the DMA's S2MM stream is sixty four bits wide: with a thirty two bit
     // port the four words of one address took four clocks and the port carried half of what the channel can take. The low
@@ -117,17 +117,15 @@ module out_stream
     // is never asked for on top of it.
     logic               pending, req_out, o_valid_d;
     logic               send_bank;        // which bank is on the stream; the other receives the next answer
-    // At LANES > 4 the serial out_path takes LANES clocks to answer and the sender takes
-    // LANES/2 beats. The next answer therefore lands after the previous send ends, unless
-    // m_ready stalls; a pending hold covers that rare case. One bank replaces two banks
-    // and the 64:1 mux becomes 32:1.
+    // At LANES > 4 the group out_path takes LANES/4 clocks to answer and the sender takes
+    // LANES/2 beats. The next answer can land while the previous send is still running; a
+    // pending flag marks one completed next answer in the FIFO.
     logic [63:0]        pbuf[0:PBUF_N-1];
-    // WIDE SERIAL FIFO. LANES entries of 64 bits hold two addresses of NPAIR pairs; read and write pointers
-    // wrap modulo LANES (a power of two for the lane counts built).
-    localparam int unsigned FDEPTH = (LANES > 4) ? LANES : 1;
-    (* ram_style = "distributed" *) logic [63:0] fifo[0:FDEPTH-1];
-    logic [63:0]       fifo_rd;
-    logic [31:0]       lo_q;
+    // WIDE GROUP FIFO. Each entry holds four lanes (two 64-bit beats); LANES/2 entries hold two addresses.
+    // Read and write pointers wrap at LANES/2 (a power of two for the lane counts built).
+    localparam int unsigned FDEPTH = (LANES > 4) ? (LANES / 2) : 1;
+    (* ram_style = "distributed" *) logic [127:0] fifo[0:FDEPTH-1];
+    logic [127:0]      fifo_rd;
     logic [LIDXW-1:0]  wr_ptr, rd_ptr;
     logic               early_now, load_wait, load_any;
     logic               load_bank0, load_bank1;
@@ -174,7 +172,7 @@ module out_stream
     assign stream_idx = send_bank ? LIDXW'(int'(NPAIR) + int'(pair_idx)) : LIDXW'(pair_idx);
     wire [LIDXW-1:0] mux_idx = stream_idx;
     assign fifo_rd = fifo[int'(rd_ptr)];
-    assign m_data     = (LANES > 4) ? fifo_rd : pbuf[int'(mux_idx)];
+    assign m_data     = (LANES > 4) ? (lane[1] ? fifo_rd[127:64] : fifo_rd[63:0]) : pbuf[int'(mux_idx)];
 
     // `tlast` IS COMBINATIONAL, BECAUSE IT MUST BE TRUE ON THE SAME CLOCK AS THE WORD IT MARKS. Registered, it rose one
     // clock after the final word, which is the clock `m_valid` had already gone low, so the DMA channel never saw a last
@@ -310,7 +308,7 @@ module out_stream
                             // has a free buffer. The old condition tested only lane zero; with a double-buffered
                             // collector a stall can clear in the middle of the 32-beat wide send, so retry on every
                             // non-last beat until the request is accepted.
-                            if (!req_out && !stall && !(last_addr && left == 16'd1)) begin
+                            if (!req_out && !pending && !early_now && !stall && !(last_addr && left == 16'd1)) begin
                                 o_req   <= 1'b1;
                                 o_addr  <= addr + 1'b1;
                                 req_in  <= last_addr ? {AW{1'b0}} : (addr_in + 1'b1);
@@ -332,28 +330,24 @@ module out_stream
     assign o_addr_in = req_in;
     assign busy  = (st != IDLE);
 
-    // THE WIDE SERIAL FIFO. Even lanes are held in lo_q; odd lanes close a pair and write it.
-    // The write pointer and the read pointer wrap at LANES entries.
+    // THE WIDE GROUP FIFO. One serial group carries four lanes and writes two 64-bit pairs. The stream
+    // emits the low pair on the first beat and the high pair on the second beat, so the read pointer advances
+    // only after the high pair is taken.
     always_ff @(posedge clk) begin
         if (clr) begin
             wr_ptr <= '0;
             rd_ptr <= '0;
-            lo_q   <= 32'd0;
         end else if (start && (st == IDLE)) begin
             wr_ptr <= '0;
             rd_ptr <= '0;
-            lo_q   <= 32'd0;
         end else if (LANES > 4) begin
             if (ser_valid) begin
-                if (!ser_idx[0]) begin
-                    lo_q <= ser_data[31:0];
-                end else begin
-                    fifo[int'(wr_ptr)] <= {ser_data[31:0], lo_q};
-                    if (int'(wr_ptr) == int'(FDEPTH - 1)) wr_ptr <= '0;
-                    else                                  wr_ptr <= wr_ptr + 1'b1;
-                end
+                fifo[int'(wr_ptr)] <= { {ser_data[3][31:0], ser_data[2][31:0]},
+                                        {ser_data[1][31:0], ser_data[0][31:0]} };
+                if (int'(wr_ptr) == int'(FDEPTH - 1)) wr_ptr <= '0;
+                else                                  wr_ptr <= wr_ptr + 1'b1;
             end
-            if ((st == SEND) && m_valid && m_ready) begin
+            if ((st == SEND) && m_valid && m_ready && lane[1]) begin
                 if (int'(rd_ptr) == int'(FDEPTH - 1)) rd_ptr <= '0;
                 else                                  rd_ptr <= rd_ptr + 1'b1;
             end

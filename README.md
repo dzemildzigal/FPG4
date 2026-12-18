@@ -3,15 +3,15 @@
 FPG4 is a 4-bit floating-point format and an FPGA engine that computes with it.
 The engine runs inference and training with block-scaled FP4 numbers. The datapath uses logic only, with 0 DSP blocks.
 
-Board: PYNQ-Z2 (Zynq XC7Z020), 100 MHz. Current bitstream: `build_l64t` (2026-12-18).
+Board: PYNQ-Z2 (Zynq XC7Z020), 100 MHz. Current bitstream: `build_l64v` (2026-12-18).
 
 ## Current result
 
-- **Inference:** 120,000 of 120,000 logits exact on the full MNIST test set, 96.73 % accuracy. Wall time is 0.629 s for 10,000 images. The chip spends 76.98 µs per 16-image batch.
+- **Inference:** 120,000 of 120,000 logits exact on the full MNIST test set, 96.73 % accuracy. Wall time is 0.562 s for 10,000 images. The chip spends 70.55 µs per 16-image batch.
 - **Training test:** one two-layer training step returns 24 of 24 gradient record words exact on the board.
-- **Build:** +0.189 ns worst slack at 100 MHz, 49,792 LUT (93.59 %), 38,650 flip-flops, 135.5 BRAM tiles, 0 DSP.
-- **Weight load:** the loader runs at 1.777 GB/s. The whole inference run moves weights at about 0.43 GB/s because the serial read-out and encoder take most of the batch time.
-- **Still open:** the full board training loop, streaming training stage 2, the 2.1 GB/s end-to-end target, a model compiler, convolution/recurrent/attention blocks, and 125 MHz work.
+- **Build:** +0.062 ns worst slack at 100 MHz, 50,191 LUT (94.34 %), 38,740 flip-flops, 138 BRAM tiles, 0 DSP.
+- **Weight load:** the loader runs at 1.738 GB/s in the full run. The whole inference run moves weights at 0.465 GB/s because read-out, encoder, and load do not fully overlap yet.
+- **Still open:** the full board training loop, streaming training stage 2, the 2.1 GB/s end-to-end target, encoder speed, a model compiler, convolution/recurrent/attention blocks, and 125 MHz work.
 
 See `docs/README.md` for the document map.
 
