@@ -132,6 +132,8 @@ module axil_regs
     input  logic [31:0]             bridge_bytes,
     input  logic [31:0]             tick_eng,
     input  logic [31:0]             tick_top,
+    input  logic [31:0]             wl_cycles,
+    input  logic [31:0]             wl_tuples,
     input  logic [7:0]              start_pulses,
     input  logic [7:0]              clr_pulses,
     output logic [AW-1:0]           dbg_addr,
@@ -545,6 +547,8 @@ module axil_regs
         // simulation answered before the register was ever built: `tb_board_path` reads 199 clocks an image, 91 + 91 + 17
         // for 16, 16 and 3 addresses at 5 clocks each, so the plan's 175 stood (`rtl-plan` 5.71 outcome, fault 45).
         else if (ar_addr_q == 8'h98)      s_axil_rdata = ro_clocks_busy;
+        else if (ar_addr_q == 8'h9C)      s_axil_rdata = wl_cycles;
+        else if (ar_addr_q == 8'hA0)      s_axil_rdata = wl_tuples;
         else if (ar_addr_q == 8'hF4)      s_axil_rdata = enc_drops;
         else if (ar_addr_q == 8'hF8)      s_axil_rdata = enc_groups;
         else if (ar_addr_q == 8'hFC)      s_axil_rdata = enc_lost;

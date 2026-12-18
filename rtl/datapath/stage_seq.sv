@@ -230,6 +230,14 @@ module stage_seq
     logic [71:0]       ww_wr_data[LANES];
     logic [8:0]        ww_rd_addr[LANES];
     logic [71:0]       ww_rd_data[LANES];
+    logic              ww_wr_en_use[LANES];
+    logic [8:0]        ww_wr_addr_use[LANES];
+    logic [71:0]       ww_wr_data_use[LANES];
+    logic [71:0]       tw_word;
+    always_comb begin
+        tw_word[71:64] = tw_sc;
+        for (int i = 0; i < BLOCK; i++) tw_word[i*4 +: 4] = tw_block[i];
+    end
     payload_t          ww_blk_w[LANES][BLOCK];
     scale_t            ww_sc_w[LANES];
     payload_t          fs_blk_w_mux[LANES][BLOCK];
@@ -403,10 +411,9 @@ module stage_seq
         end
     endgenerate
 
-    // Decode the 72-bit records. ABOVE FOUR LANES THE WINDOW IS THE ONLY WEIGHT SOURCE:
-    // the old tile-store fallback only carries four lanes, so at LANES=8/16/32/64 its
-    // unselected lanes are zero and a per-bit mux between the window and zero cost about
-    // 2,000 LUT at LANES=64. The four-lane build keeps the mux unchanged.
+    // Decode the 72-bit records. The four-lane build keeps the old tile-store fallback mux. Above four lanes the
+    // window is the weight source; above sixteen lanes the host-window training fixture also fills the window from
+    // the encoder so the 16x16 training test can run at LANES=64. The loader path is unchanged when `lws` is high.
     generate
         if (LANES <= 4) begin : g_wmux
             always_comb begin
@@ -418,9 +425,18 @@ module stage_seq
                     end
                     ww_sc_w[l] = scale_t'(ww_rd_data[l][64 +: 8]);
                     fs_sc_w_mux[l] = lws ? ww_sc_w[l] : fl_sc_w_tile[l % 4];
+                    ww_wr_en_use[l]   = ww_wr_en[l];
+                    ww_wr_addr_use[l] = ww_wr_addr[l];
+                    ww_wr_data_use[l] = ww_wr_data[l];
                 end
             end
         end else begin : g_wide
+            // HOST-WINDOW TRAINING FALLBACK ABOVE FOUR LANES. The streaming path writes the lane window from the
+            // loader (`lws` high). The host-window training fixture has no loader start, so it writes the two weight
+            // operands straight from the encoder: Z into parity zero (the dW weight) and W into parity one (the dA
+            // weight), lanes 0..15 only. This supports the 16x16 fixture; the streaming stage-2 path replaces it.
+            logic tw_par;
+            assign tw_par = (enc_sel == 2'd2);
             always_comb begin
                 for (int l = 0; l < LANES; l++) begin
                     ww_rd_addr[l] = fs_rd_w[l][8:0];
@@ -430,13 +446,31 @@ module stage_seq
                     end
                     ww_sc_w[l] = scale_t'(ww_rd_data[l][64 +: 8]);
                     fs_sc_w_mux[l] = ww_sc_w[l];
+                    if ((LANES > 16) && (l < 16)) begin
+                        if (lws) begin
+                            ww_wr_en_use[l]   = ww_wr_en[l];
+                            ww_wr_addr_use[l] = ww_wr_addr[l];
+                            ww_wr_data_use[l] = ww_wr_data[l];
+                        end else begin
+                            ww_wr_en_use[l]   = tw_en && (enc_sel != 2'd0) && (tw_tile == enc_base) &&
+                                                (tw_bank == 4'(l));
+                            ww_wr_addr_use[l] = {tw_par, 1'b0, 7'd0};
+                            ww_wr_data_use[l] = tw_word;
+                        end
+                    end else begin
+                        // Lanes above the fixture's sixteen outputs are not part of any record; keep the loader path
+                        // unchanged so no wide write multiplexer is built here.
+                        ww_wr_en_use[l]   = ww_wr_en[l];
+                        ww_wr_addr_use[l] = ww_wr_addr[l];
+                        ww_wr_data_use[l] = ww_wr_data[l];
+                    end
                 end
             end
         end
     endgenerate
 
     weight_window #(.LANES(LANES), .AW(9)) u_wwin (
-        .clk(clk), .wr_en(ww_wr_en), .wr_addr(ww_wr_addr), .wr_data(ww_wr_data),
+        .clk(clk), .wr_en(ww_wr_en_use), .wr_addr(ww_wr_addr_use), .wr_data(ww_wr_data_use),
         .rd_en(fs_rd_en), .rd_addr(ww_rd_addr), .rd_data(ww_rd_data));
 
     // THE HEART: ONE `engine_core` INSTANCE, THE SAME WALKER AND LANES THE INFERENCE PASS RUNS.
@@ -611,6 +645,8 @@ module stage_seq
                         laccb <= FAW'(fwd_acc_base);
                         lext  <= fwd_ext_rd;
                         lws   <= fwd_wstream;
+                    end else begin
+                        lws   <= 1'b0;
                     end
                     st <= fwd_mode ? S_FWD : S_ASK_A;
                 end

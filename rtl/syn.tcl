@@ -19,6 +19,7 @@
 set TOP [expr {$argc > 0 ? [lindex $argv 0] : "payload_dec"}]
 set PARAMS [expr {$argc > 1 ? [lindex $argv 1] : ""}]
 set TAG [expr {$argc > 2 ? "_[lindex $argv 2]" : ""}]
+set DIRECTIVE [expr {$argc > 3 ? [lindex $argv 3] : ""}]
 set PART xc7z020clg400-1
 set OUT [file normalize "./out_syn"]
 
@@ -50,10 +51,12 @@ if {$PARAMS ne ""} {
 # -max_dsp 0 is a project rule, not a preference: the datapath must hold zero DSP48E1 slices. This
 # makes the tool prove it instead of letting a multiply fall into one.
 puts "SYN GENERICS $TOP $_gen"
+set _dir {}
+if {$DIRECTIVE ne ""} { set _dir [list -directive $DIRECTIVE]; puts "SYN DIRECTIVE $DIRECTIVE" }
 if {[llength $_gen] > 0} {
-  synth_design -top $TOP -part $PART -mode out_of_context -flatten_hierarchy full -max_dsp 0 -generic $_gen
+  synth_design -top $TOP -part $PART -mode out_of_context -flatten_hierarchy full -max_dsp 0 -generic $_gen {*}$_dir
 } else {
-  synth_design -top $TOP -part $PART -mode out_of_context -flatten_hierarchy full -max_dsp 0
+  synth_design -top $TOP -part $PART -mode out_of_context -flatten_hierarchy full -max_dsp 0 {*}$_dir
 }
 # A block with no clock has no clock port. Create one only if the port exists.
 set clk_port [get_ports -quiet clk]

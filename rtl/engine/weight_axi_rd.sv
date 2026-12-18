@@ -67,7 +67,8 @@ module weight_axi_rd
     logic [31:0]        total_q;
     logic [31:0]        recv_q;
     logic [31:0]        bursts_q;
-    logic [31:0]        out_q;
+    localparam int unsigned OW = $clog2(OUTSTANDING + 2);
+    logic [OW-1:0]      out_q;
 
     // Burst length for the next AR: min(MAX_BURST, beats left to issue, beats to the 4 KB page end).
     logic [12:0]        page_left;
@@ -117,7 +118,7 @@ module weight_axi_rd
             total_q      <= 32'd0;
             recv_q       <= 32'd0;
             bursts_q     <= 32'd0;
-            out_q        <= 32'd0;
+            out_q        <= '0;
         end else begin
             done_q <= 1'b0;
 
@@ -128,7 +129,7 @@ module weight_axi_rd
                     err_q    <= 1'b0;
                     recv_q   <= 32'd0;
                     bursts_q <= 32'd0;
-                    out_q    <= 32'd0;
+                    out_q    <= '0;
                 end else begin
                     active_q     <= 1'b1;
                     err_q        <= 1'b0;
@@ -137,7 +138,7 @@ module weight_axi_rd
                     total_q      <= n_beats;
                     recv_q       <= 32'd0;
                     bursts_q     <= 32'd0;
-                    out_q        <= 32'd0;
+                    out_q        <= '0;
                     arvalid_q    <= 1'b0;
                 end
             end else if (active_q) begin
@@ -145,13 +146,13 @@ module weight_axi_rd
                 if (arvalid_q) begin
                     if (m_axi_arready) begin
                         arvalid_q    <= 1'b0;
-                        out_q        <= out_q + 32'd1;
+                        out_q        <= out_q + OW'(1);
                         bursts_q     <= bursts_q + 32'd1;
                         issue_left_q <= issue_left_q - ({24'd0, arlen_q} + 32'd1);
                         // L = arlen + 1; byte step = L << 3, no multiply.
                         addr_q <= addr_q + AXI_AW'({arlen_q, 3'b000}) + AXI_AW'(8);
                     end
-                end else if ((issue_left_q != 32'd0) && (out_q < 32'(OUTSTANDING))) begin
+                end else if ((issue_left_q != 32'd0) && (int'(out_q) < OUTSTANDING)) begin
                     arvalid_q <= 1'b1;
                     araddr_q  <= addr_q;
                     arlen_q   <= 8'(len_c) - 8'd1;
@@ -162,12 +163,15 @@ module weight_axi_rd
                     recv_q <= recv_q + 32'd1;
                     if (m_axi_rresp != 2'b00) err_q <= 1'b1;
                     if (m_axi_rlast) begin
-                        if (out_q != 32'd0) out_q <= out_q - 32'd1;
-                    end
-                    if ((recv_q + 32'd1) == total_q) begin
-                        active_q  <= 1'b0;
-                        done_q    <= 1'b1;
-                        arvalid_q <= 1'b0;
+                        if (out_q != '0) out_q <= out_q - OW'(1);
+                        // The last response of the last burst closes the transfer. This does not
+                        // depend on the diagnostic recv/total counters, so synthesis drops them when
+                        // beats and beat_last are unconnected.
+                        if ((out_q == OW'(1)) && (issue_left_q == 32'd0) && !arvalid_q) begin
+                            active_q  <= 1'b0;
+                            done_q    <= 1'b1;
+                            arvalid_q <= 1'b0;
+                        end
                     end
                 end
             end

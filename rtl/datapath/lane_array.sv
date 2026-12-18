@@ -9,8 +9,9 @@
 // four lanes times one block per clock is sixty four multiplies per clock, which is what the multiplier budget
 // of an xc7z020 carries with the DSP count at zero.
 //
-// WHAT IT COSTS AND WHAT IT IS NOT. This file is four instantiations and nothing else. It holds no registers of
-// its own, adds no logic to the datapath, and every number it produces is the number the lane produces. The
+// WHAT IT COSTS AND WHAT IT IS NOT. This file is four instantiations plus one shared pipeline register for the
+// point. The register breaks the path from the descriptor register through the high-fanout p27 net into every
+// lane's align stage. It adds no arithmetic and every number it produces is the number the lane produces. The
 // gate therefore proves it on the same vector files as a single lane, four lanes at a time, so a misconnected
 // port cannot hide.
 `timescale 1ns/1ps
@@ -46,6 +47,15 @@ module lane_array
     assign acc_valid = lane_valid[0];
     assign acc_last  = lane_last[0];
 
+    // One shared p_exp + 27 for every lane. The valid p_exp range is the raw exponent
+    // sum, 0 to 126, so the 11-bit signed sum has no wrap.
+    logic signed [10:0] p27_c;
+    assign p27_c = $signed({{2{p_exp[8]}}, p_exp}) + 11'sd27;
+    // One pipeline register per array, aligned with the lane input pipeline. The descriptor changes between
+    // layers, so the point is stable long before a term reaches the align stage.
+    logic signed [10:0] p27_q = '0;
+    always_ff @(posedge clk) p27_q <= p27_c;
+
     genvar k;
     generate
         for (k = 0; k < LANES; k++) begin : g_lane
@@ -58,7 +68,7 @@ module lane_array
                 .iw        (iw[k]),
                 .sc_a      (sc_a[k]),
                 .sc_w      (sc_w[k]),
-                .p_exp     (p_exp),
+                .p27       (p27_q),
                 .acc       (acc[k]),
                 .ovf       (ovf[k]),
                 .nan       (nan[k]),

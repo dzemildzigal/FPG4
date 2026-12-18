@@ -128,24 +128,26 @@ endmodule
 module term_mul
   import fpg4_pkg::*;
 #(
-    parameter scale_fmt_e FMT = SCALE_UE6M2    // UE6M2 by default, UE5M3 also built
+    parameter scale_fmt_e FMT = SCALE_UE6M2,   // UE6M2 by default, UE5M3 also built
+    parameter int unsigned XW = U_W,           // stage 1 width
+    parameter int unsigned YW = TERM_W         // stage 2 width
 )(
     input  logic signed [S_W-1:0]    s,    // the block sum, 13 bits, |s| <= 2304
     input  logic        [3:0]        n_w,  // the significand of the weight block scale
     input  logic        [3:0]        n_x,  // the significand of the other block scale
-    output logic signed [U_W-1:0]    u,    // stage 1, s * n_w, exposed so a test can check it
-    output logic signed [TERM_W-1:0] t     // stage 2, the term
+    output logic signed [XW-1:0]     u,    // stage 1, s * n_w, exposed so a test can check it
+    output logic signed [YW-1:0]     t     // stage 2, the term
 );
 
     // A WIDENING BY ASSIGNMENT, so the sign is copied. A size cast of a signed value is a trap and this is not
     // one: the left hand side is signed, so the right hand side sign extends.
-    logic signed [U_W-1:0]    sx;
-    logic signed [TERM_W-1:0] tx;
+    logic signed [XW-1:0] sx;
+    logic signed [YW-1:0] tx;
 
     assign sx = s;
     assign tx = u;
 
-    csd_mul #(.W(U_W),    .FMT(FMT)) u_s1 (.x(sx), .n(n_w), .y(u));
-    csd_mul #(.W(TERM_W), .FMT(FMT)) u_s2 (.x(tx), .n(n_x), .y(t));
+    csd_mul #(.W(XW), .FMT(FMT)) u_s1 (.x(sx), .n(n_w), .y(u));
+    csd_mul #(.W(YW), .FMT(FMT)) u_s2 (.x(tx), .n(n_x), .y(t));
 
 endmodule

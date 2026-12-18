@@ -165,7 +165,7 @@ module train_top
     logic                    an_col_valid;
     logic                    an_rdy;
 
-    ans_store #(.BLOCK(BLOCK), .LANES(LANES), .W(GW), .NB(NB), .NF(NF), .AW(6), .BAW(3)) u_ans (
+    ans_store #(.BLOCK(BLOCK), .LANES(LANES), .W(GW), .NB(NB), .NF(NF), .AW(6), .BAW(3), .ZERO_MEM(1'b1)) u_ans (
         .clk(clk), .clr(clr),
         .wr_en(an_wr_en), .wr_blk(an_wr_blk), .wr_img(an_wr_img), .wr_f0(an_wr_f0), .wr_v(an_wr_v),
         .col_en(an_col_en), .col_blk(an_col_blk), .col_pos(an_col_pos),

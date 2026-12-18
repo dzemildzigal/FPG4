@@ -127,10 +127,16 @@ module enc_block
     logic                    sel_s[QUNITS];
     logic                    pv_d;
 
+    // INDEXED READ INSTEAD OF A ROTATING REGISTER. Rotating `val` by QUNITS on every quantising clock meant
+    // every one of the LANES*ACC_W register bits selected between the loaded value and the shifted neighbour:
+    // a 768-bit load-versus-shift multiplexer at LANES=16. The values are loaded once on `start` through the
+    // flip-flop clock enable and do not move again; the two values of the current step come from a LANES-to-one
+    // mux addressed by the step counter, and the existing `sel` register is the pipeline boundary in front of
+    // the quantisers.
     always_comb begin
         for (int k = 0; k < QUNITS; k++) begin
-            pick[k]  = val[k];
-            picks[k] = val_s[k];
+            pick[k]  = val[int'(ci) + k];
+            picks[k] = val_s[int'(ci) + k];
         end
     end
 
@@ -223,22 +229,14 @@ module enc_block
             // THE PAYLOADS COME BACK PIPELINED, one per unit per clock, so they are collected by their own valid and not
             // by the position of the walk. The quantiser's latency is then the quantiser's business, not the walk's.
             if (pq_valid[0] && (co < 5'(LANES))) begin
-                for (int k = 0; k < QUNITS; k++) p_q[co + k] <= pq[k];
+                // SHIFT THE COLLECTED PAYLOADS INSTEAD OF WRITING AT A DYNAMIC INDEX. The indexed write
+                // `p_q[co + k]` built a dynamic write decoder across the whole register bank; a constant shift
+                // keeps the same arrival order and costs wiring only. After LANES/QUNITS arrivals the first
+                // value sits at p_q[0].
+                for (int i = 0; i < int'(LANES) - int'(QUNITS); i++) p_q[i] <= p_q[i + QUNITS];
+                for (int k = 0; k < QUNITS; k++) p_q[int'(LANES) - int'(QUNITS) + k] <= pq[k];
                 co <= co + 5'(QUNITS);
                 for (int k = 0; k < QUNITS; k++) if (pclip[k]) clip_q <= 1'b1;
-            end
-
-            // THE ROTATION. A shift by a constant is wiring, and after `STEPS` of them the register is back in its own
-            // order, so nothing is lost and nothing has to be restored before the next block loads.
-            //
-            // IT LIVES IN THIS BLOCK AND NOT IN ONE OF ITS OWN. Written as a second `always_ff` it gave every bit of `val`
-            // two drivers, and simulation resolved that one way while synthesis refused it: build 97 died in
-            // implementation with `DRC MDRV-1` on 768 nets after passing the gate, because `tb_enc_block` compares
-            // answers and cannot see a second driver. The two assignments cannot collide: `pv` is only true in QUANT and
-            // `start` only in IDLE.
-            if (pv) for (int i = 0; i < LANES; i++) begin
-                val[i]   <= val[(i + QUNITS) % LANES];
-                val_s[i] <= val_s[(i + QUNITS) % LANES];
             end
 
             case (st)

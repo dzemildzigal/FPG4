@@ -146,7 +146,6 @@ module grad_rec
                 S_WRITE: begin
                     wcnt_q <= wcnt_q + 4'(1);
                     addr_q <= addr_q + AW'(1);
-                    hold_q <= hold_q >> 64;
                     if (wcnt_q == 4'(NWORD - 1)) state_q <= S_NEXT;
                 end
                 S_NEXT: begin
@@ -167,7 +166,9 @@ module grad_rec
 
     assign wr_en   = (state_q == S_WRITE) && !stall;
     assign wr_addr = addr_q;
-    assign wr_data = hold_q[63:0];
+    // Select the word by wcnt_q instead of shifting 768 bits every clock. The shift mux cost 569 LUT per
+    // instance; the load now drives the register through its CE and the word mux is the only logic.
+    assign wr_data = hold_q[{wcnt_q, 6'b0} +: 64];
 
     assign done    = (state_q == S_DONE);
 

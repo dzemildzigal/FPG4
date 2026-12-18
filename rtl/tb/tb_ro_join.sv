@@ -236,6 +236,7 @@ module tb_ro_join
     .base(acc_base_w),
     .stall(enc_hold_w), .stalls(ro_stalls),
     .o_req(ro_req), .o_addr(ro_addr), .o_addr_in(ro_addr_in), .o_valid(o_valid), .o_data(o_data),
+    .ser_valid(1'b0), .ser_idx(8'd0), .ser_data('0),
     .m_valid(m_valid), .m_data(m_data), .m_last(m_last), .m_ready(m_ready),
     .busy(ro_busy), .sent(ro_sent), .clocks_busy(ro_clocks_busy));
   always @(posedge clk) if (!clr && ro_start) walk_no_tb <= walk_no_tb + 1;

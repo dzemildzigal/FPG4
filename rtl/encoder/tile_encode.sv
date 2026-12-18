@@ -137,20 +137,46 @@ module tile_encode
     // the LUTs and half the registers, and the max pass takes four clocks per column instead of one.
     // THE FOUR-VALUE GROUP IS SHARED BY THE MAX PASS AND THE MAGNITUDE PASS. Both passes walk groups of four
     // values from the window, so one selector serves both ports and the row/column choice is made once per group.
-    logic [1:0]               amax_grp;
+    // THE WINDOW ANSWER IS REGISTERED BEFORE THE MAGNITUDE UNIT. The block-RAM clock-to-output plus the row/column
+    // mux plus mag48 could not fit in one 10 ns clock (the routed build failed by 0.202 ns). `grp_q` takes the mux
+    // output on the edge before the group is used, so the BRAM path ends at a register and the magnitude unit starts
+    // from that register. The next group fills `grp_q` while the current group is consumed, so each pass keeps its
+    // original clock count.
     logic [1:0]               mag_step_q;
     logic [1:0]               grp_sel;
     logic [3:0]               grp_base;
     logic signed [DW-1:0]     grp_vec[4];
+    logic signed [DW-1:0]     grp_q[4];
 
     always_comb begin
-        amax_grp  = 2'(amc - 3'd2);             // amc 2..5 -> group 0..3
-        grp_sel   = (st == S_AMAX) ? amax_grp : mag_step_q;
-        grp_base  = {grp_sel, 2'b00};
+        if (st == S_MAG) begin
+            grp_sel = (mag_step_q == 2'd3) ? 2'd0 : (mag_step_q + 2'd1);
+        end else if (st == S_AMAX) begin
+            grp_sel = amc[1:0] - 2'd1;           // amc 1..4 -> group 0..3; other values are not captured
+        end else begin
+            grp_sel = 2'd0;
+        end
+        grp_base = {grp_sel, 2'b00};
         for (int i = 0; i < 4; i++) begin
             grp_vec[i] = win_row_mode ? win_row_vec[grp_base + 4'(i)] : win_vec[grp_base + 4'(i)];
         end
-        for (int i = 0; i < 4; i++) amax_v_o[i] = ACC_W'(grp_vec[i]);
+        for (int i = 0; i < 4; i++) amax_v_o[i] = ACC_W'(grp_q[i]);
+    end
+
+    always_ff @(posedge clk) begin
+        if (clr) begin
+            for (int i = 0; i < 4; i++) grp_q[i] <= '0;
+        end else begin
+            if (st == S_AMAX && ((amc == 3'd1 && win_valid) || (amc >= 3'd2 && amc < 3'd5))) begin
+                for (int i = 0; i < 4; i++) grp_q[i] <= grp_vec[i];
+            end
+            if (st == S_COL && phi && win_valid && reqed) begin
+                for (int i = 0; i < 4; i++) grp_q[i] <= grp_vec[i];
+            end
+            if (st == S_MAG && (mag_step_q != 2'd3)) begin
+                for (int i = 0; i < 4; i++) grp_q[i] <= grp_vec[i];
+            end
+        end
     end
 
     assign amax_valid_o = (st == S_AMAX) && (amc >= 3'd2);
@@ -174,7 +200,7 @@ module tile_encode
     logic                     enc_started_q;
 
     always_comb begin
-        for (int i = 0; i < 4; i++) mag_src[i] = grp_vec[i];
+        for (int i = 0; i < 4; i++) mag_src[i] = grp_q[i];
     end
     always_comb begin
         for (int gm = 0; gm < 4; gm++) mag_w[gm] = ACC_W'(amax_mag_now_i[gm]);
@@ -194,11 +220,14 @@ module tile_encode
     always_comb begin
         for (int i = 0; i < 4; i++) msk_step[i] = (mag_src[i] > 0);
     end
+    // Shift the mask four bits at a time instead of writing at a dynamic index. After the four magnitude
+    // groups, group nought sits in bits 3:0 and group three in bits 15:12, the same order the old indexed
+    // write produced, and the register no longer needs a decode on mag_step_q.
     always_ff @(posedge clk) begin
         if (clr) begin
             msk_q <= '0;
         end else if (st == S_MAG) begin
-            for (int i = 0; i < 4; i++) msk_q[int'(mag_step_q) * 4 + i] <= msk_step[i];
+            msk_q <= {msk_step, msk_q[15:4]};
         end
     end
 
@@ -295,10 +324,12 @@ module tile_encode
                            st <= S_MAG;
                        end
                 S_MAG: begin
-                    for (int i = 0; i < 4; i++) begin
-                        enc_mag_q[int'(mag_step_q) * 4 + i] <= mag_w[i];
-                        enc_sgn_q[int'(mag_step_q) * 4 + i] <= mag_src[i][DW-1];
-                    end
+                    // Constant shift: each new group enters the top four slots. After four groups the
+                    // order is the same as the old mag_step_q*4+i indexed write, with no dynamic write.
+                    for (int i = 0; i < BLOCK - 4; i++) enc_mag_q[i] <= enc_mag_q[i + 4];
+                    for (int i = 0; i < 4; i++) enc_mag_q[BLOCK - 4 + i] <= mag_w[i];
+                    for (int i = 0; i < BLOCK - 4; i++) enc_sgn_q[i] <= enc_sgn_q[i + 4];
+                    for (int i = 0; i < 4; i++) enc_sgn_q[BLOCK - 4 + i] <= mag_src[i][DW-1];
                     if (mag_step_q == 2'd3) begin
                         enc_started_q <= 1'b0;
                         st <= S_CODE;

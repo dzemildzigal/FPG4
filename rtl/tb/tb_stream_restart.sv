@@ -217,8 +217,8 @@ module tb_stream_restart
     if (!clr && dut.u_engine.run_done)
       $display("MON run_done layer %0d raw_a0 %0d raw_a1 %0d fires %0d enc_blocks %0d loader_recs %0d loader_super %0d wread %0d credits %0d wbuf %0d ws_first %b%0d",
                dut.mlayer,
-               $signed(dut.u_train.u_step.u_stage.u_core.u_acc.g_bank[0].mem_b[0]),
-               $signed(dut.u_train.u_step.u_stage.u_core.u_acc.g_bank[0].mem_b[1]),
+               $signed(dut.u_train.u_step.u_stage.u_core.u_acc.g_bank.g_bank_lane[0].mem_b[0]),
+               $signed(dut.u_train.u_step.u_stage.u_core.u_acc.g_bank.g_bank_lane[0].mem_b[1]),
                dut.u_train.u_step.u_stage.u_core.u_seq.fires,
                dut.u_engine.enc_blocks,
                dut.u_train.u_step.u_stage.g_wl3.u_wload.rec_q,

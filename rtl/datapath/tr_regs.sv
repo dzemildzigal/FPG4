@@ -63,17 +63,31 @@ module tr_regs
 
     logic [31:0] regs [NLAYER][32];
 
+    // THE HOST READBACK LIVES IN A SMALL DISTRIBUTED RAM. The live register bank is an array of individual words
+    // because the sequencer reads many fields in parallel every clock. Feeding the host read from that same bank
+    // put a 64-to-1, 32-bit mux (611 LUT) in front of `rd_data`. A mirror memory written on the same clock as the
+    // live register answers the host read with a distributed RAM read instead. `seen` supplies the zero that the
+    // reset bank would show for a word the host has not written yet, without resetting the RAM itself.
+    localparam int unsigned NR = NLAYER * 32;
+    (* ram_style = "distributed" *) logic [31:0] rd_mem [0:NR-1];
+    logic [NR-1:0] seen;
     logic [NLW-1:0] wa_lay, ra_lay;
     assign wa_lay = wr_addr[NLW+4:5];
     assign ra_lay = rd_addr[NLW+4:5];
+    logic [NLW+4:0] widx, ridx;
+    assign widx = wr_addr;
+    assign ridx = {ra_lay, rd_addr[4:0]};
 
     always_ff @(posedge clk) begin
         if (clr) begin
             for (int l = 0; l < NLAYER; l++)
                 for (int f = 0; f < 32; f++) regs[l][f] <= '0;
-        end else if (wr_en && (wr_addr[4:0] != 4'(F_NLAYER)) && (int'(wa_lay) < NLAYER))
+            seen <= '0;
+        end else if (wr_en && (wr_addr[4:0] != 4'(F_NLAYER)) && (int'(wa_lay) < NLAYER)) begin
             regs[wa_lay][wr_addr[4:0]] <= wr_data;
-        else if (wr_en && (wr_addr[4:0] == 4'(F_NLAYER))) begin
+            rd_mem[widx] <= wr_data;
+            seen[widx] <= 1'b1;
+        end else if (wr_en && (wr_addr[4:0] == 4'(F_NLAYER))) begin
             nlayer <= NLW'(wr_data);
             mode   <= wr_data[8];
         end
@@ -81,7 +95,13 @@ module tr_regs
 
     // THE FIELD IS FIVE BITS AND THE LAYER IS ABOVE IT. Four bits of field and a layer at bit four made field sixteen and
     // layer one the same address, so every write past fifteen landed on a field the host never named (fault 199).
-    assign rd_data  = (rd_addr[4:0] == 5'd0) ? {23'd0, mode, 4'd0, nlayer} : regs[ra_lay][rd_addr[4:0]];
+    logic [31:0] rd_reg;
+    always_comb begin
+        rd_reg = 32'd0;
+        if ((int'(ra_lay) < NLAYER) && (rd_addr[4:0] != 5'd0))
+            rd_reg = seen[ridx] ? rd_mem[ridx] : 32'd0;
+    end
+    assign rd_data  = (rd_addr[4:0] == 5'd0) ? {23'd0, mode, 4'd0, nlayer} : rd_reg;
     assign rd_valid = rd_en;
 
     // THE ARRAYS, one line each, sliced at the sequencer's own width.

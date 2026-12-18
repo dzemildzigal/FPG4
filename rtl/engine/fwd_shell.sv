@@ -143,6 +143,10 @@ module fwd_shell
     output logic                    o_valid,
     output logic [AW-1:0]           o_addr_out,
     output logic signed [ACC_W-1:0] o_data[LANES],
+    // Serial lane stream for the wide output stream (LANES > 4). It is also the collector's tap.
+    output logic                    o_ser_valid,
+    output logic [7:0]              o_ser_idx,
+    output logic signed [ACC_W-1:0] o_ser_data,
 
     // THE READ BACK PORTS. `raw_acc` is one accumulator lane before the bias and before the way out, so a wrong answer
     // names itself as arithmetic or as the output stage. `fires32` counts sequencer fires without the eight bit wrap of
@@ -393,17 +397,18 @@ module fwd_shell
     // images layer by layer: load the layer's weight tiles, walk all G images in one batched run, read out and encode
     // all G images, then the next layer. The old image-outer loop stays untouched when this mode is not selected.
     localparam logic [2:0] SW_IDLE = 3'd0, SW_DESC = 3'd1, SW_PRE = 3'd2, SW_ARM = 3'd3,
-                           SW_WALK = 3'd4, SW_QUIET = 3'd5, SW_DONE = 3'd6;
+                           SW_WALK = 3'd4, SW_QUIET = 3'd5, SW_DONE = 3'd6, SW_MUL = 3'd7;
     logic        stream_q;
     logic [2:0]  sw_state;
     logic [3:0]  s_layer;
     logic [15:0] s_img_n;
-    logic [31:0] s_rel_left;
+    logic [15:0] s_rel_left;
     logic        s_done_q;
     logic        sw_arm_ok, sw_go_q;
     logic [8:0]  s_outb9;
-    logic [12:0] tiles_c;
-    logic [12:0] tiles_q;
+    logic [11:0] tiles_q;
+    logic [11:0] mul_a_q;
+    logic [4:0]  mul_b_q;
     logic [16:0] beats_q;
     logic [16:0] pbeats_q;
     logic [31:0] poff_q;
@@ -423,8 +428,8 @@ module fwd_shell
     assign desc_vld  = (r_layer == mlayer);
     assign ready     = ((win_n == 5'd0) || (win_credits != 5'd0)) && !seq_busy && !img_adv && desc_vld;
     // STREAM GO: descriptor fields for the current layer are captured, the boundary is quiet, and the engine is idle.
-    assign s_outb9   = (9'({1'b0, r_n}) + 9'd15) >> 4;
-    assign tiles_c   = 13'(s_outb9) * 13'(r_kb);
+    // ceil(r_n / 16) without a 9-bit add: the high nibble plus one when the low nibble is non-zero.
+    assign s_outb9   = {4'b0000, r_n[7:4]} + {8'd0, (|r_n[3:0])};
     // Layer 0 waits until all G activation windows are in the ring: the batched walk reads every image's window
     // inside each output group, so all G windows must be present before the first fire. The tile count and beat count
     // are registered in SW_DESC and SW_PRE, so the only logic before the read master and loader inputs is a mux.
@@ -627,7 +632,7 @@ module fwd_shell
     assign run_done = seq_done & ~seq_done_d;
     assign old_run_done = run_done;
     assign old_img_done = run_done && (model_en ? run_last_q : 1'b1);
-    assign img_done = stream_q ? (s_rel_left != 32'd0) : old_img_done;
+    assign img_done = stream_q ? (s_rel_left != 16'd0) : old_img_done;
 
     // THE BATCH ENDS ON ITS LAST IMAGE, AND THAT IS THE ONLY EVENT THAT MAY START A READ OUT. `run_done` fires once per
     // LAYER, so wiring it to the read out started a walk after every layer of every image: measured on build 82, twelve
@@ -732,43 +737,58 @@ module fwd_shell
             sw_state   <= SW_IDLE;
             s_layer    <= 4'd0;
             s_img_n    <= 16'd1;
-            s_rel_left <= 32'd0;
+            s_rel_left <= 16'd0;
             s_done_q   <= 1'b0;
-            tiles_q    <= 13'd0;
+            tiles_q    <= 12'd0;
             beats_q    <= 17'd0;
             pbeats_q   <= 17'd0;
             poff_q     <= 32'd0;
             kb_q_ld    <= 8'd0;
             base_q_ld  <= 32'd0;
+            mul_a_q    <= 12'd0;
+            mul_b_q    <= 5'd0;
         end else if (start) begin
             if (model_en && d_wstream) begin
                 stream_q   <= 1'b1;
                 sw_state   <= SW_DESC;
                 s_layer    <= 4'd0;
                 s_img_n    <= (d_img_n == 16'd0) ? 16'd1 : d_img_n;
-                s_rel_left <= 32'd0;
+                s_rel_left <= 16'd0;
                 s_done_q   <= 1'b0;
-                tiles_q    <= 13'd0;
+                tiles_q    <= 12'd0;
                 beats_q    <= 17'd0;
                 pbeats_q   <= 17'd0;
                 poff_q     <= 32'd0;
                 kb_q_ld    <= 8'd0;
                 base_q_ld  <= 32'd0;
+                mul_a_q    <= 12'd0;
+                mul_b_q    <= 5'd0;
             end else begin
                 stream_q <= 1'b0;
                 sw_state <= SW_IDLE;
                 s_done_q <= 1'b0;
-                s_rel_left <= 32'd0;
+                s_rel_left <= 16'd0;
             end
         end else if (stream_q) begin
-            if (s_rel_left != 32'd0) s_rel_left <= s_rel_left - 32'd1;
+            if (s_rel_left != 16'd0) s_rel_left <= s_rel_left - 16'd1;
             case (sw_state)
                 SW_DESC: if (desc_vld) begin
-                    // Capture the descriptor counts into registers first; the multiply sits between two registers.
-                    tiles_q   <= tiles_c;
+                    // Shift-add the tile count: kb times the number of output blocks. No variable multiplier.
+                    tiles_q   <= 12'd0;
+                    mul_a_q   <= 12'(r_kb);
+                    mul_b_q   <= s_outb9[4:0];
                     kb_q_ld   <= r_kb;
                     base_q_ld <= r_w_base;
-                    sw_state  <= SW_PRE;
+                    sw_state  <= SW_MUL;
+                end
+                SW_MUL: begin
+                    if (mul_b_q == 5'd0) begin
+                        sw_state <= SW_PRE;
+                    end else begin
+                        if (mul_b_q[0]) tiles_q <= tiles_q + mul_a_q;
+                        mul_a_q <= mul_a_q << 1;
+                        mul_b_q <= mul_b_q >> 1;
+                    end
                 end
                 SW_PRE: begin
                     // Total beats = 18*tiles. Each of the three HP ports reads its own 3-beat chunk of every group:
@@ -782,7 +802,7 @@ module fwd_shell
                 SW_WALK: begin
                     if (eng_done) begin
                         sw_state <= SW_QUIET;
-                        if (s_layer == 4'd0) s_rel_left <= 32'(s_img_n);
+                        if (s_layer == 4'd0) s_rel_left <= s_img_n;
                     end
                 end
                 SW_QUIET: begin
@@ -853,6 +873,9 @@ module fwd_shell
     logic                     out_ser_valid;
     logic [7:0]               out_ser_idx;
     logic signed [ACC_W-1:0]  out_ser_data;
+    assign o_ser_valid = out_ser_valid;
+    assign o_ser_idx   = out_ser_idx;
+    assign o_ser_data  = out_ser_data;
 
     generate
         if (LANES <= 4) begin : g_bias_narrow
@@ -992,9 +1015,22 @@ module fwd_shell
                 .full(col_full), .start(col_start), .done(sh_enc_done), .send(col_send),
                 .groups(col_groups), .drops(enc_drops));
         end else begin : g_col_wide
+            // THE SERIAL STREAM BYPASSED THE REQUANTISATION MASK AND THAT IS THE IMAGE 122 FAULT AGAIN.
+            // In the narrow path `col_in[k]` masks the parallel answer before the collector sees it. The wide
+            // collector took the raw `out_ser_data`, so a value that sits on a payload midpoint after the
+            // point shift rounded the other way. Apply the same mask to the serial value here. The stream
+            // that leaves to `out_stream` stays raw: the last layer has no next point and must not be masked.
+            logic signed [ACC_W-1:0] col_ser_in;
+            always_comb begin
+                case (w_rq_mode[ctx_q])
+                    2'd1:    col_ser_in = $signed(out_ser_data & ~w_mask[ctx_q]);
+                    2'd2:    col_ser_in = $signed({ACC_W{out_ser_data[ACC_W-1]}});
+                    default: col_ser_in = out_ser_data;
+                endcase
+            end
             collector_wide #(.LANES(LANES), .BLOCK(BLOCK)) u_col (
                 .clk(clk), .clr(clr | ~w_enc_en[ctx_q]), .v_valid(o_valid && feed_enc),
-                .ser_valid(out_ser_valid && feed_enc), .ser_idx(out_ser_idx), .ser_data(out_ser_data),
+                .ser_valid(out_ser_valid && feed_enc), .ser_idx(out_ser_idx), .ser_data(col_ser_in),
                 .q(col_q), .qs(col_qs),
                 .amax(sh_amax_mag), .amax_ok(col_amax_ok), .amax_take(sh_enc_amax_take), .amax_done(sh_amax_done),
                 .max_start(sh_max_start), .max_valid(sh_max_valid), .max_last(sh_max_last), .max_v(sh_max_v),

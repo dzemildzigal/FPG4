@@ -31,7 +31,8 @@ module align_shift
   import fpg4_pkg::*;
 (
     input  logic signed [TERM_W-1:0] t,    // the term, 21 bits, exact
-    input  logic signed [7:0]        e,    // the exponent offset E = y - p, 8 bits signed
+    input  logic [6:0]               y,    // raw exponent sum Y = ea + eb
+    input  logic signed [10:0]       p27,  // shared p_exp + 27
     output logic signed [ACC_W-1:0]  a,    // the term at the point of the layer
     output logic                     ovf   // 1 means E is above 27, so the term cannot fit
 );
@@ -40,9 +41,10 @@ module align_shift
     logic signed [ACC_W-1:0] w;
     assign w = {t, 27'd0};
 
-    // s = 27 - E, widened so a negative E cannot wrap.
-    logic signed [9:0] s_full;
-    assign s_full = 10'sd27 - {{2{e[7]}}, e};
+    // s = 27 - (Y - p_exp) = (p_exp + 27) - Y. The p_exp + 27 term is shared by the
+    // whole lane array, so each lane does one subtract and no 9-bit exponent clamp.
+    logic signed [10:0] s_full;
+    assign s_full = p27 - $signed({4'b0000, y});
 
     // CLAMP. Above 63 the shift has no effect on a 48-bit field, below 0 the term is already at the top.
     logic [5:0] s;

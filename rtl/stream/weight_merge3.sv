@@ -49,7 +49,7 @@ module weight_merge3 #(
     logic [AW:0]   cnt[PORTS];
 
     logic          active_q, done_q;
-    logic [31:0]   total_q, td_q;
+    logic [31:0]   total_q, td_q, left_q;
 
     wire all_nonempty = (cnt[0] != '0) && (cnt[1] != '0) && (cnt[2] != '0);
     assign out_valid  = active_q && all_nonempty;
@@ -78,6 +78,7 @@ module weight_merge3 #(
             done_q   <= 1'b0;
             total_q  <= 32'd0;
             td_q     <= 32'd0;
+            left_q   <= 32'd0;
         end else begin
             done_q <= 1'b0;
             if (start && !active_q) begin
@@ -88,6 +89,7 @@ module weight_merge3 #(
                 end
                 total_q <= n_tuples;
                 td_q    <= 32'd0;
+                left_q  <= n_tuples;
                 if (n_tuples == 32'd0) begin
                     active_q <= 1'b0;
                     done_q   <= 1'b1;
@@ -97,9 +99,12 @@ module weight_merge3 #(
             end else if (active_q) begin
                 if (out_valid && out_ready) begin
                     td_q <= td_q + 32'd1;
-                    if ((td_q + 32'd1) == total_q) begin
+                    if (left_q == 32'd1) begin
+                        left_q   <= 32'd0;
                         active_q <= 1'b0;
                         done_q   <= 1'b1;
+                    end else begin
+                        left_q <= left_q - 32'd1;
                     end
                 end
                 // Explicit per-port writes keep the three arrays simple dual-port

@@ -33,15 +33,30 @@ module weight_window
     output logic [71:0]       rd_data[LANES]
 );
 
+    // HALF DEPTH ABOVE SIXTEEN LANES. Above sixteen lanes the walker visits one supergroup per window fill, so
+    // the `q` field of the address is always zero and only parity and the seven-bit kb position are used. The
+    // memory is 256 records deep, one RAMB18 per lane instead of one RAMB36. Below sixteen lanes the q field
+    // selects one of the 16/LANES output rows, all three fields are live, and the memory keeps its full depth.
+    // Write and read use the same reduced address; the register costs no logic because it is a wire rename.
+    localparam int unsigned MDEPTH = (LANES > 16) ? 256 : DEPTH;
+    localparam int unsigned MIW    = $clog2(MDEPTH);
+
+    function automatic logic [MIW-1:0] map_addr(input logic [AW-1:0] a);
+        if (LANES > 16) map_addr = {a[AW-1], a[6:0]};
+        else            map_addr = MIW'(a);
+    endfunction
+
     // ONE ARRAY PER LANE IN A GENERATE BLOCK. Vivado has a per-variable synthesis limit of 1,000,000 bits
     // ([Synth 8-4556]); a single [LANES][DEPTH] variable exceeded it at 32 lanes (1,179,648 bits). Separate
     // per-lane arrays are also the honest shape: these are independent memories, not one wide memory.
     generate
         for (genvar g = 0; g < LANES; g++) begin : g_lane
-            logic [71:0] mem [0:DEPTH-1];
+            // FORCE BLOCK RAM. Without the attribute the synthesis heuristic moves small lane memories to
+            // distributed RAM whenever block RAM is busy. The explicit attribute keeps every lane in block RAM.
+            (* ram_style = "block" *) logic [71:0] mem [0:MDEPTH-1];
             always_ff @(posedge clk) begin
-                if (wr_en[g]) mem[wr_addr[g]] <= wr_data[g];
-                if (rd_en)    rd_data[g] <= mem[rd_addr[g]];
+                if (wr_en[g]) mem[map_addr(wr_addr[g])] <= wr_data[g];
+                if (rd_en)    rd_data[g] <= mem[map_addr(rd_addr[g])];
             end
         end
     endgenerate

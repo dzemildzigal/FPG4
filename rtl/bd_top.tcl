@@ -109,7 +109,12 @@ foreach _ip [get_ips -quiet] {
 }
 foreach _r [get_runs -filter {IS_SYNTHESIS == 1}] {
     catch { set_property STEPS.SYNTH_DESIGN.ARGS.MAX_DSP 0 $_r }
-    puts "STEP max_dsp 0 on $_r"
+    # FLATTEN THE MODULE REFERENCE THE SAME WAY THE OUT-OF-CONTEXT GATE DOES. A module reference run uses the
+    # default `rebuilt` hierarchy, and on the same RTL it measured 1,147 LUT more than `syn.tcl`'s
+    # `-flatten_hierarchy full` (fwd_fwdtop_0 54,982 against syn_l64f 53,835). `full` lets the optimiser remove
+    # hierarchy boundary logic, so the board build now measures the design the OOC gate sized.
+    catch { set_property STEPS.SYNTH_DESIGN.ARGS.FLATTEN_HIERARCHY full $_r }
+    puts "STEP max_dsp 0 flatten [get_property -quiet STEPS.SYNTH_DESIGN.ARGS.FLATTEN_HIERARCHY $_r] on $_r"
 }
 
 # TWO LOAD CONTROLS, AND THEY EXIST BECAUSE FIVE BUILDS AT ONCE FROZE THIS MACHINE. Five Vivado runs at `-jobs 4` is

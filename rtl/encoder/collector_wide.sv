@@ -11,8 +11,13 @@
 // A group of four values is four banks read at one row address; no multiplexer exists over the lane count. The
 // banks are small distributed RAMs (4 x 48 bits x LANES/4 at most), so the area stays small as LANES grows.
 //
-// The handshake matches `collector`: full is high from the clock a block is complete until its encoder result is
-// handed on; start pulses once per block; done comes from the encoder.
+// PING-PONG AT LANES >= 16. The read-out serializes one address in LANES clocks while the encoder now works on
+// the previous full row. One bank set made the read-out wait for the whole encode of four blocks and cost 2,400
+// clocks per 16-image batch on the board. Two bank sets let the serial capture of the next address overlap the
+// encoder pass of the previous one; `full` rises only when both sets hold an unfinished row.
+//
+// The handshake matches `collector`: full is high when both wide buffers are occupied (or one buffer for the
+// narrow build), start pulses once per block; done comes from the encoder.
 `timescale 1ns/1ps
 
 module collector_wide
@@ -50,165 +55,311 @@ module collector_wide
     localparam int unsigned NBLK = (LANES >= BLOCK) ? (LANES / BLOCK) : 1; // blocks per arrival when LANES >= 16
     localparam int unsigned RAW_ROWS = (LANES >= BLOCK) ? (LANES / 4) : (BLOCK / 4);
     localparam int unsigned RW = (RAW_ROWS > 1) ? $clog2(RAW_ROWS) : 1;
+    localparam bit PINGPONG = (LANES >= BLOCK);
 
-    typedef enum logic [2:0] {C_IDLE, C_MAG, C_WAITMAX, C_ENC, C_WAITENC} state_e;
-    state_e st;
+    generate
+        if (PINGPONG) begin : g_pp
+            // FOUR BANKED DISTRIBUTED RAMS FOR EACH OF TWO BUFFERS. The write side owns the capture buffer;
+            // the encoder state machine owns the processing buffer.
+            (* ram_style = "distributed" *) logic signed [ACC_W-1:0] bank0_a [0:RAW_ROWS-1];
+            (* ram_style = "distributed" *) logic signed [ACC_W-1:0] bank1_a [0:RAW_ROWS-1];
+            (* ram_style = "distributed" *) logic signed [ACC_W-1:0] bank2_a [0:RAW_ROWS-1];
+            (* ram_style = "distributed" *) logic signed [ACC_W-1:0] bank3_a [0:RAW_ROWS-1];
+            (* ram_style = "distributed" *) logic signed [ACC_W-1:0] bank0_b [0:RAW_ROWS-1];
+            (* ram_style = "distributed" *) logic signed [ACC_W-1:0] bank1_b [0:RAW_ROWS-1];
+            (* ram_style = "distributed" *) logic signed [ACC_W-1:0] bank2_b [0:RAW_ROWS-1];
+            (* ram_style = "distributed" *) logic signed [ACC_W-1:0] bank3_b [0:RAW_ROWS-1];
 
-    // FOUR BANKED DISTRIBUTED RAMS. Each bank stores one low bit of the lane index; the row address is lane/4.
-    (* ram_style = "distributed" *) logic signed [ACC_W-1:0] bank0 [0:RAW_ROWS-1];
-    (* ram_style = "distributed" *) logic signed [ACC_W-1:0] bank1 [0:RAW_ROWS-1];
-    (* ram_style = "distributed" *) logic signed [ACC_W-1:0] bank2 [0:RAW_ROWS-1];
-    (* ram_style = "distributed" *) logic signed [ACC_W-1:0] bank3 [0:RAW_ROWS-1];
+            typedef enum logic [2:0] {C_IDLE, C_MAG, C_WAITMAX, C_ENC, C_WAITENC} state_e;
+            state_e st;
+            logic signed [ACC_W-1:0] mag_shelf[0:BLOCK-1];
+            logic [BLOCK-1:0]        sgn_shelf;
+            logic [2:0]              blk_q;
+            logic [2:0]              mag_step;
+            logic                    amax_ok_q;
+            logic                    send_q;
+            logic [31:0]             drops_q;
+            logic                    cap_bank_q, proc_bank_q;
+            logic [1:0]              full_q;
 
-    logic signed [ACC_W-1:0] mag_shelf[0:BLOCK-1];
-    logic [BLOCK-1:0]        sgn_shelf;
-    logic [2:0]              fill_g;
-    logic [2:0]              blk_q;
-    logic [2:0]              mag_step;
-    logic [RW-1:0]           wr_base_q;
-    logic                    amax_ok_q;
-    logic                    send_q;
-    logic [31:0]             drops_q;
+            logic [RW-1:0]           wr_row;
+            logic [RW-1:0]           row_rd;
+            logic signed [ACC_W-1:0] raw_pick[4];
+            logic [ACC_W-1:0]        mag_w[4];
 
-    logic [RW:0]             wr_row_full;
-    logic [RW-1:0]           wr_row;
-    logic [RW-1:0]           row_rd;
-    logic signed [ACC_W-1:0] raw_pick[4];
-    logic [ACC_W-1:0]        mag_w[4];
-
-    // SERIAL CAPTURE: lane i goes into bank i[1:0] at row (base + i/4).
-    assign wr_row_full = (RW+1)'(wr_base_q) + (RW+1)'(ser_idx >> 2);
-    assign wr_row      = wr_row_full[RW-1:0];
-
-    wire wr_b0 = ser_valid && (ser_idx[1:0] == 2'd0);
-    wire wr_b1 = ser_valid && (ser_idx[1:0] == 2'd1);
-    wire wr_b2 = ser_valid && (ser_idx[1:0] == 2'd2);
-    wire wr_b3 = ser_valid && (ser_idx[1:0] == 2'd3);
-
-    always_ff @(posedge clk) begin
-        if (!clr) begin
-            if (wr_b0) bank0[int'(wr_row)] <= ser_data;
-            if (wr_b1) bank1[int'(wr_row)] <= ser_data;
-            if (wr_b2) bank2[int'(wr_row)] <= ser_data;
-            if (wr_b3) bank3[int'(wr_row)] <= ser_data;
-        end
-    end
-
-    // FOUR VALUES PER CLOCK: one from each bank at the current row.
-    assign row_rd = (RW'(blk_q) << 2) + RW'(mag_step);
-    always_comb begin
-        raw_pick[0] = bank0[int'(row_rd)];
-        raw_pick[1] = bank1[int'(row_rd)];
-        raw_pick[2] = bank2[int'(row_rd)];
-        raw_pick[3] = bank3[int'(row_rd)];
-    end
-
-    always_comb for (int k = 0; k < 4; k++) mag_w[k] = ACC_W'(mag_now[k]);
-
-    assign max_start = (st == C_MAG) && (mag_step == 3'd0);
-    assign max_valid = (st == C_MAG);
-    assign max_last  = (st == C_MAG) && (mag_step == 3'd3);
-    always_comb for (int k = 0; k < 4; k++) max_v[k] = raw_pick[k];
-
-    always_comb begin
-        for (int i = 0; i < BLOCK; i++) begin
-            q[i]  = mag_shelf[i];
-            qs[i] = sgn_shelf[i];
-        end
-    end
-
-    assign amax_ok = amax_ok_q;
-    assign full    = (st != C_IDLE);
-    assign start   = (st == C_ENC);
-    assign send    = send_q;
-    assign groups  = (st == C_IDLE) ? {1'b0, fill_g[0]} : 2'd1;
-    assign drops   = drops_q;
-
-    logic accept_v;
-    assign accept_v = v_valid && (st == C_IDLE);
-
-    always_ff @(posedge clk) begin
-        if (clr) begin
-            st         <= C_IDLE;
-            fill_g     <= 3'd0;
-            blk_q      <= 3'd0;
-            mag_step   <= 3'd0;
-            wr_base_q  <= '0;
-            amax_ok_q  <= 1'b0;
-            send_q     <= 1'b0;
-            drops_q    <= 32'd0;
-            sgn_shelf  <= '0;
-            for (int i = 0; i < BLOCK; i++) mag_shelf[i] <= '0;
-        end else begin
-            send_q <= 1'b0;
-
-            if (amax_done) amax_ok_q <= 1'b1;
-            if (amax_take) amax_ok_q <= 1'b0;
-
-            if (v_valid && !accept_v) drops_q <= drops_q + 32'(LANES);
-            if (v_valid && (st == C_IDLE) && (LANES < BLOCK) && (int'(fill_g) >= int'(SUBG))) begin
-                drops_q <= drops_q + 32'(LANES);
+            assign wr_row = RW'(ser_idx >> 2);
+            always_ff @(posedge clk) begin
+                if (!clr && ser_valid) begin
+                    if (!cap_bank_q) begin
+                        if (ser_idx[1:0] == 2'd0) bank0_a[int'(wr_row)] <= ser_data;
+                        if (ser_idx[1:0] == 2'd1) bank1_a[int'(wr_row)] <= ser_data;
+                        if (ser_idx[1:0] == 2'd2) bank2_a[int'(wr_row)] <= ser_data;
+                        if (ser_idx[1:0] == 2'd3) bank3_a[int'(wr_row)] <= ser_data;
+                    end else begin
+                        if (ser_idx[1:0] == 2'd0) bank0_b[int'(wr_row)] <= ser_data;
+                        if (ser_idx[1:0] == 2'd1) bank1_b[int'(wr_row)] <= ser_data;
+                        if (ser_idx[1:0] == 2'd2) bank2_b[int'(wr_row)] <= ser_data;
+                        if (ser_idx[1:0] == 2'd3) bank3_b[int'(wr_row)] <= ser_data;
+                    end
+                end
             end
 
-            case (st)
-                C_IDLE: begin
-                    if (accept_v) begin
-                        if (LANES >= BLOCK) begin
-                            blk_q    <= 3'd0;
-                            mag_step <= 3'd0;
-                            st       <= C_MAG;
+            assign row_rd = (RW'(blk_q) << 2) + RW'(mag_step);
+            always_comb begin
+                if (!proc_bank_q) begin
+                    raw_pick[0] = bank0_a[int'(row_rd)];
+                    raw_pick[1] = bank1_a[int'(row_rd)];
+                    raw_pick[2] = bank2_a[int'(row_rd)];
+                    raw_pick[3] = bank3_a[int'(row_rd)];
+                end else begin
+                    raw_pick[0] = bank0_b[int'(row_rd)];
+                    raw_pick[1] = bank1_b[int'(row_rd)];
+                    raw_pick[2] = bank2_b[int'(row_rd)];
+                    raw_pick[3] = bank3_b[int'(row_rd)];
+                end
+            end
+
+            always_comb for (int k = 0; k < 4; k++) mag_w[k] = ACC_W'(mag_now[k]);
+            assign max_start = (st == C_MAG) && (mag_step == 3'd0);
+            assign max_valid = (st == C_MAG);
+            assign max_last  = (st == C_MAG) && (mag_step == 3'd3);
+            always_comb for (int k = 0; k < 4; k++) max_v[k] = raw_pick[k];
+
+            always_comb begin
+                for (int i = 0; i < BLOCK; i++) begin
+                    q[i]  = mag_shelf[i];
+                    qs[i] = sgn_shelf[i];
+                end
+            end
+
+            assign amax_ok = amax_ok_q;
+            assign full    = full_q[0] && full_q[1];
+            assign start   = (st == C_ENC);
+            assign send    = send_q;
+            assign groups  = (st != C_IDLE || full_q != 2'b00) ? 2'd1 : 2'd0;
+            assign drops   = drops_q;
+
+            always_ff @(posedge clk) begin
+                if (clr) begin
+                    st         <= C_IDLE;
+                    blk_q      <= 3'd0;
+                    mag_step   <= 3'd0;
+                    amax_ok_q  <= 1'b0;
+                    send_q     <= 1'b0;
+                    drops_q    <= 32'd0;
+                    sgn_shelf  <= '0;
+                    for (int i = 0; i < BLOCK; i++) mag_shelf[i] <= '0;
+                    cap_bank_q <= 1'b0;
+                    proc_bank_q <= 1'b0;
+                    full_q     <= 2'b00;
+                end else begin
+                    send_q <= 1'b0;
+                    if (amax_done) amax_ok_q <= 1'b1;
+                    if (amax_take) amax_ok_q <= 1'b0;
+
+                    // CAPTURE SIDE. The serial banks were written by the always_ff above. A complete row marks
+                    // its buffer full and hands the next row the other buffer.
+                    if (v_valid) begin
+                        if (!full_q[cap_bank_q]) begin
+                            if (!cap_bank_q) full_q[0] <= 1'b1;
+                            else             full_q[1] <= 1'b1;
+                            cap_bank_q <= ~cap_bank_q;
                         end else begin
-                            if (int'(fill_g) + 1 >= int'(SUBG)) begin
-                                fill_g    <= 3'd0;
-                                wr_base_q <= '0;
-                                blk_q     <= 3'd0;
-                                mag_step  <= 3'd0;
-                                st        <= C_MAG;
-                            end else begin
-                                fill_g    <= fill_g + 3'd1;
-                                wr_base_q <= wr_base_q + RW'(LANES / 4);
+                            drops_q <= drops_q + 32'(LANES);
+                        end
+                    end
+
+                    // ENCODER SIDE. One processing buffer at a time, four blocks in sequence for LANES=64.
+                    case (st)
+                        C_IDLE: begin
+                            if (full_q[proc_bank_q]) begin
+                                blk_q    <= 3'd0;
+                                mag_step <= 3'd0;
+                                st       <= C_MAG;
                             end
                         end
-                    end
-                end
-
-                C_MAG: begin
-                    for (int k = 0; k < 4; k++) begin
-                        int sidx;
-                        sidx = int'(mag_step) * 4 + k;
-                        mag_shelf[sidx] <= signed'(mag_w[k]);
-                        sgn_shelf[sidx] <= raw_pick[k][ACC_W-1];
-                    end
-                    if (mag_step == 3'd3) st <= C_WAITMAX;
-                    else                  mag_step <= mag_step + 3'd1;
-                end
-
-                C_WAITMAX: begin
-                    if (amax_done) st <= C_ENC;
-                end
-
-                C_ENC: begin
-                    st <= C_WAITENC;
-                end
-
-                C_WAITENC: begin
-                    if (done) begin
-                        send_q <= 1'b1;
-                        if ((LANES >= BLOCK) && ((int'(blk_q) + 1) < int'(NBLK))) begin
-                            blk_q    <= blk_q + 3'd1;
-                            mag_step <= 3'd0;
-                            st       <= C_MAG;
-                        end else begin
-                            fill_g    <= 3'd0;
-                            wr_base_q <= '0;
-                            st        <= C_IDLE;
+                        C_MAG: begin
+                            for (int k = 0; k < 4; k++) begin
+                                int sidx;
+                                sidx = int'(mag_step) * 4 + k;
+                                mag_shelf[sidx] <= signed'(mag_w[k]);
+                                sgn_shelf[sidx] <= raw_pick[k][ACC_W-1];
+                            end
+                            if (mag_step == 3'd3) st <= C_WAITMAX;
+                            else                  mag_step <= mag_step + 3'd1;
                         end
-                    end
+                        C_WAITMAX: begin
+                            if (amax_done) st <= C_ENC;
+                        end
+                        C_ENC: begin
+                            st <= C_WAITENC;
+                        end
+                        C_WAITENC: begin
+                            if (done) begin
+                                send_q <= 1'b1;
+                                if ((int'(blk_q) + 1) < int'(NBLK)) begin
+                                    blk_q    <= blk_q + 3'd1;
+                                    mag_step <= 3'd0;
+                                    st       <= C_MAG;
+                                end else begin
+                                    // FREE THE PROCESSED BUFFER AND TAKE THE NEXT ONE.
+                                    if (!proc_bank_q) full_q[0] <= 1'b0;
+                                    else              full_q[1] <= 1'b0;
+                                    proc_bank_q <= ~proc_bank_q;
+                                    st          <= C_IDLE;
+                                end
+                            end
+                        end
+                        default: st <= C_IDLE;
+                    endcase
                 end
+            end
+        end else begin : g_narrow
+            // THE ORIGINAL SINGLE-BUFFER PATH FOR LANES BELOW 16. The narrow build can need several arrivals
+            // to fill one block, so it keeps the fill counter and the packed base pointer unchanged.
+            (* ram_style = "distributed" *) logic signed [ACC_W-1:0] bank0 [0:RAW_ROWS-1];
+            (* ram_style = "distributed" *) logic signed [ACC_W-1:0] bank1 [0:RAW_ROWS-1];
+            (* ram_style = "distributed" *) logic signed [ACC_W-1:0] bank2 [0:RAW_ROWS-1];
+            (* ram_style = "distributed" *) logic signed [ACC_W-1:0] bank3 [0:RAW_ROWS-1];
 
-                default: st <= C_IDLE;
-            endcase
+            typedef enum logic [2:0] {C_IDLE, C_MAG, C_WAITMAX, C_ENC, C_WAITENC} state_e;
+            state_e st;
+            logic signed [ACC_W-1:0] mag_shelf[0:BLOCK-1];
+            logic [BLOCK-1:0]        sgn_shelf;
+            logic [2:0]              fill_g;
+            logic [2:0]              blk_q;
+            logic [2:0]              mag_step;
+            logic [RW-1:0]           wr_base_q;
+            logic                    amax_ok_q;
+            logic                    send_q;
+            logic [31:0]             drops_q;
+
+            logic [RW:0]             wr_row_full;
+            logic [RW-1:0]           wr_row;
+            logic [RW-1:0]           row_rd;
+            logic signed [ACC_W-1:0] raw_pick[4];
+            logic [ACC_W-1:0]        mag_w[4];
+
+            assign wr_row_full = (RW+1)'(wr_base_q) + (RW+1)'(ser_idx >> 2);
+            assign wr_row      = wr_row_full[RW-1:0];
+
+            wire wr_b0 = ser_valid && (ser_idx[1:0] == 2'd0);
+            wire wr_b1 = ser_valid && (ser_idx[1:0] == 2'd1);
+            wire wr_b2 = ser_valid && (ser_idx[1:0] == 2'd2);
+            wire wr_b3 = ser_valid && (ser_idx[1:0] == 2'd3);
+
+            always_ff @(posedge clk) begin
+                if (!clr) begin
+                    if (wr_b0) bank0[int'(wr_row)] <= ser_data;
+                    if (wr_b1) bank1[int'(wr_row)] <= ser_data;
+                    if (wr_b2) bank2[int'(wr_row)] <= ser_data;
+                    if (wr_b3) bank3[int'(wr_row)] <= ser_data;
+                end
+            end
+
+            assign row_rd = (RW'(blk_q) << 2) + RW'(mag_step);
+            always_comb begin
+                raw_pick[0] = bank0[int'(row_rd)];
+                raw_pick[1] = bank1[int'(row_rd)];
+                raw_pick[2] = bank2[int'(row_rd)];
+                raw_pick[3] = bank3[int'(row_rd)];
+            end
+
+            always_comb for (int k = 0; k < 4; k++) mag_w[k] = ACC_W'(mag_now[k]);
+            assign max_start = (st == C_MAG) && (mag_step == 3'd0);
+            assign max_valid = (st == C_MAG);
+            assign max_last  = (st == C_MAG) && (mag_step == 3'd3);
+            always_comb for (int k = 0; k < 4; k++) max_v[k] = raw_pick[k];
+
+            always_comb begin
+                for (int i = 0; i < BLOCK; i++) begin
+                    q[i]  = mag_shelf[i];
+                    qs[i] = sgn_shelf[i];
+                end
+            end
+
+            assign amax_ok = amax_ok_q;
+            assign full    = (st != C_IDLE);
+            assign start   = (st == C_ENC);
+            assign send    = send_q;
+            assign groups  = (st == C_IDLE) ? {1'b0, fill_g[0]} : 2'd1;
+            assign drops   = drops_q;
+
+            logic accept_v;
+            assign accept_v = v_valid && (st == C_IDLE);
+
+            always_ff @(posedge clk) begin
+                if (clr) begin
+                    st         <= C_IDLE;
+                    fill_g     <= 3'd0;
+                    blk_q      <= 3'd0;
+                    mag_step   <= 3'd0;
+                    wr_base_q  <= '0;
+                    amax_ok_q  <= 1'b0;
+                    send_q     <= 1'b0;
+                    drops_q    <= 32'd0;
+                    sgn_shelf  <= '0;
+                    for (int i = 0; i < BLOCK; i++) mag_shelf[i] <= '0;
+                end else begin
+                    send_q <= 1'b0;
+
+                    if (amax_done) amax_ok_q <= 1'b1;
+                    if (amax_take) amax_ok_q <= 1'b0;
+
+                    if (v_valid && !accept_v) drops_q <= drops_q + 32'(LANES);
+                    if (v_valid && (st == C_IDLE) && (int'(fill_g) >= int'(SUBG))) begin
+                        drops_q <= drops_q + 32'(LANES);
+                    end
+
+                    case (st)
+                        C_IDLE: begin
+                            if (accept_v) begin
+                                if (int'(fill_g) + 1 >= int'(SUBG)) begin
+                                    fill_g    <= 3'd0;
+                                    wr_base_q <= '0;
+                                    blk_q     <= 3'd0;
+                                    mag_step  <= 3'd0;
+                                    st        <= C_MAG;
+                                end else begin
+                                    fill_g    <= fill_g + 3'd1;
+                                    wr_base_q <= wr_base_q + RW'(LANES / 4);
+                                end
+                            end
+                        end
+
+                        C_MAG: begin
+                            for (int k = 0; k < 4; k++) begin
+                                int sidx;
+                                sidx = int'(mag_step) * 4 + k;
+                                mag_shelf[sidx] <= signed'(mag_w[k]);
+                                sgn_shelf[sidx] <= raw_pick[k][ACC_W-1];
+                            end
+                            if (mag_step == 3'd3) st <= C_WAITMAX;
+                            else                  mag_step <= mag_step + 3'd1;
+                        end
+
+                        C_WAITMAX: begin
+                            if (amax_done) st <= C_ENC;
+                        end
+
+                        C_ENC: begin
+                            st <= C_WAITENC;
+                        end
+
+                        C_WAITENC: begin
+                            if (done) begin
+                                send_q <= 1'b1;
+                                fill_g    <= 3'd0;
+                                wr_base_q <= '0;
+                                st        <= C_IDLE;
+                            end
+                        end
+
+                        default: st <= C_IDLE;
+                    endcase
+                end
+            end
         end
-    end
+    endgenerate
 
 endmodule

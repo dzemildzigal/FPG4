@@ -68,6 +68,7 @@ module tb_out_stream
       // and it made `tlast` unknown: measured, four failures and a walker that never stopped.
       .ends_packet(1'b1),
       .o_req(o_req), .o_addr(o_addr), .o_valid(o_valid), .o_data(o_data),
+      .ser_valid(1'b0), .ser_idx(8'd0), .ser_data('0),
       .m_valid(m_valid), .m_data(m_data), .m_last(m_last), .m_ready(m_ready),
       .busy(busy), .sent(sent), .clocks_busy(clocks_busy));
 

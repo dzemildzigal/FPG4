@@ -13,10 +13,14 @@ module tb_align_shift;
 
   logic signed [TERM_W-1:0] t;
   logic signed [7:0]        e;
+  logic [6:0]               y = 7'd0;
+  logic signed [10:0]       p27;
   logic signed [ACC_W-1:0]  a;
   logic                     ovf;
 
-  align_shift dut (.t(t), .e(e), .a(a), .ovf(ovf));
+  assign p27 = 11'sd27 - $signed({{3{e[7]}}, e});
+
+  align_shift dut (.t(t), .y(y), .p27(p27), .a(a), .ovf(ovf));
 
   int checks = 0;
   int fails  = 0;

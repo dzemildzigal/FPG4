@@ -301,7 +301,9 @@ module forward_seq
         if (LANES > 16) begin : g_wide_stream_addr
             always_comb begin
                 logic par_w;
-                par_w = (n0 >> SG_SH) & 8'd1;
+                // The training dW walk reads parity zero (the Z operand); the dA walk reads parity one
+                // (the W operand). Its `w_swap` input is high for dA and low for dW.
+                par_w = st_mode_q ? w_swap_q : ((n0 >> SG_SH) & 8'd1);
                 for (int k = 0; k < LANES; k++)
                     rd_addr_w[k] = AW'({par_w, QW'(1'b0), KBW'(kb)});
             end
@@ -587,7 +589,12 @@ module forward_seq
     // THE ELEMENT INDEX, THEN THE WORD IT LANDS IN. `f_n0` is the lane column offset of the element the answer belongs
     // to and `f_off` is that element's whole index, so the two are sampled together at the read and cannot drift apart at
     // an element boundary. The shift by two is wiring, so the only arithmetic left is one eleven bit add for `acc_base`.
-    wire  [AW-1:0] word_off = AW'(f_off >> LSH);
+    // WHEN THE OUTPUT WIDTH FITS INSIDE THE LANE COUNT, ONE ROW IS ONE ACCUMULATOR WORD. Shifting `f_off` by
+    // `LSH` divides by LANES, so with LANES=64 and a 16-wide training output rows 0 to 3 all landed in word 0 and
+    // the drain read rows that were never written. For `st_mode` and `n_q <= LANES` the row itself is the word index.
+    wire  [AW-1:0] word_off = (st_mode_q && (n_q <= 8'(LANES)))
+                            ? AW'(f_m)
+                            : AW'(f_off >> LSH);
 
     // THE TOP BIT SAYS "THIS WAS THE LAST ELEMENT OF THE RUN". The flag rides with the address through the same pipe, so
     // the write, its address and its "am I last" answer always belong to the same element. It is read from the element of

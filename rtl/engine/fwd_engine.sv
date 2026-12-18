@@ -218,6 +218,7 @@ module fwd_engine
         .bw_en(bw_en), .bw_addr(bw_addr), .bw_data(bw_data),
         .bw_lane_we(1'b0), .bw_lane_addr('0), .bw_lane_idx(7'd0), .bw_lane_data('0),
         .o_req(o_req), .o_addr(o_addr), .o_addr_in(o_addr_in), .o_valid(o_valid), .o_addr_out(o_addr_out), .o_data(o_data),
+        .o_ser_valid(), .o_ser_idx(), .o_ser_data(),
         .raw_acc(raw_acc), .fires32(fires32), .acc_stats(acc_stats), .busy_cycles(busy_cycles), .wr_pulses(wr_pulses),
         .first_fire(first_fire), .bridge_bytes(bridge_bytes), .tick_eng(tick_eng), .fires(fires), .phase(phase),
         .acc_we_seen(acc_we_seen),

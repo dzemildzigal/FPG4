@@ -25,7 +25,7 @@ module engine_top
     parameter int unsigned PW     = 7,
     parameter int unsigned RAW    = 32,
     parameter int unsigned AW     = 12,        // the block address width, 4096 blocks of sixteen
-    parameter int unsigned LANES  = 4,
+    parameter int unsigned LANES  = 64,
     // 0 selects the synthesis default for the lane count: the accumulator holds G_MAX=16 images of the model's
     // 64 outputs, or the largest training gradient tensor, in words per lane (1024/LANES).
     parameter int unsigned ACC_DEPTH = 0
@@ -293,6 +293,9 @@ module engine_top
     logic                     sh_max_start, sh_max_valid, sh_max_last, sh_max_clr, sh_amax_done;
     logic signed [ACC_W-1:0]  sh_max_v[4];
     logic                     wload_start;
+    logic                     wm_done, wm_tuple;
+    logic                     wl_load_active;
+    logic [31:0]              wl_cycles_q, wl_tuples_q;
     logic [31:0]              wload_tiles;
     logic [7:0]               wload_kb;
     logic [31:0]              wload_base;
@@ -411,6 +414,7 @@ module engine_top
         .dbg_addr(dbg_addr), .dbg_req(dbg_req),
         .wr_pulses(wr_pulses), .first_fire(first_fire), .bridge_bytes(bridge_bytes), .tick_eng(tick_eng),
         .tick_top(tick_top), .start_pulses(start_pulses), .clr_pulses(clr_pulses),
+        .wl_cycles(wl_cycles_q), .wl_tuples(wl_tuples_q),
         .bw_en(bw_en), .bw_addr(bw_addr), .bw_data(bw_data),
         .bw_lane_we(bw_lane_we), .bw_lane_addr(bw_lane_addr), .bw_lane_idx(bw_lane_idx), .bw_lane_data(bw_lane_data),
         .wait_cycles(wait_cycles),
@@ -487,12 +491,16 @@ module engine_top
     assign eng_req  = ro_busy ? ro_req : o_req;
     assign eng_addr = ro_busy ? ro_addr : o_addr;
 
+    logic                    sh_ser_valid;
+    logic [7:0]              sh_ser_idx;
+    logic signed [ACC_W-1:0] sh_ser_data;
     out_stream #(.AW(AW), .LANES(LANES)) u_out (
         .clk(clk), .clr(clr),
         .start(ro_start), .img_n(model_en ? (e_wstream ? img_n : 16'd1) : img_n), .acc_words(e_acc_words), .ends_packet(ro_tlast),
         .base(model_en ? eng_base : {AW{1'b0}}),
         .stall(enc_hold), .stalls(ro_stalls),
         .o_req(ro_req), .o_addr(ro_addr), .o_addr_in(ro_addr_in), .o_valid(o_valid), .o_data(o_data),
+        .ser_valid(sh_ser_valid), .ser_idx(sh_ser_idx), .ser_data(sh_ser_data),
         .m_valid(out_mvalid), .m_data(m_axis_result_tdata), .m_last(m_axis_result_tlast),
         .m_ready(m_axis_result_tready),
         .busy(ro_busy), .sent(ro_sent), .clocks_busy(ro_clocks_busy));
@@ -520,6 +528,7 @@ module engine_top
         .bw_lane_we(bw_lane_we), .bw_lane_addr(bw_lane_addr), .bw_lane_idx(bw_lane_idx), .bw_lane_data(bw_lane_data),
         .o_req(eng_req), .o_addr(eng_addr), .o_addr_in(ro_addr_in), .o_valid(o_valid), .o_addr_out(o_addr_out),
         .o_data(o_data),
+        .o_ser_valid(sh_ser_valid), .o_ser_idx(sh_ser_idx), .o_ser_data(sh_ser_data),
         .words_loaded(words_loaded),
         .fires(fires), .phase(phase), .acc_we_seen(acc_we_seen),
         .raw_acc(raw_acc), .fires32(fires32), .acc_stats(acc_stats), .busy_cycles(busy_cycles),
@@ -737,7 +746,7 @@ module engine_top
     // Each port reads its own 3-beat chunk of every group from its own HP port. The merge block holds one FIFO per
     // port and emits one beat from each port per clock (192 bits per clock). `wload_poff = 48*tiles` bytes separates
     // the three contiguous port substreams inside the layer's weight buffer.
-    weight_axi_rd #(.AXI_AW(32), .MAX_BURST(16), .OUTSTANDING(4)) u_wread0 (
+    weight_axi_rd #(.AXI_AW(32), .MAX_BURST(16), .OUTSTANDING(16)) u_wread0 (
         .clk(clk), .clr(clr), .start(wload_start), .base_addr(wload_base), .n_beats(wload_pbeats),
         .beat_valid(wm_in_valid[0]), .beat_ready(wm_in_ready[0]), .beat_data(wm_in_data[0]), .beat_last(),
         .busy(), .done(), .beats(), .bursts(), .err(),
@@ -748,7 +757,7 @@ module engine_top
         .m_axi_rdata(m_axi_w_rdata), .m_axi_rresp(m_axi_w_rresp), .m_axi_rlast(m_axi_w_rlast),
         .m_axi_rvalid(m_axi_w_rvalid), .m_axi_rready(m_axi_w_rready));
 
-    weight_axi_rd #(.AXI_AW(32), .MAX_BURST(16), .OUTSTANDING(4)) u_wread1 (
+    weight_axi_rd #(.AXI_AW(32), .MAX_BURST(16), .OUTSTANDING(16)) u_wread1 (
         .clk(clk), .clr(clr), .start(wload_start), .base_addr(wload_base + wload_poff), .n_beats(wload_pbeats),
         .beat_valid(wm_in_valid[1]), .beat_ready(wm_in_ready[1]), .beat_data(wm_in_data[1]), .beat_last(),
         .busy(), .done(), .beats(), .bursts(), .err(),
@@ -759,7 +768,7 @@ module engine_top
         .m_axi_rdata(m_axi_w1_rdata), .m_axi_rresp(m_axi_w1_rresp), .m_axi_rlast(m_axi_w1_rlast),
         .m_axi_rvalid(m_axi_w1_rvalid), .m_axi_rready(m_axi_w1_rready));
 
-    weight_axi_rd #(.AXI_AW(32), .MAX_BURST(16), .OUTSTANDING(4)) u_wread2 (
+    weight_axi_rd #(.AXI_AW(32), .MAX_BURST(16), .OUTSTANDING(16)) u_wread2 (
         .clk(clk), .clr(clr), .start(wload_start),
         .base_addr(wload_base + wload_poff + wload_poff), .n_beats(wload_pbeats),
         .beat_valid(wm_in_valid[2]), .beat_ready(wm_in_ready[2]), .beat_data(wm_in_data[2]), .beat_last(),
@@ -771,11 +780,24 @@ module engine_top
         .m_axi_rdata(m_axi_w2_rdata), .m_axi_rresp(m_axi_w2_rresp), .m_axi_rlast(m_axi_w2_rlast),
         .m_axi_rvalid(m_axi_w2_rvalid), .m_axi_rready(m_axi_w2_rready));
 
+    assign wm_tuple = wm_out_valid && wm_out_ready;
+    always_ff @(posedge clk) begin
+        if (clr) begin
+            wl_load_active <= 1'b0;
+            wl_cycles_q    <= 32'd0;
+            wl_tuples_q    <= 32'd0;
+        end else begin
+            if (wload_start)      wl_load_active <= 1'b1;
+            else if (wm_done)     wl_load_active <= 1'b0;
+            if (wl_load_active)   wl_cycles_q <= wl_cycles_q + 32'd1;
+            if (wm_tuple)         wl_tuples_q <= wl_tuples_q + 32'd1;
+        end
+    end
     weight_merge3 #(.PORTS(3), .DEPTH(32), .AW(5)) u_wmerge (
         .clk(clk), .clr(clr), .start(wload_start), .n_tuples(wload_pbeats),
         .in_valid(wm_in_valid), .in_ready(wm_in_ready), .in_data(wm_in_data),
         .out_valid(wm_out_valid), .out_ready(wm_out_ready), .out_data(wm_out_data), .out_last(),
-        .busy(), .done(), .tuples_done());
+        .busy(), .done(wm_done), .tuples_done());
 
     // ---- the read data of the training window, combinational from the accepted address
     always_comb begin

@@ -86,7 +86,7 @@ module weight_loader3
         .busy(pu_busy), .done(pu_done), .recs_out(), .beats_in(pu_beats));
 
     logic        active_q, done_q;
-    logic [31:0] total_tiles_q, rec_q, tiles_recv_q, tiles_wr_q;
+    logic [31:0] tiles_left_q, rec_q, tiles_recv_q, tiles_wr_q;
     logic [2:0]  chunk_q;
     logic [7:0]  kb_in_q, kbc_q;
     logic [1:0]  b_in_q;
@@ -109,6 +109,16 @@ module weight_loader3
     assign buf_free1    = free1_q;
 
     // DIRECT LANE ROUTING.
+    // SHARED DECODERS. A per-lane constant compare on `chunk_q` and `b_in_q` built a compare tree per lane; the
+    // decode is the same for every lane and costs one small shared vector.
+    logic [5:0] chunk_dec;
+    logic [3:0] b_dec;
+    always_comb begin
+        for (int c = 0; c < 6; c++) chunk_dec[c] = (chunk_q == 3'(c));
+        for (int b = 0; b < 4; b++) b_dec[b]     = (b_in_q  == 2'(b));
+    end
+    wire [AW-1:0] wr_addr_wide = AW'({par_in_q, QW'(1'b0), KBW'(kb_in_q)});
+
     generate
         if (LANES >= 16) begin : g_wide
             for (genvar k = 0; k < LANES; k++) begin : g_lane
@@ -116,8 +126,8 @@ module weight_loader3
                 localparam int CH = row_chunk(R);
                 localparam int SL = row_slot(R);
                 assign wr_data[k] = rec_data[SL];
-                assign wr_addr[k] = AW'({par_in_q, QW'(1'b0), KBW'(kb_in_q)});
-                assign wr_en[k]   = rec_fire && (chunk_q == 3'(CH)) && (b_in_q == 2'(k / 16));
+                assign wr_addr[k] = wr_addr_wide;
+                assign wr_en[k]   = rec_fire && chunk_dec[CH] && b_dec[k / 16];
             end
         end else begin : g_narrow
             for (genvar k = 0; k < LANES; k++) begin : g_lane
@@ -141,7 +151,7 @@ module weight_loader3
         if (clr) begin
             active_q     <= 1'b0;
             done_q       <= 1'b0;
-            total_tiles_q <= 32'd0;
+            tiles_left_q <= 32'd0;
             rec_q        <= 32'd0;
             tiles_recv_q <= 32'd0;
             tiles_wr_q   <= 32'd0;
@@ -157,7 +167,7 @@ module weight_loader3
         end else begin
             done_q <= 1'b0;
             if (start && !active_q) begin
-                total_tiles_q <= n_tiles;
+                tiles_left_q <= n_tiles;
                 rec_q        <= 32'd0;
                 tiles_recv_q <= 32'd0;
                 tiles_wr_q   <= 32'd0;
@@ -205,9 +215,12 @@ module weight_loader3
                                 super_q  <= super_q + 32'd1;
                             end
                         end
-                        if ((tiles_wr_q + 32'd1) == total_tiles_q) begin
-                            active_q <= 1'b0;
-                            done_q   <= 1'b1;
+                        if (tiles_left_q == 32'd1) begin
+                            tiles_left_q <= 32'd0;
+                            active_q     <= 1'b0;
+                            done_q       <= 1'b1;
+                        end else begin
+                            tiles_left_q <= tiles_left_q - 32'd1;
                         end
                     end else begin
                         chunk_q <= chunk_q + 3'd1;

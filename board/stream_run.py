@@ -137,6 +137,8 @@ wr(0xB4, WIN_N)
 wr(D_ACC_WORDS, STRIDE)
 wr(0xE8, ENC0_BASE)
 print("DESCRIPTORS + BIAS written")
+wl_c0 = rd(0x9C)
+wl_t0 = rd(0xA0)
 
 t_all = time.time()
 total_clocks = 0
@@ -194,6 +196,14 @@ print("RESULT %d of %d logits exact, padding nonzero %d, accuracy %.2f percent, 
 print("TOTAL busy clocks %d, %.3f us per batch, weight rate over busy clocks %.3f GB/s"
       % (total_clocks, total_clocks * 0.01 / max(1, (N_IMG + BATCH - 1) // BATCH),
          len(weights) * max(1, (N_IMG + BATCH - 1) // BATCH) / (max(1, total_clocks) * 10e-9) / 1e9))
+wl_c1 = rd(0x9C)
+wl_t1 = rd(0xA0)
+wl_dc = (wl_c1 - wl_c0) & 0xFFFFFFFF
+wl_dt = (wl_t1 - wl_t0) & 0xFFFFFFFF
+wl_bytes = wl_dt * 24
+if wl_dc:
+    print("WEIGHT LOAD %d bytes in %d loader clocks, achieved %.3f GB/s at 100 MHz"
+          % (wl_bytes, wl_dc, wl_bytes / (wl_dc * 10e-9) / 1e9))
 if bad.shape[0]:
     print("FIRST bad:", bad[0], "got", out[bad[0][0], bad[0][1]], "want", want[bad[0][0], bad[0][1]])
     raise SystemExit(1)

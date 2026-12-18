@@ -24,7 +24,7 @@ module engine_top_bd #(
     parameter integer PW     = 7,
     parameter integer RAW    = 32,
     parameter integer AW     = 12,
-    parameter integer LANES  = 4,
+    parameter integer LANES  = 64,
     parameter integer ACC_DEPTH = 0
 )(
     (* X_INTERFACE_INFO = "xilinx.com:signal:clock:1.0 clk CLK" *)

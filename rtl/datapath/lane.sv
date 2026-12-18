@@ -63,7 +63,7 @@ module lane
     input  payload_t                iw[BLOCK],  // the sixteen payloads of the block of B
     input  scale_t                  sc_a,       // the block scale code of A
     input  scale_t                  sc_w,       // the block scale code of B
-    input  logic signed [8:0]       p_exp,      // the layer's LOWEST raw exponent sum, Y = ea + eb
+    input  logic signed [10:0]      p27,        // shared p_exp + 27, the layer point offset
     output logic signed [ACC_W-1:0] acc,        // the running sum of every term so far
     output logic                    ovf,        // sticky for this output element: a term or an add was clamped
     output logic                    nan,        // sticky for this output element: a scale code was NaN
@@ -102,7 +102,7 @@ module lane
     end
 
     // ---------------------------------------------------------------- R1: after the products
-    logic [S_W-1:0] r1_q[BLOCK];
+    logic signed [8:0] r1_q[BLOCK];
     logic [4:0]     r1_n;
     logic [6:0] r1_y;
     logic [3:0] r1_na, r1_nw;
@@ -118,13 +118,16 @@ module lane
         r1_nw  <= nw;
         r1_nan <= sp_nan;
         r1_n     <= n0;
-        for (int i = 0; i < BLOCK; i++) r1_q[i] <= q0[i];
+        for (int i = 0; i < BLOCK; i++) r1_q[i] <= $signed(q0[i][8:0]);
     end
 
     // ---------------------------------------------------------------- stage 1a: the first half of the sum
-    logic [S_W-1:0] s1a[4];
+    logic signed [10:0] s1a[4];
     for (genvar i = 0; i < 4; i++) begin : g_l1
-        assign s1a[i] = r1_q[4*i] + r1_q[4*i+1] + r1_q[4*i+2] + r1_q[4*i+3];
+        assign s1a[i] = $signed({{2{r1_q[4*i][8]}}, r1_q[4*i]})
+                      + $signed({{2{r1_q[4*i+1][8]}}, r1_q[4*i+1]})
+                      + $signed({{2{r1_q[4*i+2][8]}}, r1_q[4*i+2]})
+                      + $signed({{2{r1_q[4*i+3][8]}}, r1_q[4*i+3]});
     end
 
     // ---------------------------------------------------------------- R1b: the middle of the tree
@@ -133,7 +136,7 @@ module lane
     // significands, the NaN flag and the valid bit. My first version crossed the sums alone and left the
     // exponent one cycle early, so the align used the wrong E. The vector gate showed it at the first block
     // whose answer is not zero.
-    logic [S_W-1:0] r1b_s[4] = '{default: '0};
+    logic signed [10:0] r1b_s[4] = '{default: '0};
     logic [4:0]     r1b_n = '0;
     logic [6:0]     r1b_y = '0;
     logic [3:0]     r1b_na = '0, r1b_nw = '0;
@@ -153,8 +156,12 @@ module lane
     end
 
     // ---------------------------------------------------------------- stage 1b: the second half
+    logic signed [11:0] p01, p23;
+    assign p01 = $signed({r1b_s[0][10], r1b_s[0]}) + $signed({r1b_s[1][10], r1b_s[1]});
+    assign p23 = $signed({r1b_s[2][10], r1b_s[2]}) + $signed({r1b_s[3][10], r1b_s[3]});
     s_t s1;
-    assign s1 = s_t'(r1b_s[0] + r1b_s[1] + r1b_s[2] + r1b_s[3] + S_W'(r1b_n));
+    assign s1 = $signed({p01[11], p01}) + $signed({p23[11], p23})
+              + $signed({8'd0, r1b_n});
 
     // ---------------------------------------------------------------- R2: after the block sum
     s_t         r2_s;
@@ -175,12 +182,19 @@ module lane
     end
 
     // ---------------------------------------------------------------- stage 2: the term
-    logic signed [U_W-1:0]    t2_u;
-    logic signed [TERM_W-1:0] t2;
-    term_mul #(.FMT(FMT)) u_tm (.s(r2_s), .n_w(r2_nw), .n_x(r2_na), .u(t2_u), .t(t2));
+    // UE6M2 significands are 4..7, so stage 1 reaches 8*S = 18,432 (16 signed bits)
+    // and stage 2 reaches 8*u = 129,024 (18 signed bits). UE5M3 keeps the package
+    // widths because its significands reach 15.
+    localparam int unsigned T1W = (FMT == SCALE_UE6M2) ? 16 : U_W;
+    localparam int unsigned T2W = (FMT == SCALE_UE6M2) ? 18 : TERM_W;
+    logic signed [T1W-1:0]    t2_u;
+    logic signed [T2W-1:0]    t2;
+    term_mul #(.FMT(FMT), .XW(T1W), .YW(T2W)) u_tm (.s(r2_s), .n_w(r2_nw), .n_x(r2_na), .u(t2_u), .t(t2));
 
     // ---------------------------------------------------------------- R3: after the term
-    logic signed [TERM_W-1:0] r3_t;
+    logic signed [T2W-1:0] r3_t;
+    logic signed [TERM_W-1:0] r3_t_ext;
+    assign r3_t_ext = r3_t;
     logic [6:0]               r3_y;
     logic                     r3_nan;
     logic                     r3_v = 1'b0;
@@ -195,15 +209,10 @@ module lane
     end
 
     // ---------------------------------------------------------------- stage 3: the alignment
-    logic signed [8:0]        e9;
-    logic signed [7:0]        e3;
     logic signed [ACC_W-1:0]  a3;
     logic                     a3_ovf;
 
-    assign e9 = $signed({2'b00, r3_y}) - p_exp;                     // negative when the term sits below the point
-    assign e3 = (e9 > 9'sd127) ? 8'sd127 : e9[7:0];                 // clamped so a wrong point cannot wrap
-
-    align_shift u_as (.t(r3_t), .e(e3), .a(a3), .ovf(a3_ovf));
+    align_shift u_as (.t(r3_t_ext), .y(r3_y), .p27(p27), .a(a3), .ovf(a3_ovf));
 
     // ---------------------------------------------------------------- R4: after the alignment
     logic signed [ACC_W-1:0] r4_a;

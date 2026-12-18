@@ -27,7 +27,12 @@ module ans_store
     parameter int unsigned NB    = 8,       // image blocks held
     parameter int unsigned NF    = 64,      // features held
     parameter int unsigned AW    = 6,       // position width, log2 of NF
-    parameter int unsigned BAW   = 3        // block width, log2 of NB
+    parameter int unsigned BAW   = 3,        // block width, log2 of NB
+    // A ZERO-MEMORY INSTANCE keeps the same handshake, ready and valid timing but stores nothing and reads
+    // zero. The training top uses it while the rotation's dz output has no consumer in the chip: the memory
+    // was trimmed at the end of synthesis, but only AFTER the preliminary block-RAM report counted its eleven
+    // RAMB36 tiles and pushed real memories (four grad_window images and the store mask) into distributed RAM.
+    parameter bit          ZERO_MEM = 1'b0
 )(
     input  logic                 clk,
     input  logic                 clr,
@@ -60,7 +65,6 @@ module ans_store
     localparam int unsigned DEPTH = NB * NF;
     localparam int unsigned IW    = BAW + AW;
 
-    logic [WW-1:0] mem [0:DEPTH-1];
     logic [WW-1:0] rd_q;
 
     // THE WRITE IS SERIALISED: four lanes, one read-modify-write per clock, four clocks per take.
@@ -93,8 +97,17 @@ module ans_store
         ins[int'(k) * W +: W] = v;
     endfunction
 
+    logic [WW-1:0] mem [0:DEPTH-1];
     always_ff @(posedge clk) begin
-        rd_q <= mem[raddr];
+        if (ZERO_MEM) begin
+            rd_q <= '0;
+        end else begin
+            rd_q <= mem[raddr];
+            if (!clr && wr_busy) mem[waddr] <= ins(rd_q, img_q, vsel);
+        end
+    end
+
+    always_ff @(posedge clk) begin
         if (clr) begin
             cnt_q   <= '0;
             wr_busy <= 1'b0;
@@ -104,8 +117,6 @@ module ans_store
             f0_q    <= '0;
             for (int l = 0; l < LANES; l++) vq[l] <= '0;
         end else if (wr_busy) begin
-            // rd_q holds the word for this lane, read on the clock the lane was presented
-            mem[waddr] <= ins(rd_q, img_q, vsel);
             if (lane_q == 2'(LANES - 1)) begin
                 wr_busy <= 1'b0;
                 cnt_q   <= cnt_q + 32'(LANES);

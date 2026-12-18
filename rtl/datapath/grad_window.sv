@@ -74,16 +74,23 @@ module grad_window
     assign row_addr = IW'(tr_blk_q) * IW'(N) + IW'(tr_i);
     assign raddr    = tr_busy ? row_addr : col_addr;
 
-    // SIXTEEN IMAGE MEMORIES. Each one is a forty-bit simple dual-port RAM: one write address and one read
-    // address. The read data is registered inside the same always_ff so Vivado infers block RAM.
+    // SIXTEEN IMAGE MEMORIES. Each one is a simple dual-port RAM: one write address and one read address.
+    // The read data is registered inside the same always_ff so Vivado infers block RAM.
+    //
+    // KEEP THE FULL FORTY BITS IN BLOCK RAM. Splitting off the low four bits to distributed RAM (to map each image
+    // into one RAMB18) added 768 LUT of distributed memory plus logic and cost more LUT than the device can spare at
+    // LANES=64. The explicit attribute keeps all sixteen 512 x 40 memories in RAMB36 tiles instead of letting the
+    // synthesiser spill four of them to distributed RAM.
     logic signed [DW-1:0] rdata [16];
     generate
         for (genvar g = 0; g < 16; g++) begin : g_img
-            logic [DW-1:0] mem [0:NWORD-1];
+            (* ram_style = "block" *) logic [DW-1:0] mem [0:NWORD-1];
+            logic [DW-1:0] r_q;
             always_ff @(posedge clk) begin
-                if (wr_en && (wr_img == 4'(g))) mem[wr_addr] <= DW'(wr_val);
-                rdata[g] <= $signed(mem[raddr]);
+                if (wr_en && (wr_img == 4'(g))) mem[wr_addr] <= wr_val;
+                r_q <= mem[raddr];
             end
+            assign rdata[g] = $signed(r_q);
         end
     endgenerate
 

@@ -176,7 +176,9 @@ module pack_unpack3
                         em_q <= em_q + 2'd1;
                     end
                 end
-                if ((groups_left_q == 32'd0) && (full_q == 2'b00) && (out_q == total_q)) begin
+                // All groups have arrived and both slots are empty, so every record has left.
+                // out_q and total_q stay for the bench outputs, but they are not in the done path.
+                if ((groups_left_q == 32'd0) && (full_q == 2'b00)) begin
                     active_q <= 1'b0;
                     done_q   <= 1'b1;
                 end
