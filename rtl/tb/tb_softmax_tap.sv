@@ -125,7 +125,7 @@ module tb_softmax_tap;
             beat++;
         end
         t = 0;
-        while ((done !== 1'b1) && (t < 500)) begin
+        while ((done !== 1'b1) && (t < 4000)) begin
             @(negedge clk);
             t++;
         end

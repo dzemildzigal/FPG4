@@ -80,7 +80,7 @@ module tb_softmax_row;
         @(negedge clk);
         start = 1'b0;
         t = 0;
-        while ((done !== 1'b1) && (t < 400)) begin
+        while ((done !== 1'b1) && (t < 4000)) begin
             @(negedge clk);
             t++;
         end
@@ -157,7 +157,7 @@ module tb_softmax_row;
         @(negedge clk);
         start = 1'b0;
         t = 0;
-        while ((done !== 1'b1) && (t < 400)) begin
+        while ((done !== 1'b1) && (t < 4000)) begin
             @(negedge clk);
             t++;
         end

@@ -70,7 +70,7 @@ module softmax_row
     localparam logic [31:0] LN2_Q24   = 32'd11629080;   // ln(2) in Q24, the reference's constant
 
     // ------------------------------------------------------------------ control
-    typedef enum logic [3:0] {S_IDLE, S_K, S_KD, S_KM, S_KS, S_EXP, S_DRAIN, S_DIV, S_DZ, S_LOSS, S_DONE} st_e;
+    typedef enum logic [3:0] {S_IDLE, S_K, S_KD, S_KM, S_KS, S_EXP, S_DRAIN, S_DL, S_DIV, S_DZ, S_LOSS, S_DONE} st_e;
     st_e st;
     int  c;                                    // the class counter, one of these per stage
 
@@ -85,7 +85,7 @@ module softmax_row
     logic [55:0]       loss_calc;             // the difference times ln 2
     logic [31:0]       loss_q, loss_sum_q_hi;
     logic [63:0]       loss_sum_q;
-    logic [NUM_W-1:0]  num_q[N];
+    logic [30:0]       e_q[N];
     logic              dead_q, tiny_q;
 
     // ------------------------------------------------------------------ step 1 and 2: the maximum, then k
@@ -190,15 +190,16 @@ module softmax_row
         end
     end
 
-    // ------------------------------------------------------------------ step 3b: sixteen dividers, 65 clocks
-    // THE SAME RESTORING DIVISION AS `div_seq`, ONE PER CLASS, SHARING THE DENOMINATOR. They compute
-    // `floor((e << 30) / s)` exactly, with the residual kept in one extra bit so the compare cannot overflow.
-    logic [M_W-1:0]  r[N];
-    logic [M_W-1:0]  rs[N];
-    logic [NUM_W-1:0] dq[N];
-    logic [NUM_W-1:0] qq[N];
-    logic [M_W-1:0]  den_ext, den_q;
-    logic [M_W:0]    df[N];
+    // ------------------------------------------------------------------ step 3b: one restoring divider, one class at a time
+    // THE DIVISION IS SERIALISED ACROSS THE CLASSES. One 37 bit subtractor and one 66 bit quotient replace sixteen
+    // copies of both. The row is host-paced in training, so the extra 16*66 = 1056 clocks cost nothing measurable.
+    logic [M_W-1:0]   r_s;
+    logic [M_W-1:0]   rs_s;
+    logic [NUM_W-1:0] dq_s;
+    logic [NUM_W-1:0] qq_s;
+    logic [M_W-1:0]   den_ext, den_q;
+    logic [M_W:0]     df_s;
+    logic [6:0]       dcnt;
 
     // THE DEAD ROW SUBSTITUTES A DIVISOR OF ONE, which is what the reference does (`s_safe`). Without it a row whose
     // sum is zero divides zero by zero, and a restoring divider answers an all ones quotient for that: every
@@ -206,17 +207,9 @@ module softmax_row
     // rather than zeroing it, so the RTL does the same and reports the row instead of hiding it.
     assign den_ext = (s_q == '0) ? M_W'(1) : M_W'(s_q);
 
-    genvar gi;
-    generate
-        for (gi = 0; gi < N; gi++) begin : g_div
-            assign rs[gi] = {r[gi][M_W-2:0], dq[gi][NUM_W-1]};
-            // ONE SUBTRACTOR, NOT A COMPARE AND A SUBTRACTOR. Restoring division asks whether the residual is at least
-            // the divisor, then subtracts it. The subtract answers both questions: the borrow out of one extra bit IS
-            // the compare, and the difference is the new residual. Two thirty seven bit chains in series become one,
-            // and the out of context synthesis had that pairof chains at 9.18 ns from the row sum to the residual.
-            assign df[gi] = {1'b0, rs[gi]} - {1'b0, den_q};
-        end
-    endgenerate
+    assign rs_s = {r_s[M_W-2:0], dq_s[NUM_W-1]};
+    // ONE SUBTRACTOR, NOT A COMPARE AND A SUBTRACTOR. The borrow out of one extra bit IS the compare.
+    assign df_s = {1'b0, rs_s} - {1'b0, den_q};
 
     // ------------------------------------------------------------------ step 4: p and dz
     logic [Q:0] p_w;
@@ -227,15 +220,8 @@ module softmax_row
     logic signed [Q+1:0] p_dz;
 
     always_comb begin
-        // THE QUOTIENT IS READ FROM THE DIVIDER'S OWN REGISTER, low bits first. An intermediate `quot` array existed
-        // here and was never driven by anything: the whole row came out as zero probabilities and a gradient of
-        // `-onehot`, which looks like a rounding fault and was an undriven array.
-        p_w  = qq[c][Q:0];
-        // THE SUBTRACT IS THIRTY TWO BITS AND SIGNED. `p - onehot` is negative at the true class and zero or positive
-        // everywhere else, so a thirty one bit subtract wraps and then a shift of the wrapped value is not a floor of
-        // the true difference. The first version did exactly that and every gradient came out as `p >> shift` with the
-        // onehot subtract missing, on the one entry that carries the whole loss.
-        p_dz = $signed({1'b0, qq[c][Q:0]});
+        p_w  = qq_s[Q:0];
+        p_dz = $signed({1'b0, qq_s[Q:0]});
         if (c == int'(target_q)) p_dz = p_dz - $signed(32'(1 << Q));
         // dz = (p - onehot) >> batch_shift, an ARITHMETIC shift, which floors exactly as the reference's `//` does:
         // for the true class the difference is zero or negative, and Python floors a negative quotient downwards.
@@ -293,12 +279,14 @@ module softmax_row
             c  <= 0;
             for (int i = 0; i < N; i++) begin
                 z_q[i] <= '0;
-                dq[i] <= '0;
-                qq[i] <= '0;
-                r[i]  <= '0;
                 p[i]  <= '0;
                 dz[i] <= '0;
             end
+            r_s <= '0;
+            dq_s <= '0;
+            qq_s <= '0;
+            den_q <= '1;
+            dcnt <= '0;
             s_q <= '0;
             target_q <= '0;
             frac_q <= '0;
@@ -405,44 +393,35 @@ module softmax_row
                 S_DRAIN: begin
                     if (v7 && (cls7 == 4'(N - 1))) begin
                         c  <= 0;
-                        st <= S_DIV;
+                        st <= S_DL;
                     end
                 end
-                // 65 CLOCKS. The divisor is the finished sum, so this stage cannot start before the last exponential.
+                // ONE CLASS LOADED, THEN 66 STEP CLOCKS. The divisor is the finished sum, so this stage cannot start
+                // before the last exponential.
+                S_DL: begin
+                    dq_s  <= NUM_W'(S_W'(e_q[c])) << 30;
+                    qq_s  <= '0;
+                    r_s   <= '0;
+                    den_q <= den_ext;
+                    dcnt  <= '0;
+                    st    <= S_DIV;
+                end
                 S_DIV: begin
-                    if (c == 0) begin
-                        // THE LOAD IS THE FIRST STEP AND NOT A SEPARATE ONE. The residual starts at zero, the dividend
-                        // at `e << 30`, and the first bit comes in on the same clock, so the walk is 65 steps rather
-                        // than 66 and the counter never has to agree with two numbers at once.
-                        for (int i = 0; i < N; i++) begin
-                            dq[i] <= num_q[i];
-                            qq[i] <= '0;
-                            r[i]  <= '0;
-                        end
-                        den_q <= den_ext;
-                        c <= 1;
+                    if (df_s[M_W]) begin
+                        r_s  <= rs_s;
+                        qq_s <= {qq_s[NUM_W-2:0], 1'b0};
                     end else begin
-                        for (int i = 0; i < N; i++) begin
-                            // The borrow is the top bit of the wider difference: one means the residual was below the
-                            // divisor.
-                            if (df[i][M_W]) begin
-                                r[i]  <= rs[i];
-                                qq[i] <= {qq[i][NUM_W-2:0], 1'b0};
-                            end else begin
-                                r[i]  <= df[i][M_W-1:0];
-                                qq[i] <= {qq[i][NUM_W-2:0], 1'b1};
-                            end
-                            dq[i] <= {dq[i][NUM_W-2:0], 1'b0};
-                        end
-                        if (c == NUM_W) begin
-                            c <= 0;
-                            st <= S_DZ;
-                        end else begin
-                            c <= c + 1;
-                        end
+                        r_s  <= df_s[M_W-1:0];
+                        qq_s <= {qq_s[NUM_W-2:0], 1'b1};
+                    end
+                    dq_s <= {dq_s[NUM_W-2:0], 1'b0};
+                    if (dcnt == 7'(NUM_W - 1)) begin
+                        st <= S_DZ;
+                    end else begin
+                        dcnt <= dcnt + 7'd1;
                     end
                 end
-                // N CLOCKS: the probability, the onehot subtract and the batch divide, one class per clock.
+                // ONE CLOCK PER CLASS: store the probability and gradient, then load the next class.
                 S_DZ: begin
                     p[c]  <= p_w;
                     dz[c] <= dz_w;
@@ -450,7 +429,8 @@ module softmax_row
                         c  <= 0;
                         st <= S_LOSS;
                     end else begin
-                        c <= c + 1;
+                        c  <= c + 1;
+                        st <= S_DL;
                     end
                 end
                 // THREE CLOCKS FOR THE LOSS: the logarithm of the row sum, the logarithm of the true class's
@@ -539,11 +519,10 @@ module softmax_row
     // the first step of the division, where the residual compare already carries a 65 bit subtract.
     always_ff @(posedge clk) begin
         if (clr) begin
-            for (int i = 0; i < N; i++) num_q[i] <= '0;
+            for (int i = 0; i < N; i++) e_q[i] <= '0;
         end else if (v7) begin
-            // THE CLASS THAT ARRIVES ON THIS CLOCK IS WRITTEN HERE, and the ones before it are already in `e_q`, so the
-            // dividend of class `i` is `e_q[i] << 30` read one clock after its exponential landed.
-            num_q[cls7] <= NUM_W'(S_W'(e7)) << 30;
+            // THE CLASS THAT ARRIVES ON THIS CLOCK IS WRITTEN HERE.
+            e_q[cls7] <= e7;
         end
     end
 

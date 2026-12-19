@@ -48,10 +48,10 @@ The full step runs this sequence on the board:
 
 1. **Serialized optimizer.** `opt_serial.sv` computes one of the 16 elements per pass over one shared selected arithmetic path. It keeps the shipped order and clips and counters. The parallel `opt_seq` measured 428,639 LUT; the serialized path fits the device.
 2. **Rotating element arrays.** Every element array read uses index 0 and shifts down by one after each element. This removes the 16-to-1 read muxes that failed timing. The out-of-context path fell from 9.696 ns to 8.229 ns.
-3. **Iterative 48-bit shift inside `softmax_tap`.** `shift_seq48.sv` replaces the combinational rounded shift. Softmax latency is 249 clocks average and 273 worst per row.
+3. **Iterative 48-bit shift inside `softmax_tap`.** `shift_seq48.sv` replaces the combinational rounded shift.
 4. **Host staging register file.** `train_aux.sv` and `softmax_aux.sv` add the training window at `0x330` to `0x3A4`. The host moves records and softmax rows through the existing AXI-Lite path.
 5. **Fixed `softmax_row`.** `k_q` had two drivers: a combinational assignment and a reset assignment. Simulation used the combinational value; Vivado used the reset value and tied `k_q` to zero. Removing the reset assignment fixed the row.
-6. **Serialized maximum and `k`, pipelined exponential, split multiply.** The first fixed row computed sixteen 72-bit constant multiplies in one clock. The row now walks the maximum and `k` one class per clock, uses a seven-stage exponential pipeline with the exact `exp2_neg` arithmetic, and splits the 33×8 multiply into two 33×4 multiplies and an add.
+6. **Serialized maximum and `k`, pipelined exponential, split multiply, one divider.** The first fixed row computed sixteen 72-bit constant multiplies in one clock. The row now walks the maximum and `k` one class per clock, uses a seven-stage exponential pipeline with the exact `exp2_neg` arithmetic, splits the 33×8 multiply into two 33×4 multiplies and an add, and uses one restoring divider for all classes. Softmax latency is 852 clocks average and 876 worst per row. The block size is 4,336 LUT after this change.
 
 ## What the 64-lane inference build changed
 
