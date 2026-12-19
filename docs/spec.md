@@ -126,7 +126,7 @@ Optimizer state:
 
 ## 9. Known limits
 
-- The full board training loop is not wired yet. The LANES=64 host-window training fixture passes on the board.
+- The full training step is exact on the LANES=4 board build (1660 checks). The LANES=64 training integration is not built yet.
 - Streaming training stage 2 is not finished. The wide training path currently uses a host-window fallback.
 - The model compiler and non-MLP architectures are not built.
-- The current build has +0.189 ns worst slack at 100 MHz. A 125 MHz push needs area and memory cuts first.
+- The 64-lane inference build has +0.062 ns worst slack at 100 MHz. The LANES=4 training build has +0.120 ns slack. A 125 MHz push needs area and memory cuts first.

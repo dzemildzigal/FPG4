@@ -3,15 +3,16 @@
 FPG4 is a 4-bit floating-point format and an FPGA engine that computes with it.
 The engine runs inference and training with block-scaled FP4 numbers. The datapath uses logic only, with 0 DSP blocks.
 
-Board: PYNQ-Z2 (Zynq XC7Z020), 100 MHz. Current bitstream: `build_l64v` (2026-12-18).
+Board: PYNQ-Z2 (Zynq XC7Z020), 100 MHz. Best 64-lane inference bitstream: `build_l64v` (2026-12-18). Current board training bring-up bitstream: LANES=4, md5 `23427cc2f1b72e4881461a628e5009fa` (2026-12-19).
 
 ## Current result
 
-- **Inference:** 120,000 of 120,000 logits exact on the full MNIST test set, 96.73 % accuracy. Wall time is 0.562 s for 10,000 images. The chip spends 70.55 µs per 16-image batch.
-- **Training test:** one two-layer training step returns 24 of 24 gradient record words exact on the board.
-- **Build:** +0.062 ns worst slack at 100 MHz, 50,191 LUT (94.34 %), 38,740 flip-flops, 138 BRAM tiles, 0 DSP.
+- **Inference, LANES=64:** 120,000 of 120,000 logits exact on the full MNIST test set, 96.73 % accuracy. Wall time is 0.562 s for 10,000 images. The chip spends 70.55 µs per 16-image batch.
+- **Inference build, LANES=64:** +0.062 ns worst slack at 100 MHz, 50,191 LUT (94.34 %), 38,740 flip-flops, 138 BRAM tiles, 0 DSP.
+- **Training, LANES=4 board build:** one full two-layer training step is exact: 1660 checks, 8 window requests, 2048 values, 768 dW words, 0.17 s. Optimizer and softmax staging pass their board checks.
+- **Training bring-up build, LANES=4:** +0.120 ns worst slack, 41,560 LUT (78.12 %), 46,252 flip-flops, 78 BRAM tiles, 0 DSP.
 - **Weight load:** the loader runs at 1.738 GB/s in the full run. The whole inference run moves weights at 0.465 GB/s because read-out, encoder, and load do not fully overlap yet.
-- **Still open:** the full board training loop, streaming training stage 2, the 2.1 GB/s end-to-end target, encoder speed, a model compiler, convolution/recurrent/attention blocks, and 125 MHz work.
+- **Still open:** put the training blocks into the LANES=64 build, streaming training stage 2, MNIST training from scratch, the 2.1 GB/s end-to-end target, encoder speed, a model compiler, convolution/recurrent/attention blocks, and 125 MHz work.
 
 See `docs/README.md` for the document map.
 
@@ -51,9 +52,11 @@ On the PYNQ board, copy `fwd.bit`, `fwd.hwh`, the fixture files, and the board s
 Run as root because the board needs `/dev/mem` and the XRT setup:
 
 ```
-sudo -i bash -c 'cd /home/xilinx/fpg4 && python3 -u profile_run.py 16 160 64'
-sudo -i bash -c 'cd /home/xilinx/fpg4 && python3 -u stream_run.py 16 10000 64'
-sudo -i bash -c 'cd /home/xilinx/fpg4 && python3 -u tr_run.py'
+sudo env XILINX_XRT=/usr /usr/local/share/pynq-venv/bin/python3 -u profile_run.py 16 160 64
+sudo env XILINX_XRT=/usr /usr/local/share/pynq-venv/bin/python3 -u stream_run.py 16 10000 64
+sudo env XILINX_XRT=/usr /usr/local/share/pynq-venv/bin/python3 -u tr_run.py
+sudo env XILINX_XRT=/usr /usr/local/share/pynq-venv/bin/python3 -u aux_run.py
+sudo env XILINX_XRT=/usr /usr/local/share/pynq-venv/bin/python3 -u tr_full.py
 ```
 
 ## Rules

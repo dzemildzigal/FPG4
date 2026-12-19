@@ -70,7 +70,7 @@ module softmax_row
     localparam logic [31:0] LN2_Q24   = 32'd11629080;   // ln(2) in Q24, the reference's constant
 
     // ------------------------------------------------------------------ control
-    typedef enum logic [2:0] {S_IDLE, S_K, S_EXP, S_DIV, S_DZ, S_LOSS, S_DONE} st_e;
+    typedef enum logic [3:0] {S_IDLE, S_K, S_KD, S_KM, S_KS, S_EXP, S_DRAIN, S_DIV, S_DZ, S_LOSS, S_DONE} st_e;
     st_e st;
     int  c;                                    // the class counter, one of these per stage
 
@@ -89,34 +89,106 @@ module softmax_row
     logic              dead_q, tiny_q;
 
     // ------------------------------------------------------------------ step 1 and 2: the maximum, then k
-    logic signed [ZW-1:0] maxz;
+    // ONE ELEMENT PER CLOCK. The first version computed the maximum and sixteen constant multiplies in one clock:
+    // the 72 bit multipliers were sixteen copies of a shift-add tree and added about eight thousand LUTs. The row is
+    // not on the critical path (203 clocks before this, behind the engine's 200 clocks per image), so the maximum
+    // walks the row with one comparator and k walks it with one multiplier, three clocks per class.
+    logic signed [ZW-1:0] max_q;
+    logic [ZW-1:0]        d_q;
+    logic [64:0]          prod_q;
+    logic [64:0]          k_raw;
+    logic [K_W-1:0]       k_val;
     always_comb begin
-        maxz = z_q[0];
-        for (int i = 1; i < N; i++) if (z_q[i] > maxz) maxz = z_q[i];
+        k_raw = prod_q >> frac_q;
+        if (k_raw > 65'd4194304) k_val = K_W'(1 << 22);
+        else                     k_val = K_W'(k_raw);
     end
 
-    // d = max - z, non negative. The product is taken in 64 bits because the spread can reach the full logit range,
-    // and the result is SATURATED rather than truncated: any count above 32 octaves gives an exponential of zero, so
-    // a saturated count only has to be above that, and `1 << 22` is 64 octaves.
-    // SEVENTY TWO BITS, because a spread of 2^47 times 94548 passes 2^64 and a wrapped product would hand the
-    // exponential a small count where the truth is a huge one. The count is then saturated at 64 octaves, which is
-    // twice the limit, so every saturated count gives an exponential of exactly zero.
-    logic [71:0] d, prod72;
-    logic [K_W-1:0] k_sat;
+    // ------------------------------------------------------------------ step 3a: the exponentials, pipelined
+    // THE SAME ARITHMETIC AS `exp2_neg`, CUT INTO SIX PIPELINE STAGES. The combinational unit measured 26.5 ns on
+    // the board (the 33 by 8 multiply and the 62 bit shift in series), so the row feeds one class per clock into a
+    // pipeline that holds the same widths and the same signed shifts, and collects the answer four clocks later.
+    // The output pipeline preserves class order, so the row sum, the true class exponential and `num_q` still land
+    // in the same values; only the latency changes.
+    logic [31:0] k1;
+    logic [3:0]  cls1, cls2, cls3, cls4, cls5, cls6, cls7;
+    logic        v1, v2, v3, v4, v5, v6, v7;
+    logic [30:0] t0_2, t1_2, t0_3, t0_4, t0_5, interp6, e7;
+    logic [7:0]  w2, w3;
+    logic [15:0] whole2, whole3, whole4, whole5, whole6;
+    logic signed [32:0] diff3;
+    logic signed [41:0] lo4, hi4, prod5;
+    logic [30:0] rom0, rom1;
+    exp2_rom u_exp_lo (.i({1'b0, k1[15:8]}),        .q(rom0));
+    exp2_rom u_exp_hi (.i({1'b0, k1[15:8]} + 9'd1), .q(rom1));
+    logic signed [32:0] interp_s5_w;
+    logic [30:0] interp_w5;
+    logic [61:0] shifted_w6;
     always_comb begin
-        for (int i = 0; i < N; i++) begin
-            d = 72'(maxz) - 72'(z_q[i]);
-            prod72 = (d * 72'(LOG2E_Q16)) >> 72'(frac_q);
-            k_sat  = (prod72 > 72'(72'd1 << 22)) ? K_W'(1 << 22) : K_W'(prod72);
-            k_q[i] = k_sat;
+        interp_s5_w = prod5 >>> 8;
+        interp_w5   = t0_5 + interp_s5_w[30:0];
+        shifted_w6  = {31'd0, interp6} >> whole6[5:0];
+    end
+
+    always_ff @(posedge clk) begin
+        if (clr) begin
+            k1 <= '0; cls1 <= '0; cls2 <= '0; cls3 <= '0; cls4 <= '0; cls5 <= '0; cls6 <= '0; cls7 <= '0;
+            v1 <= 1'b0; v2 <= 1'b0; v3 <= 1'b0; v4 <= 1'b0; v5 <= 1'b0; v6 <= 1'b0; v7 <= 1'b0;
+            t0_2 <= '0; t1_2 <= '0; t0_3 <= '0; t0_4 <= '0; t0_5 <= '0; interp6 <= '0; e7 <= '0;
+            w2 <= '0; w3 <= '0; whole2 <= '0; whole3 <= '0; whole4 <= '0; whole5 <= '0; whole6 <= '0;
+            diff3 <= '0; lo4 <= '0; hi4 <= '0; prod5 <= '0;
+        end else begin
+            v1 <= (st == S_EXP);
+            if (st == S_EXP) begin
+                k1   <= k_q[c];
+                cls1 <= 4'(c);
+            end
+            v2 <= v1;
+            if (v1) begin
+                t0_2   <= rom0;
+                t1_2   <= rom1;
+                w2     <= k1[7:0];
+                whole2 <= k1[31:16];
+                cls2   <= cls1;
+            end
+            v3 <= v2;
+            if (v2) begin
+                diff3  <= $signed({1'b0, t1_2}) - $signed({1'b0, t0_2});
+                t0_3   <= t0_2;
+                w3     <= w2;
+                whole3 <= whole2;
+                cls3   <= cls2;
+            end
+            v4 <= v3;
+            if (v3) begin
+                // THE MULTIPLY IS TWO 4 BIT MULTIPLIERS IN PARALLEL. One 33 by 8 multiply measured 9.835 ns on the
+                // board; each half now runs in one clock and the 42 bit add joins them in the next.
+                lo4    <= diff3 * $signed({1'b0, w3[3:0]});
+                hi4    <= diff3 * $signed({1'b0, w3[7:4]});
+                t0_4   <= t0_3;
+                whole4 <= whole3;
+                cls4   <= cls3;
+            end
+            v5 <= v4;
+            if (v4) begin
+                prod5  <= lo4 + (hi4 <<< 4);
+                t0_5   <= t0_4;
+                whole5 <= whole4;
+                cls5   <= cls4;
+            end
+            v6 <= v5;
+            if (v5) begin
+                interp6 <= interp_w5;
+                whole6  <= whole5;
+                cls6    <= cls5;
+            end
+            v7 <= v6;
+            if (v6) begin
+                e7   <= (whole6 > 16'd32) ? 31'd0 : shifted_w6[30:0];
+                cls7 <= cls6;
+            end
         end
     end
-
-    // ------------------------------------------------------------------ step 3a: the exponentials, one per clock
-    logic [K_W-1:0] k_sel;
-    logic [Q:0]     e_sel;
-    assign k_sel = k_q[c];
-    exp2_neg u_exp (.k(k_sel), .e(e_sel));
 
     // ------------------------------------------------------------------ step 3b: sixteen dividers, 65 clocks
     // THE SAME RESTORING DIVISION AS `div_seq`, ONE PER CLASS, SHARING THE DENOMINATOR. They compute
@@ -221,7 +293,6 @@ module softmax_row
             c  <= 0;
             for (int i = 0; i < N; i++) begin
                 z_q[i] <= '0;
-                k_q[i] <= '0;
                 dq[i] <= '0;
                 qq[i] <= '0;
                 r[i]  <= '0;
@@ -234,6 +305,10 @@ module softmax_row
             batch_shift_q <= '0;
             // `num_q`, `dead_q` AND `tiny_q` ARE CLEARED IN THEIR OWN BLOCKS AND NOT HERE. Two blocks driving one
             // signal is fault 38, and the check found three of them in this file: the clear here plus the clear there.
+            max_q <= '0;
+            d_q <= '0;
+            prod_q <= '0;
+            for (int i = 0; i < N; i++) k_q[i] <= '0;
             busy <= 1'b0;
             done <= 1'b0;
             dead <= 1'b0;
@@ -258,6 +333,12 @@ module softmax_row
             loss_sum_q <= '0;
         end else begin
             done <= 1'b0;
+            // ONE EXPONENTIAL ARRIVES FROM THE PIPELINE EACH CLOCK, IN CLASS ORDER. The sum and the true class
+            // exponential accumulate here, beside the state machine, and the two flags and num_q collect below.
+            if (v7) begin
+                s_q <= s_q + S_W'(e7);
+                if (cls7 == target_q[3:0]) e_tgt_q <= S_W'(e7);
+            end
             case (st)
                 // A ROW IS ACCEPTED IN `S_IDLE` AND IN `S_DONE`. The second one removes the bubble between rows: a
                 // caller that sees `done` and offers the next row on the very next clock finds the machine in
@@ -276,26 +357,55 @@ module softmax_row
                         st <= S_IDLE;
                     end
                 end
-                // ONE CLOCK: the maximum and the thirty two counts land in registers here, so the multiplier and the
-                // compare of this stage are not in the path of anything below it.
+                // N CLOCKS: one signed compare per class, the running maximum lives in `max_q`.
                 S_K: begin
-                    c  <= 0;
-                    s_q <= '0;
-                    st <= S_EXP;
+                    if (c == 0) begin
+                        max_q <= z_q[0];
+                        if (N == 1) begin c <= 0; st <= S_KD; end
+                        else c <= 1;
+                    end else begin
+                        if (z_q[c] > max_q) max_q <= z_q[c];
+                        if (c == N - 1) begin c <= 0; st <= S_KD; end
+                        else c <= c + 1;
+                    end
                 end
-                // N CLOCKS, ONE CLASS PER CLOCK, through one exponential unit. The sum accumulates here and the
-                // dividend of each class is written by the block below, so nothing is computed twice.
-                S_EXP: begin
-                    s_q <= s_q + S_W'(e_sel);
-                    // THE TRUE CLASS'S EXPONENTIAL, kept because the loss needs its logarithm. The reference takes
-                    // `max(e[target], 1)`, so a zero becomes one and the log stays finite, and the same substitution is
-                    // made at the logarithm's input.
-                    if (c == int'(target_q)) e_tgt_q <= S_W'(e_sel);
+                // THREE CLOCKS PER CLASS: subtract, constant multiply, shift and saturate. The registers break every
+                // wide arithmetic path so the row logic fits the 8 ns clock without a long combinational multiplier
+                // beside the divider.
+                S_KD: begin
+                    d_q <= $unsigned(max_q) - $unsigned(z_q[c]);
+                    st  <= S_KM;
+                end
+                S_KM: begin
+                    prod_q <= 65'(d_q) * 65'd94548;
+                    st     <= S_KS;
+                end
+                S_KS: begin
+                    k_q[c] <= k_val;
                     if (c == N - 1) begin
-                        c <= 0;
-                        st <= S_DIV;
+                        c   <= 0;
+                        s_q <= '0;
+                        st  <= S_EXP;
+                    end else begin
+                        c  <= c + 1;
+                        st <= S_KD;
+                    end
+                end
+                // N CLOCKS: one class per clock feeds the exponential pipeline.
+                S_EXP: begin
+                    if (c == N - 1) begin
+                        c  <= 0;
+                        st <= S_DRAIN;
                     end else begin
                         c <= c + 1;
+                    end
+                end
+                // WAIT FOR THE PIPELINE TO DELIVER THE LAST CLASS. The sum, `num_q` and the flags finish on the
+                // edge that sees the last `v6`, so S_DIV starts with every dividend and the divisor complete.
+                S_DRAIN: begin
+                    if (v7 && (cls7 == 4'(N - 1))) begin
+                        c  <= 0;
+                        st <= S_DIV;
                     end
                 end
                 // 65 CLOCKS. The divisor is the finished sum, so this stage cannot start before the last exponential.
@@ -416,12 +526,12 @@ module softmax_row
         if (clr) begin
             dead_q <= 1'b0;
             tiny_q <= 1'b0;
-        end else if (st == S_EXP) begin
+        end else if (v7) begin
             // THE TRUE CLASS IS NOT THE LAST CLASS. The first version tested `e == 0` only on the final clock of the row,
             // which asks about the highest numbered class and not about the target. The bench caught it on the rows
             // whose true class is the only one that underflows.
-            if (c == int'(target_q)) tiny_q <= (e_sel == '0);
-            if (c == N - 1)          dead_q <= ((s_q + S_W'(e_sel)) == '0);
+            if (cls7 == target_q[3:0]) tiny_q <= (e7 == '0);
+            if (cls7 == 4'(N - 1))     dead_q <= ((s_q + S_W'(e7)) == '0);
         end
     end
 
@@ -430,10 +540,10 @@ module softmax_row
     always_ff @(posedge clk) begin
         if (clr) begin
             for (int i = 0; i < N; i++) num_q[i] <= '0;
-        end else if (st == S_EXP) begin
+        end else if (v7) begin
             // THE CLASS THAT ARRIVES ON THIS CLOCK IS WRITTEN HERE, and the ones before it are already in `e_q`, so the
             // dividend of class `i` is `e_q[i] << 30` read one clock after its exponential landed.
-            num_q[c] <= NUM_W'(S_W'(e_sel)) << 30;
+            num_q[cls7] <= NUM_W'(S_W'(e7)) << 30;
         end
     end
 

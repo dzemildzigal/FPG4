@@ -37,19 +37,24 @@ The batch window holds 16 images so a tile can be filled before a record is comp
 
 | Block | Status |
 |-|-|
-| Softmax and `dZ` | `softmax_row`, `softmax_tap`: benches pass |
+| Softmax and `dZ` | `softmax_row`, `softmax_tap`: benches pass; 16-class rows exact on the board through `softmax_aux` |
 | Tile encode and re-encode | `tile_encode`, `tile_reencode`: benches pass |
 | Gradient writer | `grad_rec`, `rec_axi_wr`: benches pass; records land in DDR |
 | Backward stage sequencer | `stage_seq`, `train_step`, `train_top`: benches pass |
-| Optimizer | `opt_engine`, `optim_loop`, `opt_seq`: benches pass |
-| Board fixture | `build_l64t`: 24 of 24 gradient record words exact on the board |
+| Optimizer | `opt_serial` with rotating element arrays: benches pass; 24 record blocks exact on the board |
+| Full step, LANES=4 board build | `aux_run.py`: 888 optimizer checks and 180 softmax checks exact; `tr_full.py`: 1660 checks exact, 8 window requests, 2048 values, 768 dW words, 0.17 s |
+| LANES=64 training fixture | `build_l64t`: 24 of 24 gradient record words exact on the board |
+
+The LANES=4 training bring-up bitstream has md5 `23427cc2f1b72e4881461a628e5009fa`. It uses 41,560 LUT (78.12 %), 46,252 flip-flops, 78 BRAM tiles, 0 DSP, and meets timing at 100 MHz with +0.120 ns slack.
 
 ## What is still open
 
-- The full board training loop is not wired. Softmax and optimizer blocks work on their own and are not connected into one board pass yet.
+- The LANES=64 inference build (`build_l64v`) does not contain the serialized optimizer and softmax staging yet. Add those blocks to the LANES=64 build and close placement and timing.
 - The LANES=64 training fixture uses a host-window fallback. The streaming training stage-2 path still needs fabric decode, tile re-encode for `dA`, and removal of the full training tile store.
 - The host driver that trains MNIST from scratch on the board is not written.
 
 ## Current bottleneck and next work
 
-At 64 lanes the read-out runs four shared 48-bit paths over `LANES/4` clocks and sends four lanes per clock. Over 10 profile batches, total busy time is 70,639 clocks (7,064 per batch). Read-out busy time is 38,400 clocks total, and 16,840 of those clocks are stalls where the read-out waits for the encoder. The next step is to finish one whole training step on the board.
+At 64 lanes the read-out runs four shared 48-bit paths over `LANES/4` clocks and sends four lanes per clock. Over 10 profile batches, total busy time is 70,639 clocks (7,064 per batch). Read-out busy time is 38,400 clocks total, and 16,840 of those clocks are stalls where the read-out waits for the encoder.
+
+The full training step is exact on the board at LANES=4. The next step is to put the serialized optimizer and softmax staging into the LANES=64 build, then continue with streaming training stage 2 and MNIST training from scratch.

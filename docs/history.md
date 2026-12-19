@@ -12,7 +12,8 @@ This file replaces the old long build log, experiment reports, and ADR folder. I
 | 2026-12-08 | 97/99 | LANES=4 speed work. 0.115 s for 10,000 images, about 87,000 images/s, weights in block RAM. |
 | 2026-12-17 | LANES=32 | Streaming weights from DDR over three AXI ports. 3,600 of 3,600 sampled logits exact. |
 | 2026-12-18 | LANES=64 `build_l64t` | First 64-lane checkpoint. 120,000 of 120,000 exact; training fixture 24 of 24 record words exact; 0.629 s wall time. |
-| 2026-12-18 | LANES=64 `build_l64v` | Current build. Four-lane read-out. 120,000 of 120,000 exact; training fixture 24 of 24 record words exact; 0.562 s wall time. |
+| 2026-12-18 | LANES=64 `build_l64v` | Four-lane read-out. 120,000 of 120,000 exact; training fixture 24 of 24 record words exact; 0.562 s wall time. |
+| 2026-12-19 | LANES=4 training bring-up | Serialized optimizer, softmax staging, fixed softmax row. Full two-layer step 1660 checks exact on the board; +0.120 ns slack, 41,560 LUT, 78 BRAM. |
 
 ## Training experiments
 
@@ -54,3 +55,6 @@ The training work moved from float32 to an integer-only loop using the same FP4 
 - Double buffering the wide collector removed 2,036 clocks per batch and cut read-out stalls from 2,400 to 364 per batch.
 - Four shared read-out paths cut active read-out time from 4,256 to 2,156 clocks per 16-image batch. The read-out then waited on the encoder, so stalls rose from 364 to 1,684 clocks per batch.
 - A reset on the four bias output registers kept them in slice flip-flops and missed placement by 7 slices at `build_l64u`. Removing the reset let Vivado use the block RAM output registers, and removing the second group register stage saved another 192 flip-flops.
+- `k_q` in `softmax_row` had two drivers: combinational `always_comb` and the reset branch of `always_ff`. Simulation let the combinational value win. Vivado let the reset value win and tied `k_q` to zero, so the board softmax returned a uniform row. A bench can pass on a multi-driver signal while the netlist is wrong. Remove the extra driver and check the netlist for a dead input path.
+- Sixteen copies of the 72-bit `k` multiply cost about eight thousand LUT. Serializing the maximum and `k` to one element per clock fits the row in the 7z020.
+- The 33×8 multiply in the softmax exponential measured 9.835 ns. Two 33×4 multiplies in parallel and one add in the next pipeline stage close timing.

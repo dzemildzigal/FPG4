@@ -22,8 +22,8 @@ FPG4 is a configurable FP4 accelerator for inference and training. A user choose
 | P0 | One lane array, one layer, answers out by DMA. | Done. 128 of 128 images matched Python. |
 | P1 | Activation in the fabric. | Done. ReLU matched Python element by element. |
 | P2 | Multi-layer model on the board. | Done, build 80. Whole MNIST test set exact, 52.2 s. |
-| P3 | Loss and accuracy in the fabric. | Softmax blocks pass their benches. Board loop not wired yet. |
-| P4 | Training on the board. | LANES=64 two-layer fixture passes on the board. Full board training step still open. |
+| P3 | Loss and accuracy in the fabric. | Softmax and loss rows exact on the board through the LANES=4 staging block. |
+| P4 | Training on the board. | Full two-layer training step exact on the board at LANES=4 (1660 checks). LANES=64 training integration is open. |
 | P5 | One parameterised engine for several builds. | LANES=4, 8, 16, 32, and 64 build. Full parameter sweep and wrapper checks still need work. |
 | P6 | Second architecture. | Not started. Convolution, recurrent cells, and attention come after training. |
 
@@ -36,4 +36,4 @@ FPG4 is a configurable FP4 accelerator for inference and training. A user choose
 
 ## Current target
 
-The current board build reaches 120,000 exact logits and passes the LANES=64 training fixture. The next targets are the full board training loop and a faster encoder and end-to-end flow toward 2.1 GB/s weight throughput. See `roadmap.md`.
+The LANES=64 inference build reaches 120,000 exact logits. The LANES=4 training bring-up build runs one full training step on the board with 1660 exact checks. The next targets are the LANES=64 training build, a faster encoder, and end-to-end flow toward 2.1 GB/s weight throughput. See `roadmap.md`.

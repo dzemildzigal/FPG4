@@ -799,11 +799,32 @@ module engine_top
         .out_valid(wm_out_valid), .out_ready(wm_out_ready), .out_data(wm_out_data), .out_last(),
         .busy(), .done(wm_done), .tuples_done());
 
+    // ---- host staging for the optimizer and softmax blocks (addresses 0x330..0x3BF)
+    logic [31:0] aux_opt_rdata, aux_sm_rdata;
+    logic        aux_opt_sel, aux_sm_sel;
+
+    train_aux #(.PW(PW), .AW(48)) u_taux (
+        .clk(clk), .clr(clr),
+        .tw_we(tw_we), .aw_addr(aw_addr_q), .w_data(w_data_q),
+        .ar_addr(ar_addr_q), .aux_rdata(aux_opt_rdata), .aux_sel(aux_opt_sel),
+        .opt_w_start(opt_w_start), .opt_b_start(opt_b_start),
+        .opt_nblk(opt_nblk), .opt_P(opt_P), .opt_pg(opt_pg), .opt_ct(opt_ct), .opt_at(opt_at),
+        .opt_layer(opt_layer), .opt_phase(opt_phase));
+
+    softmax_aux u_saux (
+        .clk(clk), .clr(clr),
+        .tw_we(tw_we), .aw_addr(aw_addr_q), .w_data(w_data_q),
+        .ar_addr(ar_addr_q), .aux_rdata(aux_sm_rdata), .aux_sel(aux_sm_sel));
+
     // ---- the read data of the training window, combinational from the accepted address
     always_comb begin
         tw_rdata = 32'd0;
         if ((ar_addr_q >= DESC_BASE) && (ar_addr_q < DESC_END)) begin
             tw_rdata = tr_rd_data;
+        end else if (aux_opt_sel) begin
+            tw_rdata = aux_opt_rdata;
+        end else if (aux_sm_sel) begin
+            tw_rdata = aux_sm_rdata;
         end else begin
             case (ar_addr_q[7:2])
                 // STATUS: [0] train_busy [1] done (sticky) [2] opt_w_pend [3] opt_b_pend [4] win_req [6:5] win_sel

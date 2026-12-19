@@ -72,19 +72,8 @@ module softmax_tap
     localparam logic signed [ZW-1:0] ZMAX = {1'b0, {(ZW-1){1'b1}}};
     localparam logic signed [ZW-1:0] ZMIN = {1'b1, {(ZW-1){1'b0}}};
 
-    // `v` times two to the `s`, for either sign of `s`. A left shift saturates and counts; a right shift rounds the
-    // magnitude to the nearest integer with a half away from zero, which is `fixp_train.shr_rn` exactly.
-    // ONE DEFINITION OF THE ROUNDING SHIFT, in `fpg4_pkg`. This file used to carry its own copy; the tap and the store
-    // step both drop bits the same way, and two copies of a rounding rule is the fault this project already paid for
-    // once (fault 93, two files held one chain).
-    function automatic logic signed [ZW-1:0] shift_one(input logic signed [ZW-1:0] v,
-                                                       input logic signed [7:0]    s,
-                                                       output logic                clamped);
-        return ZW'(shift_rn48(ACC_W'(v), 9'(s), clamped));
-    endfunction
-
     // ---------------------------------------------------------------- the state
-    typedef enum logic [2:0] {S_IDLE, S_CAP, S_SHIFT, S_GO, S_RUN, S_DONE} state_t;
+    typedef enum logic [2:0] {S_IDLE, S_CAP, S_SHIFT, S_SHIFT_W, S_GO, S_RUN, S_DONE} state_t;
     state_t st_q;
 
     logic signed [ZW-1:0] raw[N];
@@ -92,10 +81,16 @@ module softmax_tap
     logic [7:0]           frac_q, target_q, batch_shift_q;
     logic [7:0]           idx;          // values captured so far, saturating at N
     logic [7:0]           k;            // which value the shared shifter is working on
-    logic                 clamp_w;
+    logic                 sh_clamped, sh_busy, sh_done;
+    logic signed [47:0]   sh_q;
+    logic                 sh_start;
     logic                 row_start_q, busy_q, done_q;
 
     logic row_done;
+
+    assign sh_start = (st_q == S_SHIFT);
+    shift_seq48 u_sh (.clk(clk), .clr(clr), .start(sh_start), .v(raw[k]), .s(shift_q),
+                      .q(sh_q), .clamped(sh_clamped), .busy(sh_busy), .done(sh_done));
 
     softmax_row #(.N(N), .ZW(ZW), .Q(Q)) u_row (
         .clk(clk), .clr(clr), .start(row_start_q), .z(z),
@@ -153,10 +148,18 @@ module softmax_tap
                     end
                 end
                 S_SHIFT: begin
-                    z[k] <= shift_one(raw[k], shift_q, clamp_w);
-                    if (clamp_w) saturations <= saturations + 32'd1;
-                    if (int'(k) + 1 >= N) st_q <= S_GO;
-                    else                  k    <= k + 8'd1;
+                    st_q <= S_SHIFT_W;
+                end
+                S_SHIFT_W: begin
+                    if (sh_done) begin
+                        z[k] <= sh_q;
+                        if (sh_clamped) saturations <= saturations + 32'd1;
+                        if (int'(k) + 1 >= N) st_q <= S_GO;
+                        else begin
+                            k    <= k + 8'd1;
+                            st_q <= S_SHIFT;
+                        end
+                    end
                 end
                 S_GO: begin
                     row_start_q <= 1'b1;

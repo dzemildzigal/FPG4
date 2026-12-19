@@ -1,10 +1,15 @@
-# The 64-lane engine: inference and training on the board
+# Engine milestones: 64-lane inference and training bring-up
 
-Date: 2026-12-18. Bitstream: `build_l64v`. Board: PYNQ-Z2 at 100 MHz.
+Date: 2026-12-19. Board: PYNQ-Z2 at 100 MHz.
 
-## What this milestone proves
+Two board builds carry the work:
 
-The engine uses 64 lanes. A lane computes one output value. Weights stream from DDR over three 64-bit ports. The whole MNIST test set answers exactly on the board. A two-layer training step writes the correct gradient records.
+- `build_l64v`: the best 64-lane inference bitstream, md5 `0cb25cd808e8577dda30c0bd7bedfb8c`.
+- LANES=4 training bring-up bitstream: md5 `23427cc2f1b72e4881461a628e5009fa`. The board currently holds this build.
+
+## What the 64-lane build proves
+
+The engine uses 64 lanes. A lane computes one output value. Weights stream from DDR over three 64-bit ports. The whole MNIST test set answers exactly on the board. A two-layer training fixture writes the correct gradient records.
 
 | Check | Result |
 |-|-|
@@ -18,7 +23,37 @@ The engine uses 64 lanes. A lane computes one output value. Weights stream from 
 
 A logit is one raw output value before softmax. A gradient record word is one 64-bit word of training data that the chip writes to DDR. Worst slack is the time left in the 10 ns clock period. A LUT is a small logic cell. A flip-flop is a one-bit register. A BRAM tile is block RAM on the chip. A DSP is a dedicated multiply cell; this build uses none.
 
-## What changed
+## LANES=4 training bring-up
+
+The optimizer and softmax staging do not fit the 7z020 beside the 64-lane inference design yet. The LANES=4 board build proves the full training step on silicon before the LANES=64 integration.
+
+| Check | Result |
+|-|-|
+| Board build | LANES=4, md5 `23427cc2f1b72e4881461a628e5009fa` |
+| Timing at 100 MHz | +0.120 ns worst slack, 7 levels on the worst path |
+| Area | 41,560 LUT (78.12 %), 46,252 flip-flops, 78 BRAM tiles, 0 DSP |
+| Optimizer and softmax, `board/aux_run.py` | optimizer 888 checks 0 fail; softmax 180 checks 0 fail |
+| Full training step, `board/tr_full.py` | 1660 checks exact; 8 window requests; 2048 window values; 8,731,479 clocks; 768 dW record words; 0.17 s |
+| Inference record test, `board/tr_run.py` | 24 of 24 record words exact |
+
+The full step runs this sequence on the board:
+
+1. Sixteen hardware softmax rows produce `p`, loss, and `dz`.
+2. The hardware `dz` rows fill the layer-1 Z window.
+3. The fabric gradient path writes the dW records to DDR.
+4. The host services each optimizer walk through the serialized optimizer blocks and writes the records back to DDR.
+5. The board script compares all 1660 checks against the Python fixture.
+
+## What the training bring-up changed
+
+1. **Serialized optimizer.** `opt_serial.sv` computes one of the 16 elements per pass over one shared selected arithmetic path. It keeps the shipped order and clips and counters. The parallel `opt_seq` measured 428,639 LUT; the serialized path fits the device.
+2. **Rotating element arrays.** Every element array read uses index 0 and shifts down by one after each element. This removes the 16-to-1 read muxes that failed timing. The out-of-context path fell from 9.696 ns to 8.229 ns.
+3. **Iterative 48-bit shift inside `softmax_tap`.** `shift_seq48.sv` replaces the combinational rounded shift. Softmax latency is 249 clocks average and 273 worst per row.
+4. **Host staging register file.** `train_aux.sv` and `softmax_aux.sv` add the training window at `0x330` to `0x3A4`. The host moves records and softmax rows through the existing AXI-Lite path.
+5. **Fixed `softmax_row`.** `k_q` had two drivers: a combinational assignment and a reset assignment. Simulation used the combinational value; Vivado used the reset value and tied `k_q` to zero. Removing the reset assignment fixed the row.
+6. **Serialized maximum and `k`, pipelined exponential, split multiply.** The first fixed row computed sixteen 72-bit constant multiplies in one clock. The row now walks the maximum and `k` one class per clock, uses a seven-stage exponential pipeline with the exact `exp2_neg` arithmetic, and splits the 33×8 multiply into two 33×4 multiplies and an add.
+
+## What the 64-lane inference build changed
 
 1. **One shared pipeline register in the lane array.** The shared point value `p27` feeds all 64 lanes. It now goes through one register (`p27_q`). This moved worst slack from -1.171 ns to +0.056 ns at `build_l64p`.
 2. **Two buffers in the wide collector.** The collector gathers answers for the encoder. It now swaps between two buffers while the encoder works. Read-out stalls fell from 24,000 to 3,640 over 10 batches. Busy time fell from 9,757 to about 7,700 clocks per batch.
@@ -39,6 +74,7 @@ A logit is one raw output value before softmax. A gradient record word is one 64
 | `build_l64t` | row address fix | +0.189 ns | 49,792 | 38,650 | 135.5 | inference exact; 24/24 training words exact |
 | `build_l64u` | four-lane read-out, first try | placement failed, 7 slices short | — | — | — | no bitstream |
 | `build_l64v` | four-lane read-out, lower slice use | +0.062 ns | 50,191 | 38,740 | 138 | 120,000/120,000 exact; 0.562 s; 24/24 training words exact |
+| LANES=4 training bring-up | serialized optimizer, softmax staging, fixed softmax row | +0.120 ns | 41,560 | 46,252 | 78 | full step 1660 checks exact; optimizer 888 checks; softmax 180 checks |
 
 No build uses a DSP. The device has 53,200 LUT, 106,400 flip-flops, 140 BRAM tiles, and 220 DSP.
 
@@ -85,16 +121,16 @@ sudo -i bash -c 'cd /home/xilinx/fpg4 && python3 -u stream_run.py 16 10000 64'
 sudo -i bash -c 'cd /home/xilinx/fpg4 && python3 -u tr_run.py'
 ```
 
-The deployed bitstream md5 is `0cb25cd808e8577dda30c0bd7bedfb8c`. The handoff file md5 is `05917df074f3a1472e76dc031cae0cb0`.
+The 64-lane inference bitstream md5 is `0cb25cd808e8577dda30c0bd7bedfb8c`. The LANES=4 training bring-up bitstream md5 is `23427cc2f1b72e4881461a628e5009fa`.
 
 ## What is still open
 
-- Full board training loop: connect softmax, optimizer, and step loop around the passing fixture; train MNIST from scratch on the board.
-- Streaming training stage 2: fabric decode, tile re-encode for dA, remove the full training tile store.
+- LANES=64 training integration: add the serialized optimizer, rotating arrays, and softmax staging to the 64-lane build, then close placement and timing.
+- Streaming training stage 2: fabric decode, tile re-encode for `dA`, remove the full training tile store, then train MNIST from scratch on the board.
 - End-to-end throughput: target 2.1 GB/s. Loader is at 1.738 GB/s. Whole run is at 0.465 GB/s. Read-out stalls now wait on the encoder.
 - Model compiler and new architectures: convolution, recurrent cells, attention.
-- Clock frequency: +0.062 ns slack at 100 MHz; 94.34 % LUT and 98.57 % BRAM full. Cut area and memory before 125 MHz.
+- Clock frequency: +0.062 ns slack at 100 MHz and 94.34 % LUT in the 64-lane build. Cut area and memory before 125 MHz.
 
 ## Next step
 
-Finish one whole training step on the board. Wire the existing softmax and optimizer blocks around the passing host-window fixture. Prove one full step against the Python reference.
+Put the proven training step into the LANES=64 build. Then finish streaming training stage 2 and train MNIST from scratch on the board.
