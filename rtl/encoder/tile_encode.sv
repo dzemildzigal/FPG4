@@ -80,6 +80,7 @@ module tile_encode
     output logic [31:0]              tiles,
     output logic [31:0]              clips,
 
+
     // THE SHARED ENCODER AND MAXIMUM UNIT (`encoder/enc_share.sv`). ONE `enc_block` AND ONE `amax16p` SERVE THIS BLOCK
     // AND THE STREAMING READ-OUT PATH, because the one engine runs one of the two paths at a time.
     output logic                     enc_start_o,
@@ -104,6 +105,9 @@ module tile_encode
 
     typedef enum logic [3:0] {S_IDLE, S_AMAX, S_AWAIT, S_COL, S_MAG, S_CODE, S_WRITE, S_NEXT, S_DONE} state_e;
     state_e st;
+    logic [15:0] tiles_q, clips_q;
+    assign tiles = {16'd0, tiles_q};
+    assign clips = {16'd0, clips_q};
 
     // the run's own values, latched when it starts
     logic signed [8:0]       pe_q;
@@ -278,8 +282,8 @@ module tile_encode
             enc_started_q <= 1'b0;
             enc_sgn_q <= '0;
             for (int i = 0; i < BLOCK; i++) enc_mag_q[i] <= '0;
-            tiles  <= 32'd0;
-            clips  <= 32'd0;
+            tiles_q <= 16'd0;
+            clips_q <= 16'd0;
         end else begin
             phi <= ~phi;
             case (st)
@@ -340,7 +344,7 @@ module tile_encode
                 S_CODE: begin
                     if (enc_start) enc_started_q <= 1'b1;
                     if (enc_done_i) begin
-                        if (enc_clip_i) clips <= clips + 32'd1;
+                        if (enc_clip_i) clips_q <= clips_q + 16'd1;
                         // THE TILE'S SCALE IS LATCHED HERE, one clock BEFORE the write that carries it.
                         sc_q <= enc_scale_i;
                         st   <= S_WRITE;
@@ -349,7 +353,7 @@ module tile_encode
                 S_WRITE: begin
                     // THE COUNTER COUNTS TILES, NOT RECORDS. It is called `tiles` and the caller compares it with the
                     // number of tiles it asked for; incrementing per record made sixteen of them.
-                    if (k_q == 4'd15) tiles <= tiles + 32'd1;
+                    if (k_q == 4'd15) tiles_q <= tiles_q + 16'd1;
                     if (k_q == 4'd15) begin
                         k_q <= '0;
                         st  <= S_NEXT;                           // one clock with no write, then the next tile

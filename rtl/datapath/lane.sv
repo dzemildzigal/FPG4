@@ -61,9 +61,11 @@ module lane
     input  logic                    in_last,
     input  payload_t                ia[BLOCK],  // the sixteen payloads of the block of A
     input  payload_t                iw[BLOCK],  // the sixteen payloads of the block of B
-    input  scale_t                  sc_a,       // the block scale code of A
     input  scale_t                  sc_w,       // the block scale code of B
-    input  logic signed [10:0]      p27,        // shared p_exp + 27, the layer point offset
+    // Shared activation-scale fields, decoded once in lane_array because every lane sees the same sc_a.
+    input  logic [3:0]              na_i,       // significand of A's scale: 4+m (UE6M2) or 8+m (UE5M3)
+    input  logic                    sa_nan_i,   // A's scale code is the NaN code
+    input  logic signed [10:0]      p27_ea,     // p_exp + 27 - exponent field of A's scale
     output logic signed [ACC_W-1:0] acc,        // the running sum of every term so far
     output logic                    ovf,        // sticky for this output element: a term or an add was clamped
     output logic                    nan,        // sticky for this output element: a scale code was NaN
@@ -75,59 +77,99 @@ module lane
     output logic                    acc_last
 );
 
+    // ---------------------------------------------------------------- R0: register the lane inputs
+    // Every lane sees the same activation block, so one activation bit from the tile store drove 512 LUT
+    // inputs (64 lanes times 8 product-table bits). That net measured 10.1 ns of route and made timing
+    // fail by 2.6 ns in build build_l64aux3. Registering the inputs inside each lane gives the tile store
+    // one load per lane and keeps the table lookup local. The extra stage adds one clock of latency and
+    // the valid and the last marker cross it with the data.
+    payload_t                 r0_ia[BLOCK];
+    payload_t                 r0_iw[BLOCK];
+    scale_t                   r0_sc_w;
+    logic [3:0]               r0_na;
+    logic                     r0_sa_nan;
+    logic signed [10:0]       r0_p27_ea;
+    logic                     r0_v = 1'b0;
+    logic                     r0_l = 1'b0;
+    always_ff @(posedge clk) begin : reg0
+        r0_v <= in_valid;
+        r0_l <= in_valid & in_last;
+        for (int i = 0; i < BLOCK; i++) begin
+            r0_ia[i] <= ia[i];
+            r0_iw[i] <= iw[i];
+        end
+        r0_sc_w   <= sc_w;
+        r0_na     <= na_i;
+        r0_sa_nan <= sa_nan_i;
+        r0_p27_ea <= p27_ea;
+    end
+
     // ---------------------------------------------------------------- stage 0: products and scale product
     // The carry trick of sum_path_c: the sixteen magnitudes are inverted where the product is negative, and the
     // count of the negatives is added once at the bottom of the tree instead of sixteen times as a carry.
-    logic [S_W-1:0] q0[BLOCK];
-    logic [4:0]     n0;
-    payload_carry16 u_mul (.a(ia), .b(iw), .q(q0), .negcnt(n0));
+    logic [7:0]        m0[BLOCK];
+    logic [BLOCK-1:0]  rep0;
+    logic [4:0]        n0;
+    payload_carry16 u_mul (.a(r0_ia), .b(r0_iw), .m(m0), .rep_o(rep0), .negcnt(n0));
 
-    p_t   sp;
-    logic sp_nan;
-    scale_prod u_sp (.fmt(FMT), .a(sc_a), .b(sc_w), .p(sp), .nan(sp_nan));
-
-    // The two significands, formed exactly as scale_prod forms them: K plus the mantissa field.
-    logic [3:0] na, nw;
-    always_comb begin : significands
+    // A's scale is shared by every lane and already decoded in lane_array. B's exponent, significand and
+    // NaN flag stay local because every lane has its own B scale.
+    logic [5:0] eb;
+    logic [3:0] nw;
+    logic       sp_nan;
+    always_comb begin
         unique case (FMT)
             SCALE_UE6M2: begin
-                na = 4'd4 + {2'b00, sc_a[1:0]};
-                nw = 4'd4 + {2'b00, sc_w[1:0]};
+                eb = r0_sc_w[7:2];
+                nw = 4'd4 + {2'b00, r0_sc_w[1:0]};
             end
             SCALE_UE5M3: begin
-                na = 4'd8 + {1'b0, sc_a[2:0]};
-                nw = 4'd8 + {1'b0, sc_w[2:0]};
+                eb = {1'b0, r0_sc_w[7:3]};
+                nw = 4'd8 + {1'b0, r0_sc_w[2:0]};
             end
         endcase
     end
+    assign sp_nan = r0_sa_nan || (r0_sc_w == SCALE_NAN);
+    logic signed [10:0] s_full_c;
+    assign s_full_c = r0_p27_ea - $signed({5'b0, eb});
 
     // ---------------------------------------------------------------- R1: after the products
-    logic signed [8:0] r1_q[BLOCK];
+    logic [7:0]        r1_m[BLOCK];
+    logic [BLOCK-1:0]  r1_rep;
     logic [4:0]     r1_n;
-    logic [6:0] r1_y;
+    logic signed [10:0] r1_sf;
     logic [3:0] r1_na, r1_nw;
     logic       r1_nan;
     logic       r1_v = 1'b0;     // a flip flop powers up at zero on the FPGA, a simulation needs it written
     logic       r1_l = 1'b0;     // the marker of the last block of the element, travelling with the data
 
     always_ff @(posedge clk) begin : reg1
-        r1_v   <= in_valid;
-        r1_l   <= in_valid & in_last;
-        r1_y   <= sp.y;
-        r1_na  <= na;
+        r1_v   <= r0_v;
+        r1_l   <= r0_l;
+        r1_sf  <= s_full_c;
+        r1_na  <= r0_na;
         r1_nw  <= nw;
         r1_nan <= sp_nan;
         r1_n     <= n0;
-        for (int i = 0; i < BLOCK; i++) r1_q[i] <= $signed(q0[i][8:0]);
+        r1_rep   <= rep0;
+        for (int i = 0; i < BLOCK; i++) r1_m[i] <= m0[i];
     end
 
     // ---------------------------------------------------------------- stage 1a: the first half of the sum
+    // The complement of a negative product enters the adder as an inverted magnitude and the count of
+    // negatives carries the +1. Writing the inversion here, on the adder inputs, lets the LUT that builds
+    // the sum absorb the sign XOR instead of paying a second LUT per product bit.
+    function automatic logic signed [10:0] q_ext(input logic [7:0] m, input logic rep);
+        logic signed [8:0] q;
+        q = rep ? $signed({1'b1, ~m}) : $signed({1'b0, m});
+        q_ext = {{2{q[8]}}, q};
+    endfunction
     logic signed [10:0] s1a[4];
     for (genvar i = 0; i < 4; i++) begin : g_l1
-        assign s1a[i] = $signed({{2{r1_q[4*i][8]}}, r1_q[4*i]})
-                      + $signed({{2{r1_q[4*i+1][8]}}, r1_q[4*i+1]})
-                      + $signed({{2{r1_q[4*i+2][8]}}, r1_q[4*i+2]})
-                      + $signed({{2{r1_q[4*i+3][8]}}, r1_q[4*i+3]});
+        assign s1a[i] = q_ext(r1_m[4*i],   r1_rep[4*i])
+                      + q_ext(r1_m[4*i+1], r1_rep[4*i+1])
+                      + q_ext(r1_m[4*i+2], r1_rep[4*i+2])
+                      + q_ext(r1_m[4*i+3], r1_rep[4*i+3]);
     end
 
     // ---------------------------------------------------------------- R1b: the middle of the tree
@@ -138,7 +180,7 @@ module lane
     // whose answer is not zero.
     logic signed [10:0] r1b_s[4] = '{default: '0};
     logic [4:0]     r1b_n = '0;
-    logic [6:0]     r1b_y = '0;
+    logic signed [10:0] r1b_sf = '0;
     logic [3:0]     r1b_na = '0, r1b_nw = '0;
     logic           r1b_nan = 1'b0;
     logic           r1b_v = 1'b0;
@@ -148,7 +190,7 @@ module lane
         for (int i = 0; i < 4; i++) r1b_s[i] <= s1a[i];
         r1b_l <= r1_l;
         r1b_n   <= r1_n;
-        r1b_y   <= r1_y;
+        r1b_sf  <= r1_sf;
         r1b_na  <= r1_na;
         r1b_nw  <= r1_nw;
         r1b_nan <= r1_nan;
@@ -165,7 +207,7 @@ module lane
 
     // ---------------------------------------------------------------- R2: after the block sum
     s_t         r2_s;
-    logic [6:0] r2_y;
+    logic signed [10:0] r2_sf;
     logic [3:0] r2_na, r2_nw;
     logic       r2_nan;
     logic       r2_v = 1'b0;
@@ -174,7 +216,7 @@ module lane
     always_ff @(posedge clk) begin : reg2
         r2_s   <= s1;
         r2_l   <= r1b_l;
-        r2_y   <= r1b_y;
+        r2_sf  <= r1b_sf;
         r2_na  <= r1b_na;
         r2_nw  <= r1b_nw;
         r2_nan <= r1b_nan;
@@ -195,7 +237,7 @@ module lane
     logic signed [T2W-1:0] r3_t;
     logic signed [TERM_W-1:0] r3_t_ext;
     assign r3_t_ext = r3_t;
-    logic [6:0]               r3_y;
+    logic signed [10:0]       r3_sf;
     logic                     r3_nan;
     logic                     r3_v = 1'b0;
     logic                     r3_l = 1'b0;
@@ -203,7 +245,7 @@ module lane
     always_ff @(posedge clk) begin : reg3
         r3_t   <= t2;
         r3_l   <= r2_l;
-        r3_y   <= r2_y;
+        r3_sf  <= r2_sf;
         r3_nan <= r2_nan;
         r3_v   <= r2_v;
     end
@@ -212,7 +254,7 @@ module lane
     logic signed [ACC_W-1:0]  a3;
     logic                     a3_ovf;
 
-    align_shift u_as (.t(r3_t_ext), .y(r3_y), .p27(p27), .a(a3), .ovf(a3_ovf));
+    align_shift u_as (.t(r3_t_ext), .s_full(r3_sf), .a(a3), .ovf(a3_ovf));
 
     // ---------------------------------------------------------------- R4: after the alignment
     logic signed [ACC_W-1:0] r4_a;

@@ -281,9 +281,8 @@ module tb_engine_top_l64
         end
         axi_rd(12'h30C, dwr);
         axi_rd(12'h300, st);
-        $display("NOTE writers: dw rec %0d beat %0d state %0d | da rec %0d beat %0d state %0d",
-                 dut.u_train.u_step.u_dw.dbg_rec, dut.u_train.u_step.u_dw.dbg_beat, dut.u_train.u_step.u_dw.state_q,
-                 dut.u_train.u_step.u_da.dbg_rec, dut.u_train.u_step.u_da.dbg_beat, dut.u_train.u_step.u_da.state_q);
+        $display("NOTE writer: rec %0d beat %0d state %0d",
+                 dut.u_train.u_step.u_grad.dbg_rec, dut.u_train.u_step.u_grad.dbg_beat, dut.u_train.u_step.u_grad.state_q);
         clocks = int'(dut.train_clocks) - t0;
         axi_rd(12'h308, got);
         checks++;

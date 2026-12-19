@@ -42,11 +42,12 @@ module out_path
     );
         logic signed [ACC_W:0] sum;
         logic signed [ACC_W-1:0] sat;
-        logic                    neg;
+        logic                    neg, ovf;
         sum = {a[ACC_W-1], a} + {b[ACC_W-1], b};
-        if (sum > $signed({1'b0, {ACC_W{1'b1}}}))       sat = {1'b0, {ACC_W-1{1'b1}}};
-        else if (sum < $signed({1'b1, {ACC_W{1'b0}}}))  sat = {1'b1, {ACC_W-1{1'b0}}};
-        else                                               sat = sum[ACC_W-1:0];
+        // A 49-bit sum holds every 48-bit add exactly. Overflow is the top two bits disagreeing.
+        ovf = sum[ACC_W] ^ sum[ACC_W-1];
+        if (ovf) sat = {sum[ACC_W], {(ACC_W-1){~sum[ACC_W]}}};
+        else     sat = sum[ACC_W-1:0];
         neg = relu_en && sat[ACC_W-1];
         do_lane = sat & {ACC_W{~neg}};
     endfunction
@@ -120,11 +121,16 @@ module out_path
             end else begin
                 // STAGE A: choose four lanes and register them. STAGE B: four add/saturate/relu paths write
                 // one group of four. Shifting the output by four places puts the groups in lane order.
-                if (sel_v_q) begin
-                    for (int k = 0; k + W < LANES; k++) o_data[k] <= o_data[k + W];
-                    for (int k = 0; k < W; k++) o_data[LANES-W+k] <= act_ser[k];
-                    if (int'(sel_grp_q) == int'(NG - 1)) o_valid <= 1'b1;
+                // WRITE THE FOUR LANES OF THE CURRENT GROUP DIRECTLY. The old form shifted all 60 lane
+                // words on every group, so one flop drove 2,057 clock-enable pins and measured 11.28 ns of
+                // route in build_l64aux3. Each group now has its own local write enable (48 bits x 4 = 192
+                // pins), and the source register sel_v_q drives only the 16 group decoders.
+                for (int g = 0; g < NG; g++) begin
+                    if (sel_v_q && (int'(sel_grp_q) == g)) begin
+                        for (int k = 0; k < W; k++) o_data[g*W + k] <= act_ser[k];
+                    end
                 end
+                if (sel_v_q && (int'(sel_grp_q) == int'(NG - 1))) o_valid <= 1'b1;
                 sel_v_q <= 1'b0;
                 if (!busy_q) begin
                     if (req) begin

@@ -22,7 +22,8 @@ module payload_carry16
 (
     input  payload_t a[BLOCK],
     input  payload_t b[BLOCK],
-    output logic [S_W-1:0]    q[BLOCK],   // the term at the block sum's own width, inverted when negative
+    output logic [7:0]        m[BLOCK],   // the unsigned product magnitude, 0 to 144
+    output logic [BLOCK-1:0]  rep_o,      // one bit per element: 1 means the product is negative
     output logic [4:0]        negcnt      // how many of the sixteen products are negative
 );
 
@@ -43,14 +44,9 @@ module payload_carry16
 
     for (genvar i = 0; i < BLOCK; i++) begin : g_mul
         assign rep[i] = a[i][PAYLOAD_W-1] ^ b[i][PAYLOAD_W-1];
-        // THE INVERSION MUST BE TAKEN AT THE WIDTH OF THE SUM, not at the width of the product. At nine bits the
-        // complement of m is 511 - m, and the "+1" of the negation then adds 512 - m instead of -m, so 512
-        // leaks into the answer for every negative term. At thirteen bits the same object is 8191 - m, and
-        // 8191 + 1 = 8192 = 0, so the identity holds. The top four bits of the complement are simply the sign
-        // bit replicated, which costs no LUT at all.
-        assign q[i]   = {{4{rep[i]}}, MP[{a[i][PAYLOAD_MAG_W-1:0], b[i][PAYLOAD_MAG_W-1:0]}] ^ {PROD_W{rep[i]}}};
+        assign m[i]   = MP[{a[i][PAYLOAD_MAG_W-1:0], b[i][PAYLOAD_MAG_W-1:0]}];
     end
-
+    assign rep_o  = rep;
     assign negcnt = 5'($countones(rep));
 
 endmodule

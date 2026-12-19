@@ -177,10 +177,10 @@ module engine_top
     logic        s_ready;
     logic [31:0] words_loaded;
     logic [31:0] st_pulses;
+    assign st_pulses = 32'd0;
     logic [31:0] acc_bytes;
 
     logic [31:0] tick_top;
-    always_ff @(posedge clk) tick_top <= tick_top + 32'd1;
 
     logic [7:0] start_pulses, clr_pulses;
     always_ff @(posedge clk) begin
@@ -197,6 +197,7 @@ module engine_top
     logic [31:0]             first_fire;
     logic [31:0]             bridge_bytes;
     logic [31:0]             tick_eng;
+    assign tick_top = tick_eng;
     logic [AW-1:0]           dbg_addr;
     logic                    dbg_req;
     logic        o_valid;
@@ -296,6 +297,8 @@ module engine_top
     logic                     wm_done, wm_tuple;
     logic                     wl_load_active;
     logic [31:0]              wl_cycles_q, wl_tuples_q;
+    assign wl_cycles_q = 32'd0;
+    assign wl_tuples_q = 32'd0;
     logic [31:0]              wload_tiles;
     logic [7:0]               wload_kb;
     logic [31:0]              wload_base;
@@ -460,6 +463,7 @@ module engine_top
     end
 
     assign quiet_w = (ro_flush == 2'd0) && !enc_pend_w && !enc_hold && !run_done;
+    assign axis_beats = 32'd0;
     assign out_ok  = !model_en || e_last;
 
     // ------------------------------------------------------------------ the stream in and the block assembler
@@ -472,7 +476,7 @@ module engine_top
         .s_axis_tdata(s_axis_tdata), .s_axis_tvalid(s_axis_tvalid), .s_axis_tready(s_axis_tready),
         .s_axis_tlast(s_axis_tlast), .s_axis_tkeep(s_axis_tkeep),
         .blk_valid(gb_valid), .blk_payload(gb_block), .blk_scale(gb_scale), .blk_ready(gb_ready),
-        .beats(axis_beats), .last_seen(axis_last_seen));
+        .beats(), .last_seen(axis_last_seen));
 
     logic s_valid;
     assign s_valid  = gb_valid;
@@ -480,10 +484,8 @@ module engine_top
 
     always_ff @(posedge clk) begin
         if (eng_clr) begin
-            st_pulses <= '0;
             acc_bytes <= '0;
         end else begin
-            if (st_we)              st_pulses <= st_pulses + 32'd1;
             if (s_valid && s_ready) acc_bytes <= acc_bytes + 32'd17;
         end
     end
@@ -784,13 +786,9 @@ module engine_top
     always_ff @(posedge clk) begin
         if (clr) begin
             wl_load_active <= 1'b0;
-            wl_cycles_q    <= 32'd0;
-            wl_tuples_q    <= 32'd0;
         end else begin
             if (wload_start)      wl_load_active <= 1'b1;
             else if (wm_done)     wl_load_active <= 1'b0;
-            if (wl_load_active)   wl_cycles_q <= wl_cycles_q + 32'd1;
-            if (wm_tuple)         wl_tuples_q <= wl_tuples_q + 32'd1;
         end
     end
     weight_merge3 #(.PORTS(3), .DEPTH(32), .AW(5)) u_wmerge (
@@ -799,32 +797,34 @@ module engine_top
         .out_valid(wm_out_valid), .out_ready(wm_out_ready), .out_data(wm_out_data), .out_last(),
         .busy(), .done(wm_done), .tuples_done());
 
-    // ---- host staging for the optimizer and softmax blocks (addresses 0x330..0x3BF)
-    logic [31:0] aux_opt_rdata, aux_sm_rdata;
-    logic        aux_opt_sel, aux_sm_sel;
+    // ---- host staging + microcoded optimizer/softmax engine (addresses 0x330..0x3BF)
+    logic [31:0] aux_rdata;
+    logic        aux_sel;
+    logic        aux_enc_start, aux_enc_active;
+    logic [8:0]  aux_enc_p_exp;
+    logic signed [ACC_W-1:0] aux_enc_v[BLOCK], aux_enc_amax;
+    logic        aux_enc_vs[BLOCK];
 
-    train_aux #(.PW(PW), .AW(48)) u_taux (
+    aux_engine u_aux (
         .clk(clk), .clr(clr),
         .tw_we(tw_we), .aw_addr(aw_addr_q), .w_data(w_data_q),
-        .ar_addr(ar_addr_q), .aux_rdata(aux_opt_rdata), .aux_sel(aux_opt_sel),
+        .ar_addr(ar_addr_q), .ar_addr_raw(s_axil_araddr),
+        .aux_rdata(aux_rdata), .aux_sel(aux_sel),
         .opt_w_start(opt_w_start), .opt_b_start(opt_b_start),
         .opt_nblk(opt_nblk), .opt_P(opt_P), .opt_pg(opt_pg), .opt_ct(opt_ct), .opt_at(opt_at),
-        .opt_layer(opt_layer), .opt_phase(opt_phase));
-
-    softmax_aux u_saux (
-        .clk(clk), .clr(clr),
-        .tw_we(tw_we), .aw_addr(aw_addr_q), .w_data(w_data_q),
-        .ar_addr(ar_addr_q), .aux_rdata(aux_sm_rdata), .aux_sel(aux_sm_sel));
+        .opt_layer(opt_layer), .opt_phase(opt_phase),
+        .enc_start(aux_enc_start), .enc_p_exp(aux_enc_p_exp),
+        .enc_v(aux_enc_v), .enc_vs(aux_enc_vs), .enc_amax(aux_enc_amax), .enc_active(aux_enc_active),
+        .enc_p_i(tenc_p), .enc_scale_i(tenc_scale), .enc_clip_i(tenc_clip),
+        .enc_done_i(aux_enc_active && tenc_done));
 
     // ---- the read data of the training window, combinational from the accepted address
     always_comb begin
         tw_rdata = 32'd0;
         if ((ar_addr_q >= DESC_BASE) && (ar_addr_q < DESC_END)) begin
             tw_rdata = tr_rd_data;
-        end else if (aux_opt_sel) begin
-            tw_rdata = aux_opt_rdata;
-        end else if (aux_sm_sel) begin
-            tw_rdata = aux_sm_rdata;
+        end else if (aux_sel) begin
+            tw_rdata = aux_rdata;
         end else begin
             case (ar_addr_q[7:2])
                 // STATUS: [0] train_busy [1] done (sticky) [2] opt_w_pend [3] opt_b_pend [4] win_req [6:5] win_sel
@@ -884,17 +884,40 @@ module engine_top
 
     // ------------------------------------------------------------------ one encoder, one maximum unit
     // THE TWO PATHS NEVER RUN IN THE SAME CLOCK: the training step's `busy` selects its side, and while it is low the
-    // streaming read-out path owns the encoder. Saves a second `enc_block` (1,525 LUT) and a second `amax16p` (538).
-    enc_share #(.FMT(SCALE_UE6M2), .LANES(BLOCK), .QUNITS(2), .UNITS(4)) u_enc (
-        .clk(clk), .clr(clr), .s_clr(eng_clr), .s_max_clr(sh_max_clr), .sel_train(t_busy),
+    // streaming read-out path owns the encoder. The aux engine borrows the training side while it runs its one block.
+    logic signed [8:0] tenc_p_exp_m;
+    logic             tenc_start_m, tenc_up_m, tenc_amax_ok_m;
+    logic signed [ACC_W-1:0] tenc_v_m[BLOCK], tenc_amax_m;
+    logic             tenc_vs_m[BLOCK];
+    always_comb begin
+        if (aux_enc_active) begin
+            tenc_p_exp_m = aux_enc_p_exp;
+            tenc_start_m = aux_enc_start;
+            tenc_up_m = 1'b0;
+            tenc_v_m = aux_enc_v;
+            tenc_vs_m = aux_enc_vs;
+            tenc_amax_m = aux_enc_amax;
+            tenc_amax_ok_m = 1'b1;
+        end else begin
+            tenc_p_exp_m = tenc_p_exp;
+            tenc_start_m = tenc_start;
+            tenc_up_m = tenc_up;
+            tenc_v_m = tenc_v;
+            tenc_vs_m = tenc_vs;
+            tenc_amax_m = tenc_amax;
+            tenc_amax_ok_m = tenc_amax_ok;
+        end
+    end
+    enc_share #(.FMT(SCALE_UE6M2), .LANES(BLOCK), .QUNITS(1), .UNITS(4)) u_enc (
+        .clk(clk), .clr(clr), .s_clr(eng_clr), .s_max_clr(sh_max_clr), .sel_train(t_busy | aux_enc_active),
         .s_p_exp(sh_enc_p_exp), .s_start(sh_enc_start), .s_up(sh_enc_up),
         .s_v(sh_enc_v), .s_vs(sh_enc_vs), .s_amax(sh_enc_amax), .s_amax_ok(sh_enc_amax_ok),
         .s_amax_take(sh_enc_amax_take), .s_p(sh_enc_p), .s_scale(sh_enc_scale),
         .s_clip(sh_enc_clip), .s_done(sh_enc_done),
         .s_max_start(sh_max_start), .s_max_valid(sh_max_valid), .s_max_last(sh_max_last),
         .s_max_v(sh_max_v), .s_amax_mag(sh_amax_mag), .s_amax_done(sh_amax_done),
-        .t_p_exp(tenc_p_exp), .t_start(tenc_start), .t_up(tenc_up),
-        .t_v(tenc_v), .t_vs(tenc_vs), .t_amax(tenc_amax), .t_amax_ok(tenc_amax_ok),
+        .t_p_exp(tenc_p_exp_m), .t_start(tenc_start_m), .t_up(tenc_up_m),
+        .t_v(tenc_v_m), .t_vs(tenc_vs_m), .t_amax(tenc_amax_m), .t_amax_ok(tenc_amax_ok_m),
         .t_p(tenc_p), .t_scale(tenc_scale), .t_clip(tenc_clip), .t_done(tenc_done),
         .t_max_start(tmax_start), .t_max_valid(tmax_valid), .t_max_last(tmax_last),
         .t_max_v(tmax_v), .t_amax_mag(tmax_mag), .t_amax_done(tmax_done),

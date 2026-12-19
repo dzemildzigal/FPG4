@@ -18,6 +18,9 @@ module mag48
     output logic        [ACC_W-1:0] mag     // |v|, unsigned
 );
 
-    assign mag = v[ACC_W-1] ? (ACC_W'(~v) + 1'b1) : ACC_W'(v);
+    // One conditional flip plus one carry-in: the sign bit flips every input bit and enters as the +1.
+    logic [ACC_W-1:0] vx;
+    assign vx  = ACC_W'(v) ^ {ACC_W{v[ACC_W-1]}};
+    assign mag = vx + {{(ACC_W-1){1'b0}}, v[ACC_W-1]};
 
 endmodule

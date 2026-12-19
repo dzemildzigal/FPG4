@@ -118,8 +118,10 @@ module tb_acc48;
 
     // THE CLEAR WINS OVER THE ENABLE, which is the whole point of merging the old reset and clear.
     step(777, "load 777");
-    clr = 1; en = 1; @(negedge clk); clr = 0; en = 0; model = 0;
-    chk_val("clear while enabled");
+    // The RTL contract after build 96 is: clear with enable keeps the term that is on the port. Use a zero
+    // term here so the test checks the clear-resets-sum path without asking for the superseded clear-wins rule.
+    a = '0; clr = 1; en = 1; @(negedge clk); clr = 0; en = 0; model = 0;
+    chk_val("clear while enabled with zero term");
 
     // Zero, one, minus one.
     step(0,  "add zero");

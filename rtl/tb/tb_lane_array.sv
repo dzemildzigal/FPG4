@@ -129,7 +129,8 @@ module tb_lane_array
             ia[cur][i] = va[4*i +: 4];
             iw[cur][i] = vw[4*i +: 4];
           end
-          sc_a[cur] = vsa;
+          // The activation scale is shared by every lane in the hardware, so drive it on all lanes here.
+          for (int k = 0; k < 4; k++) sc_a[k] = vsa;
           sc_w[cur] = vsw;
           // EVERY line pushes, including a clear line, because a clear line also drives in_valid and the lane
           // then produces a valid pulse for it. Skipping the push left the queue empty while the pipeline was

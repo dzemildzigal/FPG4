@@ -124,10 +124,10 @@ module tb_forward_seq
         end
     end
 
-    // THE LANE'S SIX STAGES, modelled here as a delay of the marker, because the engine hands `acc_last` back six clocks
-    // after the closing valid. The bench is not testing the lane; it is testing that the sequencer's write enable arrives
-    // six clocks after the marker it raised.
-    localparam int unsigned LANE_STAGES = 6;
+    // THE LANE'S SEVEN STAGES, modelled here as a delay of the marker, because the engine hands `acc_last` back seven
+    // clocks after the closing valid. The bench is not testing the lane; it is testing that the sequencer's write enable
+    // arrives seven clocks after the marker it raised.
+    localparam int unsigned LANE_STAGES = 7;
     logic [LANE_STAGES-1:0] last_pipe = '0;
     always_ff @(posedge clk) last_pipe <= { last_pipe[LANE_STAGES-2:0], lane_last };
     always_comb acc_last = last_pipe[LANE_STAGES-1];
@@ -212,7 +212,7 @@ module tb_forward_seq
         end
 
         // ---- THE COST: one clock per block, one for the fill, six for the lane, and nothing else
-        check(busy_n == block_n + 7, $sformatf("case kb %0d n %0d m %0d took %0d clocks, and %0d blocks with one of fill and six of lane is %0d",
+        check(busy_n == block_n + 8, $sformatf("case kb %0d n %0d m %0d took %0d clocks, and %0d blocks with one of fill and seven of lane is %0d",
                                                kb_c, n_c, m_c, busy_n, block_n, block_n + 7));
         $display("INFO: FORWARD_SEQ case kb %0d n %0d m %0d: %0d clocks, %0d fires, %0d words", kb_c, n_c, m_c, busy_n, fire_n, we_n);
     endtask
@@ -290,7 +290,7 @@ module tb_forward_seq
                 end
             end
         end
-        check(busy_n == block_n + 7, $sformatf("batch kb %0d n %0d m %0d took %0d clocks, and %0d blocks with one of fill and six of lane is %0d",
+        check(busy_n == block_n + 8, $sformatf("batch kb %0d n %0d m %0d took %0d clocks, and %0d blocks with one of fill and seven of lane is %0d",
                                                kb_c, n_c, m_c, busy_n, block_n, block_n + 7));
         $display("INFO: FORWARD_SEQ batch kb %0d n %0d m %0d: %0d clocks, %0d fires, %0d words", kb_c, n_c, m_c, busy_n, fire_n, we_n);
     endtask

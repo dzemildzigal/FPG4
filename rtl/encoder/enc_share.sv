@@ -86,10 +86,6 @@ module enc_share
     // ------------------------------------------------------------------ the encoder's inputs, one side selected
     logic signed [8:0]       p_exp_m;
     logic                    start_m, up_m;
-    logic signed [ACC_W-1:0] v_m[LANES];
-    logic                    vs_m[LANES];
-    logic signed [ACC_W-1:0] amax_m;
-    logic                    amax_ok_m;
     payload_t                p_w[LANES];
     scale_t                  scale_w;
     logic                    clip_w, done_w, amax_take_w;
@@ -98,18 +94,15 @@ module enc_share
         p_exp_m   = sel_train ? t_p_exp   : s_p_exp;
         start_m   = sel_train ? t_start   : s_start;
         up_m      = sel_train ? t_up      : s_up;
-        amax_m    = sel_train ? t_amax    : s_amax;
-        amax_ok_m = sel_train ? t_amax_ok : s_amax_ok;
-        for (int k = 0; k < LANES; k++) begin
-            v_m[k]  = sel_train ? t_v[k]  : s_v[k];
-            vs_m[k] = sel_train ? t_vs[k] : s_vs[k];
-        end
     end
 
-    enc_block #(.FMT(FMT), .LANES(LANES), .QUNITS(QUNITS), .STOCH(1'b0)) u_enc (
+    enc_block_dual #(.FMT(FMT), .LANES(LANES), .QUNITS(QUNITS), .STOCH(1'b0)) u_enc (
         .clk(clk), .clr(clr | s_clr),
         .seed_bus((16*QUNITS)'(0)), .p_exp(p_exp_m), .start(start_m), .up(up_m),
-        .v(v_m), .vs(vs_m), .amax(amax_m), .amax_ok(amax_ok_m), .amax_take(amax_take_w),
+        .sel_train(sel_train),
+        .s_v(s_v), .s_vs(s_vs), .t_v(t_v), .t_vs(t_vs),
+        .s_amax(s_amax), .t_amax(t_amax), .s_amax_ok(s_amax_ok), .t_amax_ok(t_amax_ok),
+        .amax_take(amax_take_w),
         .p(p_w), .scale(scale_w), .clip(clip_w), .nan(), .done(done_w), .draw_dbg());
 
     always_comb begin

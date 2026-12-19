@@ -92,7 +92,7 @@ module weight_loader3
     logic [1:0]  b_in_q;
     logic        par_in_q;
     logic        free0_q, free1_q, rel_parity_q;
-    logic [31:0] super_q;
+    logic [15:0] super_q;
 
     wire at_sg_start = (chunk_q == 3'd0) && (kb_in_q == 8'd0) && (b_in_q == 2'd0);
     wire buf_ok = par_in_q ? free1_q : free0_q;
@@ -104,7 +104,7 @@ module weight_loader3
     assign recs_written = rec_q;
     assign tiles_done   = tiles_wr_q;
     assign beats_in     = pu_beats;
-    assign super_loaded = super_q;
+    assign super_loaded = {16'd0, super_q};
     assign buf_free0    = free0_q;
     assign buf_free1    = free1_q;
 
@@ -163,7 +163,7 @@ module weight_loader3
             free0_q      <= 1'b0;
             free1_q      <= 1'b0;
             rel_parity_q <= 1'b0;
-            super_q      <= 32'd0;
+            super_q      <= 16'd0;
         end else begin
             done_q <= 1'b0;
             if (start && !active_q) begin
@@ -179,7 +179,7 @@ module weight_loader3
                 free0_q      <= 1'b1;
                 free1_q      <= 1'b1;
                 rel_parity_q <= 1'b0;
-                super_q      <= 32'd0;
+                super_q      <= 16'd0;
                 if (n_tiles == 32'd0) begin
                     active_q <= 1'b0;
                     done_q   <= 1'b1;
@@ -212,7 +212,7 @@ module weight_loader3
                             end else begin
                                 b_in_q   <= 2'd0;
                                 par_in_q <= ~par_in_q;
-                                super_q  <= super_q + 32'd1;
+                                super_q  <= super_q + 16'd1;
                             end
                         end
                         if (tiles_left_q == 32'd1) begin

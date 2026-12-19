@@ -41,7 +41,7 @@ add_files -norecurse [list \
     $root/stream/tile_stream_in.sv \
     $root/package/fpg4_pkg.sv $root/number/payload_dec.sv $root/number/payload_carry16.sv $root/datapath/align_shift.sv \
     $root/number/scale_prod.sv $root/datapath/term_mul.sv $root/datapath/acc48.sv $root/datapath/block_sum_tree.sv $root/datapath/lane.sv \
-    $root/datapath/lane_array.sv $root/memory/tile_mem.sv $root/memory/tile_mem_bank5.sv $root/memory/tile_mem_bank4.sv $root/memory/tile_bank16.sv $root/stream/axis_block_asm.sv $root/stream/out_stream.sv $root/engine/relu.sv $root/encoder/enc_block.sv $root/encoder/collector.sv $root/encoder/tile_encode.sv $root/encoder/enc_share.sv $root/encoder/tile_reencode.sv $root/encoder/amax16.sv $root/encoder/amax16p.sv $root/number/mag48.sv $root/number/norm_window.sv $root/number/payload_quant.sv $root/number/exp2_rom.sv $root/number/exp2_neg.sv $root/number/div_seq.sv $root/number/softmax_row.sv $root/number/softmax_tap.sv $root/number/hadamard16.sv $root/datapath/dz_colsum.sv $root/datapath/grad_relu.sv $root/datapath/grad_window.sv $root/datapath/store_step.sv $root/datapath/db_acc.sv $root/datapath/m_ema.sv $root/datapath/v_ema.sv $root/datapath/v_pow_half.sv $root/datapath/adam_delta.sv $root/datapath/step_at.sv $root/datapath/bfp_round.sv $root/datapath/v_store_r6.sv $root/datapath/inject.sv $root/datapath/decode_at_p.sv $root/datapath/store_project.sv $root/datapath/optim_loop.sv $root/datapath/step_walk.sv $root/datapath/train_seq.sv $root/datapath/rec_fetch.sv $root/datapath/rec_buf.sv $root/datapath/opt_engine.sv $root/datapath/opt_seq.sv $root/datapath/opt_serial.sv $root/datapath/opt_shift.sv $root/datapath/opt_bitlen.sv $root/datapath/shift_seq48.sv $root/datapath/opt_rec.sv $root/datapath/grad_rec.sv $root/datapath/lane_feeder.sv $root/datapath/da_feeder.sv $root/datapath/ans_block16.sv $root/datapath/ans_store.sv $root/datapath/stage_seq.sv $root/datapath/rot_mask.sv $root/datapath/dz_chain.sv $root/datapath/train_step.sv $root/datapath/tr_regs.sv $root/top/train_top.sv $root/top/engine_top.sv $root/top/train_aux.sv $root/top/softmax_aux.sv $root/number/log2_rom.sv $root/number/log2_q24.sv $root/number/quant_shift.sv $root/number/scale_snap.sv $root/engine/rng.sv $root/datapath/block_sum16.sv $root/number/payload_mul.sv $root/number/payload_mul16.sv $root/stream/dma_bridge.sv $root/engine/engine_core.sv $root/engine/forward_seq.sv $root/engine/rec_axi_wr.sv $root/stream/pack_unpack.sv $root/stream/weight_merge.sv $root/engine/weight_window.sv $root/engine/weight_axi_rd.sv $root/engine/weight_loader.sv $root/stream/weight_merge3.sv $root/stream/pack_unpack3.sv $root/engine/weight_loader3.sv $root/encoder/collector_wide.sv $root/datapath/acc_store.sv \
+    $root/datapath/lane_array.sv $root/memory/tile_mem.sv $root/memory/tile_mem_bank5.sv $root/memory/tile_mem_bank4.sv $root/memory/tile_bank16.sv $root/stream/axis_block_asm.sv $root/stream/out_stream.sv $root/engine/relu.sv $root/encoder/enc_block.sv $root/encoder/enc_block_dual.sv $root/encoder/collector.sv $root/encoder/tile_encode.sv $root/encoder/enc_share.sv $root/encoder/tile_reencode.sv $root/encoder/amax16.sv $root/encoder/amax16p.sv $root/number/mag48.sv $root/number/norm_window.sv $root/number/payload_quant.sv $root/number/exp2_rom.sv $root/number/exp2_neg.sv $root/number/div_seq.sv $root/number/softmax_row.sv $root/number/softmax_tap.sv $root/number/hadamard16.sv $root/datapath/dz_colsum.sv $root/datapath/grad_relu.sv $root/datapath/grad_window.sv $root/datapath/store_step.sv $root/datapath/db_acc.sv $root/datapath/m_ema.sv $root/datapath/v_ema.sv $root/datapath/v_pow_half.sv $root/datapath/adam_delta.sv $root/datapath/step_at.sv $root/datapath/bfp_round.sv $root/datapath/v_store_r6.sv $root/datapath/inject.sv $root/datapath/decode_at_p.sv $root/datapath/store_project.sv $root/datapath/optim_loop.sv $root/datapath/step_walk.sv $root/datapath/train_seq.sv $root/datapath/rec_fetch.sv $root/datapath/rec_buf.sv $root/datapath/opt_engine.sv $root/datapath/opt_seq.sv $root/datapath/opt_serial.sv $root/datapath/opt_shift.sv $root/datapath/opt_bitlen.sv $root/datapath/shift_seq48.sv $root/datapath/opt_rec.sv $root/datapath/grad_rec.sv $root/datapath/lane_feeder.sv $root/datapath/da_feeder.sv $root/datapath/ans_block16.sv $root/datapath/ans_store.sv $root/datapath/stage_seq.sv $root/datapath/rot_mask.sv $root/datapath/dz_chain.sv $root/datapath/train_step.sv $root/datapath/tr_regs.sv $root/top/train_top.sv $root/top/engine_top.sv $root/top/train_aux.sv $root/top/softmax_aux.sv $root/top/aux_cpu.sv $root/top/aux_engine.sv $root/top/aux_prog.sv $root/top/aux_tables.sv $root/number/log2_rom.sv $root/number/log2_q24.sv $root/number/quant_shift.sv $root/number/scale_snap.sv $root/engine/rng.sv $root/datapath/block_sum16.sv $root/number/payload_mul.sv $root/number/payload_mul16.sv $root/stream/dma_bridge.sv $root/engine/engine_core.sv $root/engine/forward_seq.sv $root/engine/rec_axi_wr.sv $root/stream/pack_unpack.sv $root/stream/weight_merge.sv $root/engine/weight_window.sv $root/engine/weight_axi_rd.sv $root/engine/weight_loader.sv $root/stream/weight_merge3.sv $root/stream/pack_unpack3.sv $root/engine/weight_loader3.sv $root/encoder/collector_wide.sv $root/datapath/acc_store.sv \
     $root/stream/out_path.sv $root/engine/fwd_shell.sv $root/engine/fwd_engine.sv $root/engine/layer_seq.sv $root/engine/run_sel.sv $root/engine/dgemm.sv $root/engine/dw_addr.sv $root/engine/da_addr.sv $root/stream/axis_gearbox.sv $root/registers/axil_regs.sv $root/registers/desc_ram.sv \
     $root/top/engine_top_bd.v ]
 update_compile_order -fileset sources_1
@@ -96,6 +96,10 @@ puts "STEP wrapper $wrapper"
 # ------------------------------------------------------------------ 5 the build
 set_property top fwd_wrapper [current_fileset]
 set_property STEPS.SYNTH_DESIGN.ARGS.MAX_DSP 0 [get_runs synth_1]
+# THE OUT-OF-CONTEXT GATE MEASURES THE LANES=64 ENGINE WITH -shreg_min_size 32: delay bits stay in flip flops
+# instead of SRL16E, the slice LUTs fall, and the measured netlist is the one that must fit the device. The
+# property goes on synth_1 and on every block design synthesis run, like MAX_DSP above.
+catch { set_property STEPS.SYNTH_DESIGN.ARGS.SHREG_MIN_SIZE 32 [get_runs synth_1] }
 # AND ON EVERY SYNTHESIS RUN THE BLOCK DESIGN CREATES. A module reference is synthesised as its own out-of-context IP
 # run (`fwd_fwdtop_0_synth_1`), and it does NOT inherit the top run's MAX_DSP: the first one-engine bitstream came
 # back with 16 DSP48E1 in forward_seq's 2-D address multiplies and WNS -1.94 ns through three cascaded DSPs, while
@@ -114,13 +118,14 @@ foreach _r [get_runs -filter {IS_SYNTHESIS == 1}] {
     # `-flatten_hierarchy full` (fwd_fwdtop_0 54,982 against syn_l64f 53,835). `full` lets the optimiser remove
     # hierarchy boundary logic, so the board build now measures the design the OOC gate sized.
     catch { set_property STEPS.SYNTH_DESIGN.ARGS.FLATTEN_HIERARCHY full $_r }
+    catch { set_property STEPS.SYNTH_DESIGN.ARGS.SHREG_MIN_SIZE 32 $_r }
     puts "STEP max_dsp 0 flatten [get_property -quiet STEPS.SYNTH_DESIGN.ARGS.FLATTEN_HIERARCHY $_r] on $_r"
 }
 
 # TWO LOAD CONTROLS, AND THEY EXIST BECAUSE FIVE BUILDS AT ONCE FROZE THIS MACHINE. Five Vivado runs at `-jobs 4` is
 # twenty jobs on eight cores, and the host stopped answering. Both default to the old behaviour so nothing changes
 # unless the environment asks for it. `FPG4_JOBS` sets the job count and `FPG4_STOP` sets the last step.
-set JOBS 4
+set JOBS 16
 if {[info exists ::env(FPG4_JOBS)] && $::env(FPG4_JOBS) ne ""} { set JOBS $::env(FPG4_JOBS) }
 set STOP write_bitstream
 if {[info exists ::env(FPG4_STOP)] && $::env(FPG4_STOP) ne ""} { set STOP $::env(FPG4_STOP) }
@@ -141,6 +146,17 @@ if {[info exists ::env(FPG4_PLACE)] && $::env(FPG4_PLACE) ne ""} {
     set_property STEPS.PLACE_DESIGN.ARGS.DIRECTIVE $::env(FPG4_PLACE) [get_runs impl_1]
     puts "STEP place directive $::env(FPG4_PLACE)"
 }
+catch { set_param general.maxThreads 16 }
+puts "STEP maxThreads [get_param general.maxThreads]"
+# The project run executes each step in a child Vivado process. A parent set_param does not reach that
+# process, and its measured default was 2 threads. Attach the hook to every step of every run.
+set thread_hook $root/maxthreads.tcl
+foreach _r [get_runs -filter {IS_SYNTHESIS == 1 || IS_IMPLEMENTATION == 1}] {
+    foreach _s {INIT_DESIGN SYNTH_DESIGN OPT_DESIGN PLACE_DESIGN PHYS_OPT_DESIGN ROUTE_DESIGN POST_ROUTE_PHYS_OPT_DESIGN WRITE_BITSTREAM} {
+        catch { set_property STEPS.$_s.TCL.PRE $thread_hook $_r }
+    }
+}
+puts "STEP thread hook $thread_hook on all runs"
 puts "STEP synthesis jobs $JOBS stop $STOP"
 launch_runs synth_1 -jobs $JOBS
 wait_on_run synth_1

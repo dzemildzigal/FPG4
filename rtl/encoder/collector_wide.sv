@@ -78,7 +78,7 @@ module collector_wide
             logic [2:0]              mag_step;
             logic                    amax_ok_q;
             logic                    send_q;
-            logic [31:0]             drops_q;
+            logic [7:0]              drops_q;
             logic                    cap_bank_q, proc_bank_q;
             logic [1:0]              full_q;
 
@@ -137,7 +137,7 @@ module collector_wide
             assign start   = (st == C_ENC);
             assign send    = send_q;
             assign groups  = (st != C_IDLE || full_q != 2'b00) ? 2'd1 : 2'd0;
-            assign drops   = drops_q;
+            assign drops   = {24'd0, drops_q};
 
             always_ff @(posedge clk) begin
                 if (clr) begin
@@ -146,7 +146,7 @@ module collector_wide
                     mag_step   <= 3'd0;
                     amax_ok_q  <= 1'b0;
                     send_q     <= 1'b0;
-                    drops_q    <= 32'd0;
+                    drops_q    <= 8'd0;
                     sgn_shelf  <= '0;
                     for (int i = 0; i < BLOCK; i++) mag_shelf[i] <= '0;
                     cap_bank_q <= 1'b0;
@@ -165,7 +165,7 @@ module collector_wide
                             else             full_q[1] <= 1'b1;
                             cap_bank_q <= ~cap_bank_q;
                         end else begin
-                            drops_q <= drops_q + 32'(LANES);
+                            if (drops_q != 8'hFF) drops_q <= drops_q + 8'd1;
                         end
                     end
 
@@ -232,7 +232,7 @@ module collector_wide
             logic [RW-1:0]           wr_base_q;
             logic                    amax_ok_q;
             logic                    send_q;
-            logic [31:0]             drops_q;
+            logic [7:0]              drops_q;
 
             logic [RW:0]             wr_row_full;
             logic [RW-1:0]           wr_row;
@@ -278,7 +278,7 @@ module collector_wide
             assign start   = (st == C_ENC);
             assign send    = send_q;
             assign groups  = (st == C_IDLE) ? {1'b0, fill_g[0]} : 2'd1;
-            assign drops   = drops_q;
+            assign drops   = {24'd0, drops_q};
 
             logic accept_v;
             assign accept_v = v_valid && (st == C_IDLE);
@@ -292,7 +292,7 @@ module collector_wide
                     wr_base_q  <= '0;
                     amax_ok_q  <= 1'b0;
                     send_q     <= 1'b0;
-                    drops_q    <= 32'd0;
+                    drops_q    <= 8'd0;
                     sgn_shelf  <= '0;
                     for (int i = 0; i < BLOCK; i++) mag_shelf[i] <= '0;
                 end else begin
@@ -301,9 +301,9 @@ module collector_wide
                     if (amax_done) amax_ok_q <= 1'b1;
                     if (amax_take) amax_ok_q <= 1'b0;
 
-                    if (v_valid && !accept_v) drops_q <= drops_q + 32'(LANES);
+                    if (v_valid && !accept_v) if (drops_q != 8'hFF) drops_q <= drops_q + 8'd1;
                     if (v_valid && (st == C_IDLE) && (int'(fill_g) >= int'(SUBG))) begin
-                        drops_q <= drops_q + 32'(LANES);
+                        if (drops_q != 8'hFF) drops_q <= drops_q + 8'd1;
                     end
 
                     case (st)

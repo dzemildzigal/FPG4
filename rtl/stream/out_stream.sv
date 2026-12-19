@@ -134,9 +134,9 @@ module out_stream
     // while the previous words are still going out, those two addresses are different: measured on the narrow join bench,
     // every logit was off by a few counts because each answer wore its neighbour's bias.
     logic [AW-1:0]      req_in;
-    logic [31:0]        sent_q;
-    logic [31:0]        stalls_q;
-    logic [31:0]        busy_q;
+    logic [23:0]        sent_q;
+    logic [15:0]        stalls_q;
+    logic [15:0]        busy_q;
     logic               last_packet;      // this walk ends the transfer, latched at `start`
 
     // NO MULTIPLY IN THIS BLOCK. `img_n * acc_words` is two variables, so the synthesiser built a DSP48 for it and the
@@ -206,8 +206,8 @@ module out_stream
             addr_in <= '0;
             m_valid <= 1'b0;
             last_packet <= 1'b1;
-            sent_q  <= 32'd0;
-            stalls_q <= 32'd0;
+            sent_q  <= 24'd0;
+            stalls_q <= 16'd0;
             // `busy_q` IS NOT CLEARED HERE. It has its own block below, and a register written by two `always_ff` blocks
             // is fault 38: the synthesiser refuses it with MDRV-1 after the whole gate has passed. `check_drivers.py`
             // named this line the first time it ran.
@@ -248,7 +248,7 @@ module out_stream
                         req_in <= addr_in;
                         st     <= WAIT;
                     end else begin
-                        stalls_q <= stalls_q + 32'd1;   // one clock held, one count
+                        stalls_q <= stalls_q + 16'd1;   // one clock held, one count
                     end
                 end
 
@@ -272,7 +272,7 @@ module out_stream
                     if (m_valid && m_ready) begin
                         // TWO WORDS LEAVE ON EVERY BEAT NOW, so the counter that the register file reports counts words
                         // and not beats. A reading that silently halved would look like a lost half of the run.
-                        sent_q <= sent_q + 32'd2;
+                        sent_q <= sent_q + 24'd2;
                         if (last_beat) begin
                             m_valid <= 1'b0;
                             lane    <= '0;
@@ -372,11 +372,11 @@ module out_stream
 
     // ONE COUNT PER CLOCK THE WALK IS NOT IDLE, which is exactly the window the overlap can steal back.
     always_ff @(posedge clk) begin
-        if (clr)                 busy_q <= 32'd0;
-        else if (st != IDLE)     busy_q <= busy_q + 32'd1;
+        if (clr)                 busy_q <= 16'd0;
+        else if (st != IDLE)     busy_q <= busy_q + 16'd1;
     end
-    assign clocks_busy = busy_q;
-    assign sent   = sent_q;
-    assign stalls = stalls_q;
+    assign clocks_busy = {16'd0, busy_q};
+    assign sent   = {8'd0, sent_q};
+    assign stalls = {16'd0, stalls_q};
 
 endmodule

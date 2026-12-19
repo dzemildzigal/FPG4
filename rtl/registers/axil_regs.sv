@@ -501,64 +501,54 @@ module axil_regs
 
     // THE READ MUX. Only the status word and the four accumulator words change without the processing system
     // writing them. Everything else is the register file itself.
+    // Case, not a priority if-chain: every full address is a parallel decode.
     always_comb begin
-        // THE TWO ADDRESSES ABOVE THE SIXTEEN WORD WINDOW ARE TESTED FIRST, ON THE FULL ADDRESS. Testing them after
-        // the `[5:2]` cases was a fault, because 0x40 has bits [5:2] equal to zero and hit the identifier branch: the
-        // read of lane 3 returned 0x46504734 on silicon. The same would have happened to 0x44.
-        if      (ar_addr_q == 8'h40)      s_axil_rdata = out_q[3][31:0];
-        // BITS [11:8] ARE THE LAYER NOW RUNNING. A model run is a loop, and without this word the only way to tell
-        // which layer a stall belongs to is to guess.
-        else if (ar_addr_q == 8'h44)      s_axil_rdata = {20'd0, mlayer, 5'd0, phase_q};
-        // HOW MANY STORE WORDS THE BRIDGE HAS COUNTED. This is the number that says whether a load arrived at all,
-        // and it is the first thing to read when the engine answers zero.
-        else if (ar_addr_q == 8'h48)      s_axil_rdata = words_loaded;
-        else if (ar_addr_q == 8'h4C)      s_axil_rdata = st_pulses;
-        else if (ar_addr_q == 8'h50)      s_axil_rdata = acc_bytes;
-        else if (ar_addr_q == 8'h54)      s_axil_rdata = dw_count;
-        else if (ar_addr_q == 8'h58)      s_axil_rdata = {25'd0, aw_last};
-        else if (ar_addr_q == 8'h5C)      s_axil_rdata = {{(32-AW){1'b0}}, dbg_addr_r};
-        else if (ar_addr_q == 8'h60)      s_axil_rdata = dbg_word[31:0];
-        else if (ar_addr_q == 8'h64)      s_axil_rdata = dbg_word[63:32];
-        else if (ar_addr_q == 8'h68)      s_axil_rdata = {24'd0, dbg_word[71:64]};
-        else if (ar_addr_q == 8'h6C)      s_axil_rdata = raw_acc[31:0];
-        else if (ar_addr_q == 8'h70)      s_axil_rdata = {{(32-ACC_W+32){1'b0}}, raw_acc[ACC_W-1:32]};
-        else if (ar_addr_q == 8'h74)      s_axil_rdata = acc_stats;
-        else if (ar_addr_q == 8'hA8)      s_axil_rdata = busy_cycles;
-        else if (ar_addr_q == 8'hC4)      s_axil_rdata = wait_cycles;
-        else if (ar_addr_q == 8'hC8)      s_axil_rdata = idle_cycles;
-        else if (ar_addr_q == 8'hCC)      s_axil_rdata = noreq_cycles;
-        else if (ar_addr_q == 8'hD0)      s_axil_rdata = tick32;
-        else if (ar_addr_q == 8'hD4)      s_axil_rdata = last_run_at;
-        else if (ar_addr_q == 8'hD8)      s_axil_rdata = done_at;
-        else if (ar_addr_q == 8'hE0)      s_axil_rdata = {ro_sent[15:0], 15'd0, ro_busy};
-        else if (ar_addr_q == 8'hE4)      s_axil_rdata = ro_sent;
-        // THE RING STATE IN ONE WORD: the windows waiting, the window being filled, and the blocks done in it. A
-        // stalled byte count with zero credits says the stream stopped for flow control, not that it was lost.
-        // [31:16] blocks done in the window being filled, [12:8] windows waiting, [4:0] the window being filled.
-        else if (ar_addr_q == 8'hB8)      s_axil_rdata = {win_bcnt, 3'd0, win_credits, 3'd0, win_w};
-        else if (ar_addr_q == 8'h78)      s_axil_rdata = {clr_pulses, start_pulses, tick_eng[7:0], tick_top[7:0]};
-        else if (ar_addr_q == 8'h7C)      s_axil_rdata = first_fire;
-        else if (ar_addr_q == 8'hEC)      s_axil_rdata = enc_blocks;
-        // BIT 1 IS THE STORE OVERFLOW FLAG. The word had seven spare bits between the pend flag and the clip count, and a
-        // batch that does not fit its store is exactly the kind of thing that must be readable and not inferred.
-        else if (ar_addr_q == 8'hF0)      s_axil_rdata = {8'd0, enc_drops[7:0], enc_clips[7:0], 6'd0, acc_over, enc_pend_w};
-        else if (ar_addr_q == 8'h90)      s_axil_rdata = ro_stalls;
-        // THE WALK'S OWN CLOCKS. `0xC8` says how many clocks an image wastes; this says how much of that is the walk. The
-        // simulation answered before the register was ever built: `tb_board_path` reads 199 clocks an image, 91 + 91 + 17
-        // for 16, 16 and 3 addresses at 5 clocks each, so the plan's 175 stood (`rtl-plan` 5.71 outcome, fault 45).
-        else if (ar_addr_q == 8'h98)      s_axil_rdata = ro_clocks_busy;
-        else if (ar_addr_q == 8'h9C)      s_axil_rdata = wl_cycles;
-        else if (ar_addr_q == 8'hA0)      s_axil_rdata = wl_tuples;
-        else if (ar_addr_q == 8'hF4)      s_axil_rdata = enc_drops;
-        else if (ar_addr_q == 8'hF8)      s_axil_rdata = enc_groups;
-        else if (ar_addr_q == 8'hFC)      s_axil_rdata = enc_lost;
-        else if (ar_addr_q[5:2] == 6'd0)  s_axil_rdata = ID_VALUE;
-        else if (ar_addr_q[5:2] == 6'd2)  s_axil_rdata = {29'd0, acc_we_seen, done, busy};
-        else if (ar_addr_q[5:2] == 6'd11) s_axil_rdata = {24'd0, fires};
-        else if (ar_addr_q[5:2] == 6'd13) s_axil_rdata = out_q[0][31:0];
-        else if (ar_addr_q[5:2] == 6'd14) s_axil_rdata = out_q[1][31:0];
-        else if (ar_addr_q[5:2] == 6'd15) s_axil_rdata = out_q[2][31:0];
-        else                              s_axil_rdata = regs[ar_addr_q[5:2]];
+        s_axil_rdata = 32'd0;
+        case (ar_addr_q)
+            8'h40: s_axil_rdata = out_q[3][31:0];
+            8'h44: s_axil_rdata = {20'd0, mlayer, 5'd0, phase_q};
+            8'h48: s_axil_rdata = words_loaded;
+            8'h4C: s_axil_rdata = st_pulses;
+            8'h50: s_axil_rdata = acc_bytes;
+            8'h54: s_axil_rdata = dw_count;
+            8'h58: s_axil_rdata = {25'd0, aw_last};
+            8'h5C: s_axil_rdata = {{(32-AW){1'b0}}, dbg_addr_r};
+            8'h60: s_axil_rdata = dbg_word[31:0];
+            8'h64: s_axil_rdata = dbg_word[63:32];
+            8'h68: s_axil_rdata = {24'd0, dbg_word[71:64]};
+            8'h6C: s_axil_rdata = raw_acc[31:0];
+            8'h70: s_axil_rdata = {{(32-ACC_W+32){1'b0}}, raw_acc[ACC_W-1:32]};
+            8'h74: s_axil_rdata = acc_stats;
+            8'h78: s_axil_rdata = {clr_pulses, start_pulses, tick_eng[7:0], tick_top[7:0]};
+            8'h7C: s_axil_rdata = first_fire;
+            8'h90: s_axil_rdata = ro_stalls;
+            8'h98: s_axil_rdata = ro_clocks_busy;
+            8'hA8: s_axil_rdata = busy_cycles;
+            8'hB8: s_axil_rdata = {win_bcnt, 3'd0, win_credits, 3'd0, win_w};
+            8'hD0: s_axil_rdata = tick32;
+            8'hD4: s_axil_rdata = last_run_at;
+            8'hD8: s_axil_rdata = done_at;
+            8'hE0: s_axil_rdata = {ro_sent[15:0], 15'd0, ro_busy};
+            8'hE4: s_axil_rdata = ro_sent;
+            8'hEC: s_axil_rdata = enc_blocks;
+            8'hF0: s_axil_rdata = {8'd0, enc_drops[7:0], enc_clips[7:0], 6'd0, acc_over, enc_pend_w};
+            8'hF4: s_axil_rdata = enc_drops;
+            8'hF8: s_axil_rdata = enc_groups;
+            8'hFC: s_axil_rdata = enc_lost;
+            default: begin
+                if (ar_addr_q < 8'h40) begin
+                    case (ar_addr_q[5:2])
+                        6'd0:  s_axil_rdata = ID_VALUE;
+                        6'd2:  s_axil_rdata = {29'd0, acc_we_seen, done, busy};
+                        6'd11: s_axil_rdata = {24'd0, fires};
+                        6'd13: s_axil_rdata = out_q[0][31:0];
+                        6'd14: s_axil_rdata = out_q[1][31:0];
+                        6'd15: s_axil_rdata = out_q[2][31:0];
+                        default: s_axil_rdata = regs[ar_addr_q[5:2]];
+                    endcase
+                end
+            end
+        endcase
     end
 
 endmodule

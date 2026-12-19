@@ -37,6 +37,21 @@ module tb_lane
   logic                    in_last = 1'b0;
   payload_t                ia[BLOCK], iw[BLOCK];
   scale_t                  sc_a = '0, sc_w = '0;
+  logic signed [10:0]      p27_ea;
+  logic [3:0]              na_i;
+  logic                    sa_nan_i;
+  logic [5:0]              ea_d;
+  always_comb begin
+    if (FMT == SCALE_UE6M2) begin
+      na_i = 4'd4 + {2'b00, sc_a[1:0]};
+      ea_d = sc_a[7:2];
+    end else begin
+      na_i = 4'd8 + {1'b0, sc_a[2:0]};
+      ea_d = {1'b0, sc_a[7:3]};
+    end
+    sa_nan_i = (sc_a == SCALE_NAN);
+    p27_ea   = p27 - $signed({5'b0, ea_d});
+  end
   logic signed [ACC_W-1:0] acc;
   logic                    ovf, nan, acc_valid, acc_last;
 

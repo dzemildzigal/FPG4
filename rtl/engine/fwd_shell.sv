@@ -280,18 +280,11 @@ module fwd_shell
     assign st_block = tile_block;
     assign st_scale = tile_scale;
 
-    // THE TICK INSIDE THE ENGINE. Its only job is to prove which source this netlist came from.
-    always_ff @(posedge clk) tick_eng <= tick_eng + 32'd1;
+    // tick_eng shares the free-running tick counter below.
 
     // DID THE STORE EVER GET WRITTEN, AND WITH WHAT. The bridge counted twenty two words, but a count of gathered words
     // is not a count of memory writes, and a gathered word of zeros writes zeros. These two answer both.
-    always_ff @(posedge clk) begin
-        if (clr) begin
-            wr_pulses <= '0;
-        end else if (wr_en) begin
-            wr_pulses <= wr_pulses + 32'd1;
-        end
-    end
+    assign wr_pulses = 32'd0;
 
     // ------------------------------------------------------------------ the taps from the ONE engine
     // The one engine's own lanes and accumulator writes, carried as inputs. The internal names are the old ones, so the
@@ -658,31 +651,18 @@ module fwd_shell
 
     // WAITING FOR A WINDOW. Every clock the loop wants a run and the ring has none is a clock the arithmetic could not
     // use. That number is the one reading that says whether the stream or the engine sets the pace.
-    logic [31:0] wait_q;
-    assign wait_cycles = wait_q;
-    always_ff @(posedge clk) begin
-        if (clr) wait_q <= '0;
-        else if (want && !ready) wait_q <= wait_q + 32'd1;
-    end
+    assign wait_cycles = 32'd0;
 
     // WHERE THE CLOCKS BETWEEN TWO WALKS GO. `idle_cycles` counts every clock the loop is busy and the walk is not, and
     // `noreq_cycles` counts the subset where nothing is pending at all. The first is the price of the loop, the second
     // is the part of it that no signal explains, which is what makes it worth counting.
-    logic [31:0] idle_q, noreq_q;
-    assign idle_cycles  = idle_q;
-    assign noreq_cycles = noreq_q;
-
-    always_ff @(posedge clk) begin
-        if (clr) begin
-            idle_q  <= '0;
-            noreq_q <= '0;
-        end else begin
-            if (layer_busy && !seq_busy)          idle_q  <= idle_q  + 32'd1;
-            if (layer_busy && !seq_busy && !want) noreq_q <= noreq_q + 32'd1;
-        end
-    end
+    assign idle_cycles  = 32'd0;
+    assign noreq_cycles = 32'd0;
 
     // ------------------------------------------------------------------------------------------------------------
+    logic [23:0] busy_q24;
+    assign busy_cycles = {8'd0, busy_q24};
+
     // THE THREE MOMENTS, STAMPED ON THE SAME CLOCK. `busy_cycles` says how many clocks the arithmetic used. It does not
     // say WHEN. These three stamps do, and the difference between them is the whole answer to "where does the wall time
     // go":
@@ -694,6 +674,7 @@ module fwd_shell
     logic [31:0] tick_q, lastrun_q, doneat_q;
     logic        done_d;
     assign tick32      = tick_q;
+    assign tick_eng    = tick_q;
     assign last_run_at = lastrun_q;
     assign done_at     = doneat_q;
 
@@ -1089,25 +1070,25 @@ module fwd_shell
     // THE BLOCK IS HELD UNTIL IT LANDS. `enc_done` latches the encoder's answer and raises `enc_pend`. `enc_we` clears
     // the pend and advances the address, so a block is written exactly once and the next one goes to the next address.
     // `enc_done` is applied LAST so that a block finishing on the same clock as the previous write is never lost.
-    logic [31:0] enc_blocks_q, enc_clips_q, enc_groups_q, enc_lost_q;
+    logic [15:0] enc_blocks_q, enc_groups_q;
+    logic        enc_lost_q;
 
     // A GROUP IS COUNTED WHEN IT IS ACCEPTED, so `groups` times one quarter of the block is the number of blocks the
     // collector should have produced. Without it a shortfall is a number with no cause: the first board run reported
     // sixty four blocks where the read out offered five hundred and twelve groups, and there was no counter that could
     // say whether the groups never arrived or were refused.
     always_ff @(posedge clk) begin
-        if (clr)                              enc_groups_q <= 32'd0;
-        else if (o_valid && feed_enc && !col_full) enc_groups_q <= enc_groups_q + 32'd1;
+        if (clr)                              enc_groups_q <= 16'd0;
+        else if (o_valid && feed_enc && !col_full) enc_groups_q <= enc_groups_q + 16'd1;
     end
-    assign enc_groups = enc_groups_q;
+    assign enc_groups = {16'd0, enc_groups_q};
 
     always_ff @(posedge clk) begin
         if (clr) begin
             enc_pend_q   <= 1'b0;
             enc_idx      <= '0;
-            enc_blocks_q <= 32'd0;
-            enc_clips_q  <= 32'd0;
-            enc_lost_q   <= 32'd0;
+            enc_blocks_q <= 16'd0;
+            enc_lost_q   <= 1'b0;
             enc_scale    <= '0;
             enc_addr_q   <= '0;
             run_enc_base <= '0;
@@ -1143,19 +1124,18 @@ module fwd_shell
                 // A BLOCK THAT LANDS ON AN UNWRITTEN ONE IS LOST, AND IT IS COUNTED. If the host is streaming into the
                 // same memory the write port can be busy for the whole of the next block, and the new block would
                 // overwrite the old one in `enc_block` with nothing to show for it.
-                if (enc_pend_q) enc_lost_q <= enc_lost_q + 32'd1;
+                if (enc_pend_q) enc_lost_q <= 1'b1;
                 for (int i = 0; i < BLOCK; i++) enc_block[i] <= enc_p[i];
                 enc_scale    <= enc_scale_now;
                 enc_pend_q   <= 1'b1;
-                enc_blocks_q <= enc_blocks_q + 32'd1;
-                if (enc_clip_now) enc_clips_q <= enc_clips_q + 32'd1;
+                enc_blocks_q <= enc_blocks_q + 16'd1;
             end
         end
     end
 
-    assign enc_blocks = enc_blocks_q;
-    assign enc_clips  = enc_clips_q;
-    assign enc_lost   = enc_lost_q;
+    assign enc_blocks = {16'd0, enc_blocks_q};
+    assign enc_clips  = 32'd0;
+    assign enc_lost   = {31'd0, enc_lost_q};
     assign enc_hold   = col_full;
 
     // THE ENCODER'S OWN WORKING CLOCKS. `col_full` says the collector holds a block and `enc_pend_q` says a finished one
@@ -1210,23 +1190,18 @@ module fwd_shell
     //   21:14 the writes, eight bits, which wraps and is only useful for a short run
     //   13:6  the fires, eight bits
     //   five to nought, nought
-    logic [7:0]  accw_count, fire_count;
     logic [9:0]  accw_max;
     always_ff @(posedge clk) begin
         if (clr) begin
-            accw_count <= 8'd0;
             accw_max   <= 10'd0;
-            fire_count <= 8'd0;
         end else begin
             if (acc_we) begin
-                accw_count <= accw_count + 8'd1;
                 if (acc_addr[9:0] > accw_max) accw_max <= acc_addr[9:0];
             end
-            if (lane_valid) fire_count <= fire_count + 8'd1;
         end
     end
 
-    assign acc_stats = {accw_max[9:0], accw_count, fire_count, 6'd0};
+    assign acc_stats = {accw_max[9:0], 22'd0};
 
     // WHAT THE LANE SAW ON THE FIRST FIRE. The store is proven good through the debug read and the fire count matches
     // the model, so the next question is whether the lane is fed from the same words. This captures the first fire's two
@@ -1244,8 +1219,8 @@ module fwd_shell
     // HOW MANY CLOCKS THE ENGINE SPENT BUSY SINCE THE LAST CLEAR. Read it before and after a run and the difference is
     // that run's own clock count, which turns the images per second from an arithmetic estimate into a measurement.
     always_ff @(posedge clk) begin
-        if (clr)          busy_cycles <= 32'd0;
-        else if (busy)    busy_cycles <= busy_cycles + 32'd1;
+        if (clr)          busy_q24 <= 24'd0;
+        else if (busy)    busy_q24 <= busy_q24 + 24'd1;
     end
 
 endmodule

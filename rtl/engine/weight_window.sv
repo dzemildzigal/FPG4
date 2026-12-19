@@ -54,9 +54,19 @@ module weight_window
             // FORCE BLOCK RAM. Without the attribute the synthesis heuristic moves small lane memories to
             // distributed RAM whenever block RAM is busy. The explicit attribute keeps every lane in block RAM.
             (* ram_style = "block" *) logic [71:0] mem [0:MDEPTH-1];
-            always_ff @(posedge clk) begin
-                if (wr_en[g]) mem[map_addr(wr_addr[g])] <= wr_data[g];
-                if (rd_en)    rd_data[g] <= mem[map_addr(rd_addr[g])];
+            if (LANES > 16) begin : g_always
+                // ABOVE SIXTEEN LANES THE READER ALWAYS CHANGES ADDRESS WHEN IT STEPS, and the consumer
+                // ignores rd_data while no read is in flight. Reading every clock removes rd_en from
+                // 64 RAMB18 enables; that net measured 8 ns of route in build_l64aux3.
+                always_ff @(posedge clk) begin
+                    if (wr_en[g]) mem[map_addr(wr_addr[g])] <= wr_data[g];
+                    rd_data[g] <= mem[map_addr(rd_addr[g])];
+                end
+            end else begin : g_gated
+                always_ff @(posedge clk) begin
+                    if (wr_en[g]) mem[map_addr(wr_addr[g])] <= wr_data[g];
+                    if (rd_en)    rd_data[g] <= mem[map_addr(rd_addr[g])];
+                end
             end
         end
     endgenerate

@@ -63,7 +63,7 @@ module weight_axi_rd
     logic [AXI_AW-1:0]  araddr_q;
     logic [7:0]         arlen_q;
     logic               arvalid_q;
-    logic [31:0]        issue_left_q;
+    logic [15:0]        issue_left_q;
     logic [31:0]        total_q;
     logic [31:0]        recv_q;
     logic [31:0]        bursts_q;
@@ -78,7 +78,7 @@ module weight_axi_rd
         page_left = 13'd4096 - {1'b0, addr_q[11:0]};
         beats_4k  = page_left[12:3];
         len_c     = 6'(MAX_BURST);
-        if (issue_left_q < 32'(len_c)) len_c = issue_left_q[5:0];
+        if (issue_left_q < 16'(len_c)) len_c = issue_left_q[5:0];
         if (beats_4k < 10'(len_c))     len_c = beats_4k[5:0];
         if (len_c == 6'd0)             len_c = 6'd1;
     end
@@ -134,7 +134,7 @@ module weight_axi_rd
                     active_q     <= 1'b1;
                     err_q        <= 1'b0;
                     addr_q       <= base_addr;
-                    issue_left_q <= n_beats;
+                    issue_left_q <= n_beats[15:0];
                     total_q      <= n_beats;
                     recv_q       <= 32'd0;
                     bursts_q     <= 32'd0;
@@ -148,11 +148,11 @@ module weight_axi_rd
                         arvalid_q    <= 1'b0;
                         out_q        <= out_q + OW'(1);
                         bursts_q     <= bursts_q + 32'd1;
-                        issue_left_q <= issue_left_q - ({24'd0, arlen_q} + 32'd1);
+                        issue_left_q <= issue_left_q - (16'(arlen_q) + 16'd1);
                         // L = arlen + 1; byte step = L << 3, no multiply.
                         addr_q <= addr_q + AXI_AW'({arlen_q, 3'b000}) + AXI_AW'(8);
                     end
-                end else if ((issue_left_q != 32'd0) && (int'(out_q) < OUTSTANDING)) begin
+                end else if ((issue_left_q != 16'd0) && (int'(out_q) < OUTSTANDING)) begin
                     arvalid_q <= 1'b1;
                     araddr_q  <= addr_q;
                     arlen_q   <= 8'(len_c) - 8'd1;
@@ -167,7 +167,7 @@ module weight_axi_rd
                         // The last response of the last burst closes the transfer. This does not
                         // depend on the diagnostic recv/total counters, so synthesis drops them when
                         // beats and beat_last are unconnected.
-                        if ((out_q == OW'(1)) && (issue_left_q == 32'd0) && !arvalid_q) begin
+                        if ((out_q == OW'(1)) && (issue_left_q == 16'd0) && !arvalid_q) begin
                             active_q  <= 1'b0;
                             done_q    <= 1'b1;
                             arvalid_q <= 1'b0;

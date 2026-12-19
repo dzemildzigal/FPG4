@@ -574,9 +574,10 @@ module forward_seq
     // element the NEXT element's closing fire latched a new address before the previous answer arrived: measured, six
     // elements produced five writes and every element below the last kept its neighbour's number. The address now goes
     // through a pipe of exactly the same depth as the lane's marker, so it arrives on the clock the marker arrives.
-    // THE DEPTH IS THE LANE'S SIX STAGES. `in_last` passes r1, r1b, r2, r3, r4 and `last_q` before the marker is raised,
-    // so the answer and its address must be delayed by six. A wrong depth here shows up as answers in the wrong words.
-    localparam int LAST_DLY = 6;
+    // THE DEPTH IS THE LANE'S SEVEN STAGES. `in_last` passes r0, r1, r1b, r2, r3, r4 and `last_q` before the marker is
+    // raised, so the answer and its address must be delayed by seven. A wrong depth here shows up as answers in the
+    // wrong words or a run that never finishes.
+    localparam int LAST_DLY = 7;
 
     // THE STORE'S ADDRESS IS THE ELEMENT INDEX DIVIDED BY THE LANE COUNT. It holds four elements per word, so a row of
     // eight outputs occupies two words and not eight. Writing the element index directly put every word at address

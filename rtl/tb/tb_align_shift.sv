@@ -20,7 +20,7 @@ module tb_align_shift;
 
   assign p27 = 11'sd27 - $signed({{3{e[7]}}, e});
 
-  align_shift dut (.t(t), .y(y), .p27(p27), .a(a), .ovf(ovf));
+  align_shift dut (.t(t), .s_full(p27), .a(a), .ovf(ovf));
 
   int checks = 0;
   int fails  = 0;

@@ -36,19 +36,36 @@ module acc_store
 
     generate
         if (LANES > 16) begin : g_wide_block
-            localparam int unsigned WW = LANES * ACC_W;
-            (* ram_style = "block" *) logic [WW-1:0] mem [0:DEPTH-1];
+            // At LANES=64 the 3072-bit wide, 16-deep accumulator store maps to 43 RAMB36 tiles.
+            // Four lanes move to distributed RAM: the block part becomes 2880 bits (40 RAMB36 tiles),
+            // which frees 3 block RAM tiles for the block-design DMA. The distributed part costs ~200 LUT.
+            localparam int unsigned NDIST = (LANES >= 64) ? 4 : 0;
+            localparam int unsigned NB    = LANES - NDIST;
+            localparam int unsigned WW    = NB * ACC_W;
             logic [WW-1:0] wr_pack;
             logic [WW-1:0] rd_q;
             always_comb begin
-                for (int k = 0; k < LANES; k++) wr_pack[k*ACC_W +: ACC_W] = wr_data[k];
+                for (int k = 0; k < NB; k++) wr_pack[k*ACC_W +: ACC_W] = wr_data[k];
             end
-            always_ff @(posedge clk) begin
-                if (wr_en) mem[wr_addr] <= wr_pack;
-                if (rd_en) rd_q <= mem[rd_addr];
+            if (NB > 0) begin : g_blk
+                (* ram_style = "block" *) logic [WW-1:0] mem [0:DEPTH-1];
+                always_ff @(posedge clk) begin
+                    if (wr_en) mem[wr_addr] <= wr_pack;
+                    if (rd_en) rd_q <= mem[rd_addr];
+                end
+                always_comb begin
+                    for (int k = 0; k < NB; k++) rd_wide[k] = signed'(rd_q[k*ACC_W +: ACC_W]);
+                end
             end
-            always_comb begin
-                for (int k = 0; k < LANES; k++) rd_wide[k] = signed'(rd_q[k*ACC_W +: ACC_W]);
+            for (genvar g = 0; g < NDIST; g++) begin : g_dst
+                localparam int unsigned L = NB + g;
+                (* ram_style = "distributed" *) logic signed [ACC_W-1:0] mem_d [0:DEPTH-1];
+                logic signed [ACC_W-1:0] q_d;
+                always_ff @(posedge clk) begin
+                    if (wr_en) mem_d[wr_addr] <= wr_data[L];
+                    if (rd_en) q_d <= mem_d[rd_addr];
+                end
+                assign rd_wide[L] = q_d;
             end
         end else begin : g_bank
             for (genvar g = 0; g < LANES; g++) begin : g_bank_lane

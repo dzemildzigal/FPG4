@@ -51,10 +51,28 @@ module lane_array
     // sum, 0 to 126, so the 11-bit signed sum has no wrap.
     logic signed [10:0] p27_c;
     assign p27_c = $signed({{2{p_exp[8]}}, p_exp}) + 11'sd27;
-    // One pipeline register per array, aligned with the lane input pipeline. The descriptor changes between
-    // layers, so the point is stable long before a term reaches the align stage.
-    logic signed [10:0] p27_q = '0;
-    always_ff @(posedge clk) p27_q <= p27_c;
+
+    // Every lane receives the same activation scale code sc_a. Decode its mantissa, NaN and exponent once
+    // here instead of sixty-four times inside the lanes. p27_ea is p_exp + 27 minus that exponent; each lane
+    // subtracts its own B exponent.
+    logic [3:0]        na_s;
+    logic              sa_nan_s;
+    logic [5:0]        ea_s;
+    logic signed [10:0] p27_ea;
+    always_comb begin
+        unique case (FMT)
+            SCALE_UE6M2: begin
+                na_s = 4'd4 + {2'b00, sc_a[0][1:0]};
+                ea_s = sc_a[0][7:2];
+            end
+            SCALE_UE5M3: begin
+                na_s = 4'd8 + {1'b0, sc_a[0][2:0]};
+                ea_s = {1'b0, sc_a[0][7:3]};
+            end
+        endcase
+        sa_nan_s = (sc_a[0] == SCALE_NAN);
+        p27_ea   = p27_c - $signed({5'b0, ea_s});
+    end
 
     genvar k;
     generate
@@ -66,9 +84,10 @@ module lane_array
                 .in_last   (in_last),
                 .ia        (ia[k]),
                 .iw        (iw[k]),
-                .sc_a      (sc_a[k]),
                 .sc_w      (sc_w[k]),
-                .p27       (p27_q),
+                .na_i      (na_s),
+                .sa_nan_i  (sa_nan_s),
+                .p27_ea    (p27_ea),
                 .acc       (acc[k]),
                 .ovf       (ovf[k]),
                 .nan       (nan[k]),

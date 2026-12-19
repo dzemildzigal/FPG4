@@ -213,19 +213,16 @@ module train_step
     logic signed [GW-1:0] ss_dw_acc[LANES], ss_da_acc[LANES];
     logic [31:0] tiles_a, tiles_z, tiles_w, ss_clocks;
 
-    // ---- the two record writers
-    logic                 dw_rdy, dw_busy, dw_done, dw_wr_en;
-    logic [RAW-1:0]       dw_wr_addr;
-    logic [63:0]          dw_wr_data;
-    logic [15:0]          dw_rec;
-    logic [3:0]           dw_beat;
-    logic [LANES*GW-1:0]  dw_lane_g;
-    logic                 da_rdy, da_busy, da_done, da_wr_en;
-    logic [RAW-1:0]       da_wr_addr;
-    logic [63:0]          da_wr_data;
-    logic [15:0]          da_rec;
-    logic [3:0]           da_beat;
-    logic [LANES*GW-1:0]  da_lane_g;
+    // ---- ONE shared record writer (dW and dA never write at the same time)
+    logic                 grad_rdy, grad_busy, grad_done, grad_wr_en;
+    logic [RAW-1:0]       grad_wr_addr;
+    logic [63:0]          grad_wr_data;
+    logic [15:0]          grad_rec_dbg;
+    logic [3:0]           grad_beat_dbg;
+    logic                 da_phase, da_pending, cfg_da, start_da, start_grad, use_da_cfg;
+    logic                 dw_rdy, da_rdy, dw_fire, da_fire;
+    logic                 dw_done, da_done;
+    logic [LANES*GW-1:0]  dw_lane_g, da_lane_g;
 
     // ---- the rotation
     logic        ch_busy, ch_done;
@@ -283,10 +280,16 @@ module train_step
     // issues in one. The take is not dropped: the reduction is held while the writer for that stream is not ready, and the
     // answer stays on its ports until it is taken.
     logic hold;
-    logic dw_fire, da_fire;
     // THE TWO CONSUMERS ACCEPT ON ONE CLOCK: a held take was accepted by the ready one and again by the other.
+    assign dw_rdy  = grad_rdy && !cfg_da;
+    assign da_rdy  = grad_rdy &&  cfg_da;
     assign dw_fire = ss_dw_take && dw_rdy;
     assign da_fire = ss_da_take && da_rdy && an_rdy;
+    assign dw_done = grad_done && !cfg_da;
+    assign da_done = grad_done &&  cfg_da;
+    assign use_da_cfg = da_pending;
+    assign start_da   = da_pending && !grad_busy && (st != S_MUL);
+    assign start_grad = (st == S_STAGE) || start_da;
 
     always_comb begin
         // THE ANSWER WINDOW IS A THIRD CONSUMER OF THE dA TAKE: the take is four features written over four clocks, so
@@ -326,7 +329,7 @@ module train_step
         .dbg_en(dbg_en), .dbg_addr(dbg_addr), .dbg_word(dbg_word),
         .dbg_lane_valid(dbg_lane_valid), .dbg_acc_we(dbg_acc_we), .dbg_acc_addr(dbg_acc_addr),
         .dbg_acc0(dbg_acc0), .dbg_first_fire(dbg_first_fire), .dbg_fires(dbg_fires),
-        .dbg_phase(dbg_phase), .walk_busy(walk_busy),
+        .dbg_phase(dbg_phase), .walk_busy(walk_busy), .da_phase(da_phase),
         .blk_we(blk_we), .blk_addr(blk_addr), .blk_data(blk_data), .blk_scale(blk_scale), .blk_msk(blk_msk),
         .fw_take(fw_take), .fw_acc(fw_acc),
         .busy(ss_busy), .done(ss_done),
@@ -344,24 +347,21 @@ module train_step
         .tmax_start(tmax_start), .tmax_valid(tmax_valid), .tmax_last(tmax_last), .tmax_v(tmax_v),
         .tmax_mag(tmax_mag), .tmax_mag_now(tmax_mag_now), .tmax_done(tmax_done));
 
-    // THE WEIGHT GRADIENT: one take is four values of one record, and the record is sixteen rows of one column.
-    grad_rec #(.N(16), .GW(GW), .AW(RAW), .LANES(LANES)) u_dw (
+    // ONE RECORD WRITER FOR BOTH GRADIENTS. The stream is the same `as_rdata` for dW and dA, and the
+    // two passes are sequential, so a second copy of the 768-bit hold and its 12:1 word mux is unused
+    // during either pass. It loads the dW configuration on S_STAGE and the dA configuration when the
+    // stage sequencer announces the dA walk.
+    grad_rec #(.N(16), .GW(GW), .AW(RAW), .LANES(LANES)) u_grad (
         .clk(clk), .clr(clr),
-        .start(st == S_STAGE), .stall(rec_stall),
-        .base(rec_base[lay]), .stride(rec_stride[lay]), .nrec(nrec_w[lay]), .goff(goff_w),
-        .vld(dw_fire), .lane_g(dw_lane_g),
-        .wr_en(dw_wr_en), .wr_addr(dw_wr_addr), .wr_data(dw_wr_data),
-        .dbg_rec(dw_rec), .dbg_beat(dw_beat), .ready(dw_rdy), .busy(dw_busy), .done(dw_done));
-
-    // THE ACTIVATION GRADIENT: the same writer, its own record layout, and the answer window takes the same values.
-    grad_rec #(.N(16), .GW(GW), .AW(RAW), .LANES(LANES)) u_da (
-        .clk(clk), .clr(clr),
-        .start(st == S_STAGE), .stall(rec_stall),
-        .base(da_base_q), .stride(rec_stride[lay]),
-        .nrec(nrec_a[lay]), .goff(goff_a),
-        .vld(da_fire), .lane_g(da_lane_g),
-        .wr_en(da_wr_en), .wr_addr(da_wr_addr), .wr_data(da_wr_data),
-        .dbg_rec(da_rec), .dbg_beat(da_beat), .ready(da_rdy), .busy(da_busy), .done(da_done));
+        .start(start_grad), .stall(rec_stall),
+        .base(use_da_cfg ? da_base_q : rec_base[lay]),
+        .stride(rec_stride[lay]),
+        .nrec(use_da_cfg ? nrec_a[lay] : nrec_w[lay]),
+        .goff(use_da_cfg ? goff_a : goff_w),
+        .vld(dw_fire || da_fire), .lane_g(dw_lane_g),
+        .wr_en(grad_wr_en), .wr_addr(grad_wr_addr), .wr_data(grad_wr_data),
+        .dbg_rec(grad_rec_dbg), .dbg_beat(grad_beat_dbg),
+        .ready(grad_rdy), .busy(grad_busy), .done(grad_done));
 
     // THE ANSWER WINDOW'S WRITE PORT IS THE REDUCTION'S OTHER CONSUMER: four features of one image, one take each clock.
     assign an_wr_en  = da_fire;
@@ -395,9 +395,9 @@ module train_step
 
     // THE RECORD WRITERS SHARE ONE DDR PORT. Only one of them is live at a time, because the weight stream finishes before
     // the activation stream starts, so the mux follows the stream that is live and needs no arbitration.
-    assign dwr_en   = (st == S_STAGE || st == S_STAGE_W) ? (da_wr_en ? da_wr_en : dw_wr_en) : 1'b0;
-    assign dwr_addr = da_wr_en ? da_wr_addr : dw_wr_addr;
-    assign dwr_data = da_wr_en ? da_wr_data : dw_wr_data;
+    assign dwr_en   = (st == S_STAGE || st == S_STAGE_W) ? grad_wr_en : 1'b0;
+    assign dwr_addr = grad_wr_addr;
+    assign dwr_data = grad_wr_data;
 
     assign layer_q = lay;
     assign fwd_busy = ss_busy;
@@ -415,7 +415,13 @@ module train_step
             st  <= S_IDLE;
             lay <= '0;              // the layer counter feeds STATUS: unreset it read X before the first step
             mul_a <= '0; mul_b <= '0; mul_acc <= '0; mul_cnt <= '0; da_base_q <= '0;
-        end else
+            cfg_da <= 1'b0; da_pending <= 1'b0;
+        end else begin
+            if (da_phase) da_pending <= 1'b1;
+            if (start_da) begin
+                cfg_da     <= 1'b1;
+                da_pending <= 1'b0;
+            end
             case (st)
                 S_IDLE:  if (start) begin
                     lay     <= 4'(NLAYER - 1);
@@ -432,6 +438,8 @@ module train_step
                     mul_b <= {1'b0, mul_b[15:1]};
                     if (mul_cnt == 5'd15) begin
                         da_base_q <= rec_base[lay] + (mul_b[0] ? (mul_acc + mul_a) : mul_acc);
+                        cfg_da <= 1'b0;
+                        da_pending <= 1'b0;
                         st <= S_STAGE;
                     end else begin
                         mul_cnt <= mul_cnt + 5'd1;
@@ -460,6 +468,7 @@ module train_step
                 S_DONE:  if (!start) st <= S_IDLE;
                 default: st <= S_IDLE;
             endcase
+        end
     end
 
     assign clocks = clk_q;

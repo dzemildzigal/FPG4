@@ -15,12 +15,13 @@ module tb_mag48
 
   int          fd, n, checks = 0, fails = 0;
   logic [47:0] vv, vmag;
+  string       line;
 
   initial begin
     fd = $fopen(VEC, "r");
     if (fd == 0) $fatal(1, "%s: cannot open %s. Run it from the rtl/ directory.", NAME, VEC);
-    while (!$feof(fd)) begin
-      n = $fscanf(fd, "%h %h\n", vv, vmag);
+    while ($fgets(line, fd)) begin
+      n = $sscanf(line, "%h %h", vv, vmag);
       if (n == 2) begin
         v = signed'(vv);
         #1;

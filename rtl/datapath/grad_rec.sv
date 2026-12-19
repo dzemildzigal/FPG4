@@ -63,13 +63,12 @@ module grad_rec
     typedef enum logic [2:0] { S_IDLE, S_TAKE, S_SHOW, S_WRITE, S_NEXT, S_DONE } state_e;
     state_e state_q;
 
-    logic [AW-1:0] base_q, stride_q;
+    logic [AW-1:0] stride_q;
     // NO MULTIPLY IN THE ADDRESS PATH. `base + rec * stride + goff + wcnt` grew a multiplier under MAX_DSP 0 and
     // became the worst path of build 3 (12 levels, 11.2 ns, `u_dw/wr_addr2 -> rec_mem ADDRARDADDR`). The record base
     // steps by `stride` once per record, and the word address steps by one per word, so `wr_addr` is a register.
     logic [AW-1:0] rec_base_q;
     logic [AW-1:0] addr_q;
-    logic [15:0]   goff_q;
     logic [15:0]   nrec_q, rec_q;
     logic [3:0]    beat_q;
     logic [N*GW-1:0] hold_q;
@@ -97,9 +96,7 @@ module grad_rec
     always_ff @(posedge clk) begin
         if (clr) begin
             state_q  <= S_IDLE;
-            base_q   <= '0;
             stride_q <= '0;
-            goff_q   <= '0;
             nrec_q   <= '0;
             rec_q    <= '0;
             beat_q   <= '0;
@@ -111,13 +108,11 @@ module grad_rec
             // A NEW RUN STARTS FROM `done` AS WELL AS FROM IDLE. A block that only listens for `start` while idle runs
             // one tensor and hangs on the second, and the caller sees a bus that never becomes ready rather than an error.
             if (start && (state_q == S_IDLE || state_q == S_DONE)) begin
-                base_q   <= base;
                 stride_q <= stride;
-                goff_q   <= goff;
                 nrec_q   <= nrec;
                 rec_q    <= '0;
                 beat_q   <= '0;
-                rec_base_q <= base;
+                rec_base_q <= base + AW'(goff);
                 addr_q   <= base + AW'(goff);
                 state_q  <= (nrec == '0) ? S_DONE : S_TAKE;
             end else if (stall && (state_q != S_IDLE) && (state_q != S_DONE)) begin
@@ -154,7 +149,7 @@ module grad_rec
                     end else begin
                         rec_q      <= rec_q + 16'(1);
                         rec_base_q <= rec_base_q + stride_q;
-                        addr_q     <= rec_base_q + stride_q + AW'(goff_q);
+                        addr_q     <= rec_base_q + stride_q;
                         state_q    <= S_TAKE;
                     end
                 end

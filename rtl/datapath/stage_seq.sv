@@ -103,6 +103,7 @@ module stage_seq
     output logic [7:0]                dbg_fires,
     output logic [2:0]                dbg_phase,
     output logic                      walk_busy,
+    output logic                      da_phase,      // one-clock pulse when the dA reduction starts
 
     // THE WINDOW HANDOFF
     output logic                      win_req,
@@ -264,7 +265,6 @@ module stage_seq
     logic              lext;
     logic              lws;
     logic signed [8:0] lp;
-    logic [31:0] clk_q;
     logic [31:0] t_a, t_z, t_w;
 
     // ------------------------------------------------------------------ the window the encoder reads
@@ -592,13 +592,9 @@ module stage_seq
     assign tiles_a = t_a;
     assign tiles_z = t_z;
     assign tiles_w = t_w;
-    assign clocks  = clk_q;
+    assign clocks  = 32'd0;
 
     // ------------------------------------------------------------------ the order
-    always_ff @(posedge clk) begin
-        if (clr) clk_q <= '0;
-        else if (busy) clk_q <= clk_q + 32'd1;
-    end
 
     always_ff @(posedge clk) begin
         if (clr) begin
@@ -753,6 +749,7 @@ module stage_seq
     // ------------------------------------------------------------------ the taps the register file reads
     // ALL OF THEM ARE THE ONE ENGINE'S OWN WIRES. Nothing here is a copy of the arithmetic.
     assign walk_busy      = fs_busy;
+    assign da_phase       = (st == S_DA);
     assign dbg_lane_valid = fs_lane_valid;
     assign dbg_acc_we     = fs_acc_we;
     assign dbg_acc_addr   = FAW'(fs_acc_addr);
