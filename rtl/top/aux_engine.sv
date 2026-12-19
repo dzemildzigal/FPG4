@@ -80,8 +80,8 @@ module aux_engine
 
     // ------------------------------------------------------------------ unified 256 x 64 dual-port BRAM
     (* ram_style = "block" *) logic [63:0] mem [0:255];
-    logic [7:0]  host_b_addr, host_b_raddr, host_b_waddr;
-    logic        host_b_we;
+    (* keep = "true" *) logic [7:0] host_b_addr, host_b_raddr, host_b_waddr;
+    (* keep = "true" *) logic       host_b_we;
     logic [63:0] host_b_wdata, host_b_rdata;
 
     always_comb begin
