@@ -261,6 +261,19 @@ module engine_top_s2
     logic          eng_last;
     logic [AW-1:0] enc_base_run;
 
+    // autonomous controller signals (declared here because the forward muxes below use them)
+    logic          auto_active, auto_fwd_start, auto_fwd_clr, auto_train_start;
+    logic          auto_aux_active, auto_aux_we;
+    logic [11:0]   auto_aux_waddr, auto_aux_raddr;
+    logic [31:0]   auto_aux_wdata, auto_rdata;
+    logic          auto_rd_sel;
+    logic          auto_wn_en;
+    logic [3:0]    auto_wn_img;
+    logic [5:0]    auto_wn_pos;
+    logic signed [39:0] auto_wn_val;
+    logic          model_en_eff;
+    assign model_en_eff = auto_active ? 1'b1 : model_en;
+
     // THE SHELL <-> THE ONE ENGINE
     logic                     sh_start, sh_rd_en, sh_busy, sh_done, sh_walk_busy;
     logic [7:0]               sh_kb, sh_n, sh_m;
@@ -439,22 +452,22 @@ module engine_top_s2
         .rd_layer(mlayer), .q(desc_q),
         .rd_layer_n(desc_q.last ? mlayer : (mlayer + 4'd1)), .p_next(desc_p_next));
     // ONE LAYER MODE HAS NO NEXT LAYER, so the encoder encodes at this layer's own point and the shift is zero.
-    assign e_p_next = model_en ? desc_p_next : e_p_exp;
+    assign e_p_next = model_en_eff ? desc_p_next : e_p_exp;
 
     run_sel #(.AW(AW)) u_sel (
-        .model_en(model_en), .desc(desc_q),
+        .model_en(model_en_eff), .desc(desc_q),
         .r_kb(d_kb), .r_n(d_n), .r_m(d_m), .r_ac(d_ac_base), .r_wc(d_wc_base), .r_acc_words(acc_words),
         .r_p_exp(d_p_exp), .r_relu(relu_en), .r_enc(enc_en), .r_up(enc_up),
         .e_kb(e_kb), .e_n(e_n), .e_m(e_m), .e_ac(e_ac), .e_wc(e_wc), .e_bias(e_bias_base),
         .e_acc_words(e_acc_words), .e_p_exp(e_p_exp), .e_relu(e_relu), .e_enc(e_enc), .e_up(e_up), .e_last(e_last),
         .e_wstream(e_wstream));
 
-    assign e_enc_base = model_en ? desc_q.enc_base : enc_base;
+    assign e_enc_base = model_en_eff ? desc_q.enc_base : enc_base;
 
     assign eng_base = e_acc_base;
 
-    assign ro_start  = model_en ? run_done : ro_go;
-    assign ro_tlast  = model_en ? (e_last && batch_last_img) : 1'b1;
+    assign ro_start  = model_en_eff ? run_done : ro_go;
+    assign ro_tlast  = model_en_eff ? (e_last && batch_last_img) : 1'b1;
 
     always_ff @(posedge clk) begin
         if (clr)                 ro_flush <= 2'd0;
@@ -465,7 +478,7 @@ module engine_top_s2
 
     assign quiet_w = (ro_flush == 2'd0) && !enc_pend_w && !enc_hold && !run_done;
     assign axis_beats = 32'd0;
-    assign out_ok  = !model_en || e_last;
+    assign out_ok  = !model_en_eff || e_last;
 
     // ------------------------------------------------------------------ the stream in and the block assembler
     logic        gb_valid, gb_ready;
@@ -500,22 +513,22 @@ module engine_top_s2
     logic signed [ACC_W-1:0] sh_ser_data[4];
     out_stream #(.AW(AW), .LANES(LANES)) u_out (
         .clk(clk), .clr(clr),
-        .start(ro_start), .img_n(model_en ? (e_wstream ? img_n : 16'd1) : img_n), .acc_words(e_acc_words), .ends_packet(ro_tlast),
-        .base(model_en ? eng_base : {AW{1'b0}}),
+        .start(ro_start), .img_n(model_en_eff ? (e_wstream ? img_n : 16'd1) : img_n), .acc_words(e_acc_words), .ends_packet(ro_tlast),
+        .base(model_en_eff ? eng_base : {AW{1'b0}}),
         .stall(enc_hold), .stalls(ro_stalls),
         .o_req(ro_req), .o_addr(ro_addr), .o_addr_in(ro_addr_in), .o_valid(o_valid), .o_data(o_data),
         .ser_valid(sh_ser_valid), .ser_idx(sh_ser_idx), .ser_data(sh_ser_data),
         .m_valid(out_mvalid), .m_data(m_axis_result_tdata), .m_last(m_axis_result_tlast),
-        .m_ready(m_axis_result_tready),
+        .m_ready(auto_active ? 1'b1 : m_axis_result_tready),
         .busy(ro_busy), .sent(ro_sent), .clocks_busy(ro_clocks_busy));
 
-    assign m_axis_result_tvalid = out_mvalid && out_ok;
+    assign m_axis_result_tvalid = out_mvalid && out_ok && !auto_active;
 
     logic [NLAYER-1:0] h_rot;
 
     // ------------------------------------------------------------------ the streaming shell
     fwd_shell #(.AW(AW), .ACC_DEPTH(ACC_DEPTH_L), .ACC_RGN(ACC_RGN_L), .BIAS_DEPTH(BIAS_DEPTH_L), .ENC_RGN(8), .LANES(LANES), .FMT(SCALE_UE6M2)) u_engine (
-        .clk(clk), .clr(eng_clr),
+        .clk(clk), .clr(eng_clr | auto_fwd_clr),
         .s_valid(s_valid), .s_block(gb_block), .s_msk(gb_msk), .s_scale(gb_scale), .s_ready(s_ready), .base_addr('0),
         .win_base(win_base), .win_blk(win_blk), .win_n(win_n), .win_start(img_done),
         .win_credits(win_credits), .win_w(win_w), .win_bcnt(win_bcnt),
@@ -525,12 +538,12 @@ module engine_top_s2
         .d_p_next(e_p_next),
         .rot_mask({13'd0, h_rot}),
         .d_img_n(img_n), .d_acc_words(acc_words),
-        .model_en(model_en), .desc_last(desc_q.last), .d_bias_base(e_bias_base),
+        .model_en(model_en_eff), .desc_last(desc_q.last), .d_bias_base(e_bias_base),
         .quiet(quiet_w), .mlayer(mlayer), .stall(layer_stall),
         .run_done(run_done), .img_done(img_done), .acc_base_o(e_acc_base),
         .run_words_o(eng_words), .run_last_o(eng_last), .run_enc_o(enc_base_run),
         .acc_over(e_acc_over), .batch_done(batch_done), .batch_last_img(batch_last_img),
-        .start(start), .busy(busy), .done(done),
+        .start(auto_active ? auto_fwd_start : start), .busy(busy), .done(done),
         .bw_en(bw_en), .bw_addr(bw_addr), .bw_data(bw_data),
         .bw_lane_we(bw_lane_we), .bw_lane_addr(bw_lane_addr), .bw_lane_idx(bw_lane_idx), .bw_lane_data(bw_lane_data),
         .o_req(eng_req), .o_addr(eng_addr), .o_addr_in(ro_addr_in), .o_valid(o_valid), .o_addr_out(o_addr_out),
@@ -692,7 +705,7 @@ module engine_top_s2
             // THE STEP IS NOT DONE UNTIL THE RECORDS ARE IN DDR. `t_done` stays high while `go` is high (train_step
             // holds S_DONE), so the sticky done waits for the record master to drain its buffers and collect its B
             // responses; a host that reads the records as soon as it sees done never reads a record still in flight.
-            if (go_trig) begin
+            if (go_trig || auto_train_start) begin
                 go <= 1'b1;
                 done_q <= 1'b0;
             end else if (t_done && !rec_busy) begin
@@ -727,18 +740,18 @@ module engine_top_s2
         end
     end
 
-    assign wn_wr_en  = wn_wr_en_q;
-    assign wn_wr_blk = wn_addr_q[12:10];
-    assign wn_wr_img = wn_addr_q[9:6];
-    assign wn_wr_pos = wn_addr_q[5:0];
-    assign wn_wr_val = $signed(wn_val_q);
+    assign wn_wr_en  = auto_wn_en ? 1'b1 : wn_wr_en_q;
+    assign wn_wr_blk = auto_wn_en ? 3'd0 : wn_addr_q[12:10];
+    assign wn_wr_img = auto_wn_en ? auto_wn_img : wn_addr_q[9:6];
+    assign wn_wr_pos = auto_wn_en ? auto_wn_pos : wn_addr_q[5:0];
+    assign wn_wr_val = auto_wn_en ? auto_wn_val : $signed(wn_val_q);
 
     // ---- THE RECORD WRITER TO DDR: one write-only AXI4 master, one burst per twelve-word record
     assign go_trig = tw_we && (aw_addr_q == DESC_BASE) && w_data_q[8];
 
     rec_axi_wr #(.AW(RAW), .NWORD(12), .AXI_AW(32)) u_recwr (
         .clk(clk), .clr(clr),
-        .start(go_trig), .base_addr(rec_base_q),
+        .start(go_trig || auto_train_start), .base_addr(rec_base_q),
         .wr_en(dwr_en), .wr_addr(dwr_addr), .wr_data(dwr_data),
         .m_axi_awaddr(m_axi_rec_awaddr), .m_axi_awlen(m_axi_rec_awlen), .m_axi_awsize(m_axi_rec_awsize),
         .m_axi_awburst(m_axi_rec_awburst), .m_axi_awlock(m_axi_rec_awlock), .m_axi_awcache(m_axi_rec_awcache),
@@ -822,10 +835,17 @@ module engine_top_s2
     logic        aux_enc_vs[BLOCK];
     logic [15:0] seed_back_w, seed_store_w;
 
+    logic        aux_tw_we_eff;
+    logic [11:0] aux_waddr_eff, aux_raddr_eff;
+    logic [31:0] aux_wdata_eff;
+    assign aux_tw_we_eff = auto_aux_active ? auto_aux_we : tw_we;
+    assign aux_waddr_eff = auto_aux_active ? auto_aux_waddr : aw_addr_q;
+    assign aux_wdata_eff = auto_aux_active ? auto_aux_wdata : w_data_q;
+    assign aux_raddr_eff = auto_aux_active ? auto_aux_raddr : ar_addr_q;
     aux_engine u_aux (
         .clk(clk), .clr(clr),
-        .tw_we(tw_we), .aw_addr(aw_addr_q), .w_data(w_data_q),
-        .ar_addr(ar_addr_q), .ar_addr_raw(s_axil_araddr),
+        .tw_we(aux_tw_we_eff), .aw_addr(aux_waddr_eff), .w_data(aux_wdata_eff),
+        .ar_addr(aux_raddr_eff), .ar_addr_raw(auto_aux_active ? auto_aux_raddr : s_axil_araddr),
         .aux_rdata(aux_rdata), .aux_sel(aux_sel),
         .opt_w_start(opt_w_start), .opt_b_start(opt_b_start),
         .opt_nblk(opt_nblk), .opt_P(opt_P), .opt_pg(opt_pg), .opt_ct(opt_ct), .opt_at(opt_at),
@@ -841,6 +861,8 @@ module engine_top_s2
         tw_rdata = 32'd0;
         if ((ar_addr_q >= DESC_BASE) && (ar_addr_q < DESC_END)) begin
             tw_rdata = tr_rd_data;
+        end else if (auto_rd_sel) begin
+            tw_rdata = auto_rdata;
         end else if (aux_sel) begin
             tw_rdata = aux_rdata;
         end else begin
@@ -926,7 +948,7 @@ module engine_top_s2
         end
     end
     enc_share #(.FMT(SCALE_UE6M2), .LANES(BLOCK), .QUNITS(1), .UNITS(4), .STOCH(1'b1), .HAS_AUX(1'b1)) u_enc (
-        .clk(clk), .clr(clr), .s_clr(eng_clr), .s_max_clr(sh_max_clr), .sel_train(t_busy | aux_enc_active),
+        .clk(clk), .clr(clr), .s_clr(eng_clr | auto_fwd_clr), .s_max_clr(sh_max_clr), .sel_train(t_busy | aux_enc_active),
         .s_p_exp(sh_enc_p_exp), .s_start(sh_enc_start), .s_up(sh_enc_up),
         .s_v(sh_enc_v), .s_vs(sh_enc_vs), .s_amax(sh_enc_amax), .s_amax_ok(sh_enc_amax_ok),
         .s_amax_take(sh_enc_amax_take), .s_p(sh_enc_p), .s_scale(sh_enc_scale),
@@ -943,5 +965,22 @@ module engine_top_s2
         .max_mag_now(max_mag_now),
         .seed_back(seed_back_w), .seed_store(seed_store_w),
         .seed_load(go_trig), .store_sel(aux_enc_active));
+
+    // ------------------------------------------------------------------ the autonomous controller
+    auto_ctrl u_auto (
+        .clk(clk), .clr(clr),
+        .tw_we(tw_we), .aw_addr(aw_addr_q), .w_data(w_data_q),
+        .auto_active(auto_active), .auto_fwd_start(auto_fwd_start), .auto_fwd_clr(auto_fwd_clr),
+        .fwd_done(sh_done), .eng_last(eng_last),
+        .ser_valid(sh_ser_valid), .ser_idx(sh_ser_idx),
+        .ser_d0(sh_ser_data[0]), .ser_d1(sh_ser_data[1]),
+        .ser_d2(sh_ser_data[2]), .ser_d3(sh_ser_data[3]),
+        .train_done(t_done && !rec_busy), .auto_train_start(auto_train_start),
+        .auto_aux_active(auto_aux_active), .auto_aux_we(auto_aux_we),
+        .auto_aux_waddr(auto_aux_waddr), .auto_aux_wdata(auto_aux_wdata),
+        .auto_aux_raddr(auto_aux_raddr), .aux_rdata(aux_rdata),
+        .auto_wn_en(auto_wn_en), .auto_wn_img(auto_wn_img),
+        .auto_wn_pos(auto_wn_pos), .auto_wn_val(auto_wn_val),
+        .rd_addr(ar_addr_q), .rd_data(auto_rdata), .rd_sel(auto_rd_sel));
 
 endmodule
