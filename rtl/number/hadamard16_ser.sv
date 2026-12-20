@@ -53,12 +53,15 @@ module hadamard16_ser
     // shared single-port write path: load writes one input; SUM/DIF writes the butterfly result
     logic [3:0] bf_idx;
     assign bf_idx = (st == S_DIF) ? b_idx : a_idx;
-    logic signed [OW:0] sum_ext, dif_ext;
+    // One add/subtract carry chain replaces two adders and a 52-bit mux. The subtraction enters `t_b` inverted with a
+    // carry of one, the same two's complement rule the lane tree uses. The low OW bits are identical to a - b.
+    logic signed [OW:0] add_ext;
     logic signed [OW-1:0] wdata_bf;
     always_comb begin
-        sum_ext = {t_a[OW-1], t_a} + {t_b[OW-1], t_b};
-        dif_ext = {t_a[OW-1], t_a} - {t_b[OW-1], t_b};
-        wdata_bf = (st == S_SUM) ? sum_ext[OW-1:0] : dif_ext[OW-1:0];
+        add_ext = {t_a[OW-1], t_a}
+                + ({t_b[OW-1], t_b} ^ {(OW+1){(st == S_DIF)}})
+                + {{OW{1'b0}}, (st == S_DIF)};
+        wdata_bf = add_ext[OW-1:0];
     end
     logic bf_we;
     assign bf_we = (st == S_SUM) || (st == S_DIF);

@@ -36,10 +36,10 @@ module acc_store
 
     generate
         if (LANES > 16) begin : g_wide_block
-            // At LANES=64 the 3072-bit wide, 16-deep accumulator store maps to 43 RAMB36 tiles.
-            // Four lanes move to distributed RAM: the block part becomes 2880 bits (40 RAMB36 tiles),
-            // which frees 3 block RAM tiles for the block-design DMA. The distributed part costs ~200 LUT.
-            localparam int unsigned NDIST = (LANES >= 64) ? 4 : 0;
+            // At LANES=64 the 3072-bit wide accumulator store maps to 43 RAMB36 tiles. The tile codec now
+            // uses 4 block RAM tiles instead of 16, so all lanes live in the block array and the 128-LUT
+            // distributed spill is gone.
+            localparam int unsigned NDIST = 0;
             localparam int unsigned NB    = LANES - NDIST;
             localparam int unsigned WW    = NB * ACC_W;
             logic [WW-1:0] wr_pack;

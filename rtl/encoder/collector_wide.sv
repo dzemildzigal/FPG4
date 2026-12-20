@@ -61,26 +61,21 @@ module collector_wide
 
     generate
         if (PINGPONG) begin : g_pp
-            // FOUR BANKED DISTRIBUTED RAMS FOR EACH OF TWO BUFFERS. The write side owns the capture buffer;
-            // the encoder state machine owns the processing buffer.
-            (* ram_style = "distributed" *) logic signed [ACC_W-1:0] bank0_a [0:RAW_ROWS-1];
-            (* ram_style = "distributed" *) logic signed [ACC_W-1:0] bank1_a [0:RAW_ROWS-1];
-            (* ram_style = "distributed" *) logic signed [ACC_W-1:0] bank2_a [0:RAW_ROWS-1];
-            (* ram_style = "distributed" *) logic signed [ACC_W-1:0] bank3_a [0:RAW_ROWS-1];
-            (* ram_style = "distributed" *) logic signed [ACC_W-1:0] bank0_b [0:RAW_ROWS-1];
-            (* ram_style = "distributed" *) logic signed [ACC_W-1:0] bank1_b [0:RAW_ROWS-1];
-            (* ram_style = "distributed" *) logic signed [ACC_W-1:0] bank2_b [0:RAW_ROWS-1];
-            (* ram_style = "distributed" *) logic signed [ACC_W-1:0] bank3_b [0:RAW_ROWS-1];
+            // FOUR BANKED DISTRIBUTED RAMS. The buffer index is the top address bit, so the capture write
+            // and the encoder read each name their own buffer without a 48-bit output multiplexer.
+            (* ram_style = "distributed" *) logic signed [ACC_W-1:0] bank0 [0:2*RAW_ROWS-1];
+            (* ram_style = "distributed" *) logic signed [ACC_W-1:0] bank1 [0:2*RAW_ROWS-1];
+            (* ram_style = "distributed" *) logic signed [ACC_W-1:0] bank2 [0:2*RAW_ROWS-1];
+            (* ram_style = "distributed" *) logic signed [ACC_W-1:0] bank3 [0:2*RAW_ROWS-1];
 
             typedef enum logic [3:0] {C_IDLE, C_MAG, C_WAITMAX, C_ENC, C_WAITENC,
-                                      C_ROT_CAP, C_ROT_GO, C_ROT_WAIT, C_ROT_OUT, C_ROT_MAG} state_e;
+                                      C_ROT_CAP, C_ROT_GO, C_ROT_WAIT, C_ROT_OUT} state_e;
             state_e st;
             logic signed [ACC_W-1:0] mag_shelf[0:BLOCK-1];
             logic [BLOCK-1:0]        sgn_shelf;
             logic [BLOCK-1:0]        pos_shelf;
             logic [2:0]              blk_q;
             logic [2:0]              mag_step;
-            logic [1:0]              mag_sub;
             logic                    amax_ok_q;
             logic                    send_q;
             logic [7:0]              drops_q;
@@ -92,18 +87,20 @@ module collector_wide
             logic signed [ACC_W-1:0] raw_pick[4];
             logic [ACC_W-1:0]        mag_w[4];
 
-            // forward rotation: stream raw signed values into the serial butterfly one per clock, run it, stream the
-            // results out into a 16-entry shift register, then apply the signs on readout.
-            logic signed [ACC_W-1:0] rot_out[0:BLOCK-1];
+            // forward rotation: stream raw signed values into the serial butterfly one per clock, run it, then
+            // stream the results out one per clock. Three registers hold the previous three results so every fourth
+            // read presents a complete group of four to the magnitude unit, and the magnitudes go straight into the
+            // shelf. The old sixteen-entry shift bank cost 768 flip flops for the same answer.
+            logic signed [ACC_W-1:0] rot_b0, rot_b1, rot_b2;
             logic [15:0]             rot_sgn_q;
             logic [3:0]              rot_ld_q;
             logic                    had_load, had_start, had_busy, had_done;
             logic signed [ACC_W-1:0] had_load_x;
             logic [3:0]              had_rd_idx;
-            logic signed [ACC_W+3:0] had_rd_y;
+            logic signed [ACC_W-1:0] had_rd_y;
             logic signed [ACC_W-1:0] rot_g_val[4];
             logic [3:0]              rot_g_sign;
-            hadamard16_ser #(.W(ACC_W), .OW(ACC_W+4)) u_had (
+            hadamard16_ser #(.W(ACC_W), .OW(ACC_W)) u_had (
                 .clk(clk), .clr(clr),
                 .load_en(had_load), .load_idx(rot_ld_q), .load_x(had_load_x), .in_sign(16'd0),
                 .start(had_start), .busy(had_busy), .done_o(had_done),
@@ -113,52 +110,44 @@ module collector_wide
             assign had_start  = (st == C_ROT_GO);
             assign had_rd_idx = rot_ld_q;
             always_comb begin
+                rot_g_val[0] = rot_b2;
+                rot_g_val[1] = rot_b1;
+                rot_g_val[2] = rot_b0;
+                rot_g_val[3] = had_rd_y;
                 for (int k = 0; k < 4; k++) begin
-                    rot_g_val[k]  = ACC_W'(signed'(rot_out[k]));
                     rot_g_sign[k] = rot_g_val[k][ACC_W-1] ^ rot_sgn_q[k];
-                    max_v[k]      = (st == C_ROT_MAG) ? rot_g_val[k] : raw_pick[k];
+                    max_v[k]      = (st == C_ROT_OUT) ? rot_g_val[k] : raw_pick[k];
                 end
             end
 
             assign wr_row = RW'(ser_idx >> 2);
+            wire [RW:0] wr_ptr = {cap_bank_q, wr_row};
             always_ff @(posedge clk) begin
                 if (!clr && ser_valid) begin
-                    if (!cap_bank_q) begin
-                        bank0_a[int'(wr_row)] <= ser_data[0];
-                        bank1_a[int'(wr_row)] <= ser_data[1];
-                        bank2_a[int'(wr_row)] <= ser_data[2];
-                        bank3_a[int'(wr_row)] <= ser_data[3];
-                    end else begin
-                        bank0_b[int'(wr_row)] <= ser_data[0];
-                        bank1_b[int'(wr_row)] <= ser_data[1];
-                        bank2_b[int'(wr_row)] <= ser_data[2];
-                        bank3_b[int'(wr_row)] <= ser_data[3];
-                    end
+                    bank0[int'(wr_ptr)] <= ser_data[0];
+                    bank1[int'(wr_ptr)] <= ser_data[1];
+                    bank2[int'(wr_ptr)] <= ser_data[2];
+                    bank3[int'(wr_ptr)] <= ser_data[3];
                 end
             end
 
             assign row_rd = (st == C_ROT_CAP) ? ((RW'(blk_q) << 2) + RW'(rot_ld_q[3:2]))
                                               : ((RW'(blk_q) << 2) + RW'(mag_step));
+            wire [RW:0] rd_ptr = {proc_bank_q, row_rd};
             always_comb begin
-                if (!proc_bank_q) begin
-                    raw_pick[0] = bank0_a[int'(row_rd)];
-                    raw_pick[1] = bank1_a[int'(row_rd)];
-                    raw_pick[2] = bank2_a[int'(row_rd)];
-                    raw_pick[3] = bank3_a[int'(row_rd)];
-                end else begin
-                    raw_pick[0] = bank0_b[int'(row_rd)];
-                    raw_pick[1] = bank1_b[int'(row_rd)];
-                    raw_pick[2] = bank2_b[int'(row_rd)];
-                    raw_pick[3] = bank3_b[int'(row_rd)];
-                end
+                raw_pick[0] = bank0[int'(rd_ptr)];
+                raw_pick[1] = bank1[int'(rd_ptr)];
+                raw_pick[2] = bank2[int'(rd_ptr)];
+                raw_pick[3] = bank3[int'(rd_ptr)];
             end
 
             always_comb for (int k = 0; k < 4; k++) mag_w[k] = ACC_W'(mag_now[k]);
             assign max_start = ((st == C_MAG) && (mag_step == 3'd0)) ||
-                               ((st == C_ROT_MAG) && (mag_step == 3'd0) && (mag_sub == 2'd0));
-            assign max_valid = (st == C_MAG) || ((st == C_ROT_MAG) && (mag_sub == 2'd0));
+                               ((st == C_ROT_OUT) && (rot_ld_q == 4'd3));
+            assign max_valid = (st == C_MAG) ||
+                               ((st == C_ROT_OUT) && (rot_ld_q[1:0] == 2'd3));
             assign max_last  = ((st == C_MAG) && (mag_step == 3'd3)) ||
-                               ((st == C_ROT_MAG) && (mag_step == 3'd3) && (mag_sub == 2'd0));
+                               ((st == C_ROT_OUT) && (rot_ld_q == 4'd15));
 
             always_comb begin
                 for (int i = 0; i < BLOCK; i++) begin
@@ -187,7 +176,6 @@ module collector_wide
                     pos_shelf  <= '0;
                     rot_sgn_q  <= 16'd0;
                     rot_ld_q   <= 4'd0;
-                    mag_sub    <= 2'd0;
                     for (int i = 0; i < BLOCK; i++) mag_shelf[i] <= '0;
                     cap_bank_q <= 1'b0;
                     proc_bank_q <= 1'b0;
@@ -215,7 +203,6 @@ module collector_wide
                             if (full_q[proc_bank_q]) begin
                                 blk_q     <= 3'd0;
                                 mag_step  <= 3'd0;
-                                mag_sub   <= 2'd0;
                                 rot_ld_q  <= 4'd0;
                                 st        <= rot ? C_ROT_CAP : C_MAG;
                             end
@@ -250,40 +237,24 @@ module collector_wide
                             end
                         end
                         C_ROT_OUT: begin
-                            for (int i = 0; i < BLOCK - 1; i++) rot_out[i] <= rot_out[i + 1];
-                            rot_out[BLOCK - 1] <= had_rd_y[ACC_W-1:0];
-                            if (rot_ld_q == 4'd15) begin
-                                rot_ld_q <= 4'd0;
-                                mag_step <= 3'd0;
-                                mag_sub  <= 2'd0;
-                                st       <= C_ROT_MAG;
-                            end else begin
-                                rot_ld_q <= rot_ld_q + 4'd1;
-                            end
-                        end
-                        C_ROT_MAG: begin
-                            if (mag_sub == 2'd0) begin
+                            rot_b2 <= rot_b1;
+                            rot_b1 <= rot_b0;
+                            rot_b0 <= ACC_W'(signed'(had_rd_y));
+                            if (rot_ld_q[1:0] == 2'd3) begin
                                 for (int k = 0; k < 4; k++) begin
                                     int sidx;
-                                    sidx = int'(mag_step) * 4 + k;
+                                    sidx = int'(rot_ld_q[3:2]) * 4 + k;
                                     mag_shelf[sidx] <= signed'(mag_w[k]);
                                     sgn_shelf[sidx] <= rot_g_sign[k];
                                     pos_shelf[sidx] <= (rot_g_val[k] != '0) && !rot_g_sign[k];
                                 end
-                            end
-                            // one shift mode only: the same left-shift register as C_ROT_OUT, four shifts per group
-                            for (int i = 0; i < BLOCK - 1; i++) rot_out[i] <= rot_out[i + 1];
-                            rot_out[BLOCK - 1] <= had_rd_y[ACC_W-1:0];
-                            if (mag_step == 3'd3 && mag_sub == 2'd0) begin
-                                mag_step <= 3'd0;
-                                mag_sub  <= 2'd0;
-                                st       <= C_WAITMAX;
-                            end else if (mag_sub == 2'd3) begin
-                                mag_sub  <= 2'd0;
-                                mag_step <= mag_step + 3'd1;
                                 rot_sgn_q <= {4'd0, rot_sgn_q[15:4]};
+                            end
+                            if (rot_ld_q == 4'd15) begin
+                                rot_ld_q <= 4'd0;
+                                st       <= C_WAITMAX;
                             end else begin
-                                mag_sub <= mag_sub + 2'd1;
+                                rot_ld_q <= rot_ld_q + 4'd1;
                             end
                         end
                         C_WAITMAX: begin
@@ -298,7 +269,6 @@ module collector_wide
                                 if ((int'(blk_q) + 1) < int'(NBLK)) begin
                                     blk_q    <= blk_q + 3'd1;
                                     mag_step <= 3'd0;
-                                    mag_sub  <= 2'd0;
                                     rot_ld_q <= 4'd0;
                                     st       <= rot ? C_ROT_CAP : C_MAG;
                                 end else begin

@@ -112,7 +112,7 @@ module aux_cpu (
         need_rd = 1'b0;
         if ((op == O_LD) || (op == O_LDB) ||
             (op == O_ADD) || (op == O_SUB) || (op == O_AND) || (op == O_OR) ||
-            (op == O_XOR) || (op == O_CMP)) begin
+            (op == O_CMP)) begin
             if (!mode[2]) need_rd = 1'b1;
         end
     end
@@ -186,7 +186,6 @@ module aux_cpu (
 
     // memory write and ENCWR strobes (execute-cycle only)
     assign mem_we = (!clr) && (!boot) && ex_valid && (ex_op == O_ST || ex_op == O_STB) && !ex_mode[2];
-    assign mem_wdata = (ex_op == O_ST) ? ex_a : ex_b;
     assign enc_wr = (!clr) && (!boot) && ex_valid && (ex_op == O_ENCWR);
     assign enc_wr_idx = ex_x;
     assign enc_wr_data = ex_a;
@@ -195,11 +194,9 @@ module aux_cpu (
     logic [63:0] alu_a_live, alu_b_live;
     logic        is_sub_live;
     always_comb begin
-        unique case (op)
-            O_CMPXI: begin alu_a_live = {56'd0, X}; alu_b_live = {56'd0, payload[7:0]}; end
-            default: begin alu_a_live = A; alu_b_live = src; end
-        endcase
-        is_sub_live = (op == O_SUB) || (op == O_CMP) || (op == O_CMPXI);
+        alu_a_live = A;
+        alu_b_live = src;
+        is_sub_live = (op == O_SUB) || (op == O_CMP);
     end
 
     // Shared negate/absolute value for the iterative BITLEN start (the live A is still the operand there).
@@ -217,7 +214,6 @@ module aux_cpu (
         unique case (ex_op)
             O_AND:   ex_bit_res = ex_a & ex_src;
             O_OR:    ex_bit_res = ex_a | ex_src;
-            O_XOR:   ex_bit_res = ex_a ^ ex_src;
             default: ex_bit_res = 64'd0;
         endcase
         ex_neg_a  = 64'd0 - ex_a;
@@ -227,41 +223,46 @@ module aux_cpu (
     end
 
     // ------------------------------------------------------------------ execute-stage combinational results
+    // ONE RESULT BUS FOR A, B AND MEMORY WRITES. Every instruction writes at most one of A/B except XCHG;
+    // XCHG writes A from the bus and B directly from ex_a. Store data rides the same bus.
     logic        do_wr_a, do_wr_b, do_wr_x, do_wr_y;
-    logic [63:0] wa, wb;
+    logic [63:0] res;
     logic [7:0]  wx, wy;
     logic        upd_res, upd_cmp;
 
     always_comb begin
         do_wr_a = 0; do_wr_b = 0; do_wr_x = 0; do_wr_y = 0;
-        wa = 0; wb = 0; wx = 0; wy = 0;
+        res = 0; wx = 0; wy = 0;
         upd_res = 0; upd_cmp = 0;
         case (ex_op)
-            O_LDI: begin wa = sx12(ex_payload); do_wr_a = 1; upd_res = 1; end
-            O_LDBI: begin wb = sx12(ex_payload); do_wr_b = 1; end
-            O_LDC: begin wa = ex_const; do_wr_a = 1; upd_res = 1; end
-            O_LDCB: begin wb = ex_const; do_wr_b = 1; end
-            O_LD: begin wa = ex_src; do_wr_a = 1; upd_res = 1; end
-            O_LDB: begin wb = ex_src; do_wr_b = 1; end
-            O_MOVBA: begin wb = ex_a; do_wr_b = 1; end
-            O_XCHG: begin wa = ex_b; wb = ex_a; do_wr_a = 1; do_wr_b = 1; end
-            O_ADD, O_SUB: begin wa = ex_addsub_res; do_wr_a = 1; upd_res = 1; end
-            O_AND, O_OR, O_XOR: begin wa = ex_bit_res; do_wr_a = 1; upd_res = 1; end
-            O_CMP: begin upd_cmp = 1; end
-            O_EXP: begin wa = ex_exp; do_wr_a = 1; upd_res = 1; end
-            O_LOG: begin wa = ex_log; do_wr_a = 1; upd_res = 1; end
+            O_LDI:  begin res = sx12(ex_payload); do_wr_a = 1; upd_res = 1; end
+            O_LDBI: begin res = sx12(ex_payload); do_wr_b = 1; end
+            O_LDC:  begin res = ex_const; do_wr_a = 1; upd_res = 1; end
+            O_LDCB: begin res = ex_const; do_wr_b = 1; end
+            O_LD:   begin res = ex_src; do_wr_a = 1; upd_res = 1; end
+            O_LDB:  begin res = ex_src; do_wr_b = 1; end
+            O_MOVBA:begin res = ex_a; do_wr_b = 1; end
+            O_XCHG: begin res = ex_b; do_wr_a = 1; do_wr_b = 1; end
+            O_ADD, O_SUB: begin res = ex_addsub_res; do_wr_a = 1; upd_res = 1; end
+            O_AND, O_OR: begin res = ex_bit_res; do_wr_a = 1; upd_res = 1; end
+            O_CMP:  begin upd_cmp = 1; end
+            O_EXP:  begin res = ex_exp; do_wr_a = 1; upd_res = 1; end
+            O_LOG:  begin res = ex_log; do_wr_a = 1; upd_res = 1; end
             O_SETX: begin wx = ex_payload[7:0]; do_wr_x = 1; end
             O_SETY: begin wy = ex_payload[7:0]; do_wr_y = 1; end
             O_INCX: begin wx = ex_x + 8'd1; do_wr_x = 1; end
             O_INCY: begin wy = ex_y + 8'd1; do_wr_y = 1; end
             O_CMPXI: begin upd_cmp = 1; end
-            O_GETX: begin wa = {56'd0, ex_x}; do_wr_a = 1; upd_res = 1; end
-            O_NEG: begin wa = ex_neg_a; do_wr_a = 1; upd_res = 1; end
-            O_ABS: begin wa = ex_abs_a; do_wr_a = 1; upd_res = 1; end
+            O_GETX: begin res = {56'd0, ex_x}; do_wr_a = 1; upd_res = 1; end
+            O_NEG:  begin res = ex_neg_a; do_wr_a = 1; upd_res = 1; end
+            O_ABS:  begin res = ex_abs_a; do_wr_a = 1; upd_res = 1; end
             O_MOVYA: begin wy = ex_a[7:0]; do_wr_y = 1; end
+            O_ST:   begin res = ex_a; end
+            O_STB:  begin res = ex_b; end
             default: ;
         endcase
     end
+    assign mem_wdata = res;
 
     // ------------------------------------------------------------------ sequential
     always_ff @(posedge clk) begin
@@ -283,18 +284,24 @@ module aux_cpu (
             // Execute the registered instruction and write back. pc and the stack already moved at capture.
             mem_wait <= 1'b0; tab_wait <= 1'b0;
             ex_valid <= 1'b0;
-            if (do_wr_a) A <= wa;
-            if (do_wr_b) B <= wb;
+            if (do_wr_a) A <= res;
+            if (do_wr_b) B <= (ex_op == O_XCHG) ? ex_a : res;
             if (do_wr_x) X <= wx;
             if (do_wr_y) Y <= wy;
             if (upd_cmp) begin
-                fz <= (ex_cmp_res == 64'd0);
-                fn <= ex_cmp_res[63];
-                flts <= ex_cmp_lt_s;
+                if (ex_op == O_CMPXI) begin
+                    fz   <= (ex_x == ex_payload[7:0]);
+                    fn   <= (ex_x <  ex_payload[7:0]);
+                    flts <= (ex_x <  ex_payload[7:0]);
+                end else begin
+                    fz <= (ex_cmp_res == 64'd0);
+                    fn <= ex_cmp_res[63];
+                    flts <= ex_cmp_lt_s;
+                end
             end else if (upd_res) begin
-                fz <= (wa == 64'd0);
-                fn <= wa[63];
-                flts <= wa[63];
+                fz <= (res == 64'd0);
+                fn <= res[63];
+                flts <= res[63];
             end
         end else if (sh_busy) begin
             if (sh_bl) begin

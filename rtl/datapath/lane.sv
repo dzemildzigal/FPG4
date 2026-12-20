@@ -47,7 +47,11 @@
 module lane
   import fpg4_pkg::*;
 #(
-    parameter scale_fmt_e       FMT   = SCALE_UE6M2    // UE6M2 by default, UE5M3 also built
+    parameter scale_fmt_e       FMT   = SCALE_UE6M2,   // UE6M2 by default, UE5M3 also built
+    // When SHARE_IA is active in lane_array, four lanes share one registered copy of the activation block.
+    parameter bit               REG_IA = 1'b1,
+    // When SHARE_CTL is active, lane_array holds the common valid/last/status pipeline once for all lanes.
+    parameter bit               SHARE_CTL = 1'b0
     // THE POINT IS A PORT NOW, NOT A PARAMETER. The descriptor register at 0x20 has to reach every lane, and a generic
     // cannot change at run time. It costs one subtraction that replaces a constant, so the area is unchanged.
 )(
@@ -64,11 +68,15 @@ module lane
     input  scale_t                  sc_w,       // the block scale code of B
     // Shared activation-scale fields, decoded once in lane_array because every lane sees the same sc_a.
     input  logic [3:0]              na_i,       // significand of A's scale: 4+m (UE6M2) or 8+m (UE5M3)
+    input  logic [3:0]              ctl_na2,    // shared scale significand at stage R2 (SHARE_CTL)
     input  logic                    sa_nan_i,   // A's scale code is the NaN code
     input  logic signed [10:0]      p27_ea,     // p_exp + 27 - exponent field of A's scale
     output logic signed [ACC_W-1:0] acc,        // the running sum of every term so far
     output logic                    ovf,        // sticky for this output element: a term or an add was clamped
     output logic                    nan,        // sticky for this output element: a scale code was NaN
+    input  logic                    ctl_v4,     // shared r4 valid (SHARE_CTL)
+    input  logic                    ctl_last,   // shared last_q clear (SHARE_CTL)
+    input  logic                    ctl_valid,  // shared acc_valid (SHARE_CTL)
     output logic                    acc_valid,  // high for one cycle when acc has just taken a block
     // HIGH ON THE CLOCK THE ACCUMULATOR TAKES THE LAST BLOCK OF THE TILE, and on no other clock. `acc_valid` is one
     // clock wide per fire, so while the sequencer fires every clock it is high every clock and it cannot say which of
@@ -91,26 +99,43 @@ module lane
     logic signed [10:0]       r0_p27_ea;
     logic                     r0_v = 1'b0;
     logic                     r0_l = 1'b0;
-    always_ff @(posedge clk) begin : reg0
-        r0_v <= in_valid;
-        r0_l <= in_valid & in_last;
-        for (int i = 0; i < BLOCK; i++) begin
-            r0_ia[i] <= ia[i];
-            r0_iw[i] <= iw[i];
+    generate
+        if (REG_IA) begin : g_ia_reg
+            always_ff @(posedge clk) begin : reg0
+                r0_v <= in_valid;
+                r0_l <= in_valid & in_last;
+                for (int i = 0; i < BLOCK; i++) begin
+                    r0_ia[i] <= ia[i];
+                    r0_iw[i] <= iw[i];
+                end
+                r0_sc_w   <= sc_w;
+                r0_na     <= na_i;
+                r0_sa_nan <= sa_nan_i;
+                r0_p27_ea <= p27_ea;
+            end
+        end else begin : g_ia_wire
+            always_ff @(posedge clk) begin : reg0
+                r0_v <= in_valid;
+                r0_l <= in_valid & in_last;
+                for (int i = 0; i < BLOCK; i++) r0_iw[i] <= iw[i];
+                r0_sc_w   <= sc_w;
+            end
+            // lane_array registers the activation block and its shared scale fields once per four lanes.
+            always_comb begin
+                for (int i = 0; i < BLOCK; i++) r0_ia[i] = ia[i];
+                r0_na     = na_i;
+                r0_sa_nan = sa_nan_i;
+                r0_p27_ea = p27_ea;
+            end
         end
-        r0_sc_w   <= sc_w;
-        r0_na     <= na_i;
-        r0_sa_nan <= sa_nan_i;
-        r0_p27_ea <= p27_ea;
-    end
+    endgenerate
 
     // ---------------------------------------------------------------- stage 0: products and scale product
     // The carry trick of sum_path_c: the sixteen magnitudes are inverted where the product is negative, and the
     // count of the negatives is added once at the bottom of the tree instead of sixteen times as a carry.
     logic [7:0]        m0[BLOCK];
     logic [BLOCK-1:0]  rep0;
-    logic [4:0]        n0;
-    payload_carry16 u_mul (.a(r0_ia), .b(r0_iw), .m(m0), .rep_o(rep0), .negcnt(n0));
+    payload_carry16 u_mul (.a(r0_ia), .b(r0_iw), .m(m0), .rep_o(rep0), .negcnt());
 
     // A's scale is shared by every lane and already decoded in lane_array. B's exponent, significand and
     // NaN flag stay local because every lane has its own B scale.
@@ -136,7 +161,6 @@ module lane
     // ---------------------------------------------------------------- R1: after the products
     logic [7:0]        r1_m[BLOCK];
     logic [BLOCK-1:0]  r1_rep;
-    logic [4:0]     r1_n;
     logic signed [10:0] r1_sf;
     logic [3:0] r1_na, r1_nw;
     logic       r1_nan;
@@ -147,10 +171,9 @@ module lane
         r1_v   <= r0_v;
         r1_l   <= r0_l;
         r1_sf  <= s_full_c;
-        r1_na  <= r0_na;
+        if (!SHARE_CTL) r1_na <= r0_na;
         r1_nw  <= nw;
         r1_nan <= sp_nan;
-        r1_n     <= n0;
         r1_rep   <= rep0;
         for (int i = 0; i < BLOCK; i++) r1_m[i] <= m0[i];
     end
@@ -164,12 +187,12 @@ module lane
         q = rep ? $signed({1'b1, ~m}) : $signed({1'b0, m});
         q_ext = {{2{q[8]}}, q};
     endfunction
-    logic signed [10:0] s1a[4];
-    for (genvar i = 0; i < 4; i++) begin : g_l1
-        assign s1a[i] = q_ext(r1_m[4*i],   r1_rep[4*i])
-                      + q_ext(r1_m[4*i+1], r1_rep[4*i+1])
-                      + q_ext(r1_m[4*i+2], r1_rep[4*i+2])
-                      + q_ext(r1_m[4*i+3], r1_rep[4*i+3]);
+    logic signed [9:0] s1a[8];
+    for (genvar i = 0; i < 8; i++) begin : g_l1
+        assign s1a[i] = q_ext(r1_m[2*i],   r1_rep[2*i])
+                      + q_ext(r1_m[2*i+1], r1_rep[2*i+1])
+                      + $signed(10'(r1_rep[2*i]))
+                      + $signed(10'(r1_rep[2*i+1]));
     end
 
     // ---------------------------------------------------------------- R1b: the middle of the tree
@@ -178,8 +201,7 @@ module lane
     // significands, the NaN flag and the valid bit. My first version crossed the sums alone and left the
     // exponent one cycle early, so the align used the wrong E. The vector gate showed it at the first block
     // whose answer is not zero.
-    logic signed [10:0] r1b_s[4] = '{default: '0};
-    logic [4:0]     r1b_n = '0;
+    logic signed [9:0] r1b_s[8] = '{default: '0};
     logic signed [10:0] r1b_sf = '0;
     logic [3:0]     r1b_na = '0, r1b_nw = '0;
     logic           r1b_nan = 1'b0;
@@ -187,23 +209,22 @@ module lane
     logic           r1b_l = 1'b0;
 
     always_ff @(posedge clk) begin : reg1b
-        for (int i = 0; i < 4; i++) r1b_s[i] <= s1a[i];
+        for (int i = 0; i < 8; i++) r1b_s[i] <= s1a[i];
         r1b_l <= r1_l;
-        r1b_n   <= r1_n;
         r1b_sf  <= r1_sf;
-        r1b_na  <= r1_na;
+        if (!SHARE_CTL) r1b_na <= r1_na;
         r1b_nw  <= r1_nw;
         r1b_nan <= r1_nan;
         r1b_v   <= r1_v;
     end
 
     // ---------------------------------------------------------------- stage 1b: the second half
-    logic signed [11:0] p01, p23;
-    assign p01 = $signed({r1b_s[0][10], r1b_s[0]}) + $signed({r1b_s[1][10], r1b_s[1]});
-    assign p23 = $signed({r1b_s[2][10], r1b_s[2]}) + $signed({r1b_s[3][10], r1b_s[3]});
     s_t s1;
-    assign s1 = $signed({p01[11], p01}) + $signed({p23[11], p23})
-              + $signed({8'd0, r1b_n});
+    logic signed [12:0] sx[8];
+    for (genvar i = 0; i < 8; i++) begin : g_sx
+        assign sx[i] = {{3{r1b_s[i][9]}}, r1b_s[i]};
+    end
+    assign s1 = sx[0] + sx[1] + sx[2] + sx[3] + sx[4] + sx[5] + sx[6] + sx[7];
 
     // ---------------------------------------------------------------- R2: after the block sum
     s_t         r2_s;
@@ -217,7 +238,7 @@ module lane
         r2_s   <= s1;
         r2_l   <= r1b_l;
         r2_sf  <= r1b_sf;
-        r2_na  <= r1b_na;
+        if (!SHARE_CTL) r2_na <= r1b_na;
         r2_nw  <= r1b_nw;
         r2_nan <= r1b_nan;
         r2_v   <= r1b_v;
@@ -231,7 +252,9 @@ module lane
     localparam int unsigned T2W = (FMT == SCALE_UE6M2) ? 18 : TERM_W;
     logic signed [T1W-1:0]    t2_u;
     logic signed [T2W-1:0]    t2;
-    term_mul #(.FMT(FMT), .XW(T1W), .YW(T2W)) u_tm (.s(r2_s), .n_w(r2_nw), .n_x(r2_na), .u(t2_u), .t(t2));
+    logic [3:0] tm_nx;
+    assign tm_nx = SHARE_CTL ? ctl_na2 : r2_na;
+    term_mul #(.FMT(FMT), .XW(T1W), .YW(T2W)) u_tm (.s(r2_s), .n_w(r2_nw), .n_x(tm_nx), .u(t2_u), .t(t2));
 
     // ---------------------------------------------------------------- R3: after the term
     logic signed [T2W-1:0] r3_t;
@@ -280,20 +303,33 @@ module lane
     // fired on the step after that, so it reaches the accumulator two clocks later. Measured in the sequencer, the gap
     // is one clock. `clr` still clears, for the run's own reset and for a testbench that drives it.
     logic last_q = 1'b0;
+    logic valid_q = 1'b0;
     logic acc_clr;
+    logic r4_v_use, last_use, valid_use;
 
-    assign acc_clr = clr | last_q;
+    generate
+        if (SHARE_CTL) begin : g_ctl_shared
+            assign r4_v_use = ctl_v4;
+            assign last_use = ctl_last;
+            assign valid_use = ctl_valid;
+        end else begin : g_ctl_local
+            assign r4_v_use = r4_v;
+            assign last_use = last_q;
+            assign valid_use = valid_q;
+        end
+    endgenerate
+
+    assign acc_clr = clr | last_use;
 
     // A NaN block does not reach the register at all: one gate on the clock enable, instead of forty-eight
     // gates that would force the data to zero. The flag says the element is poisoned.
-    acc48 u_acc (.clk(clk), .clr(acc_clr), .en(r4_v & ~r4_nan), .a(r4_a), .acc(acc), .ovf(acc_ovf));
+    acc48 u_acc (.clk(clk), .clr(acc_clr), .en(r4_v_use & ~r4_nan), .a(r4_a), .acc(acc), .ovf(acc_ovf));
 
     always_ff @(posedge clk) last_q <= r4_l;
 
     // The flags start at zero for the same reason as the valid bits above.
     logic ovf_q     = 1'b0;
     logic nan_q     = 1'b0;
-    logic valid_q   = 1'b0;
 
     always_ff @(posedge clk) begin : flags
         if (acc_clr) begin
@@ -302,21 +338,21 @@ module lane
             valid_q <= 1'b0;
         end else begin
             // A block that added nothing cannot overflow the register, so its clamp flag says nothing either.
-            ovf_q   <= ovf_q | (r4_v & ~r4_nan & (r4_ovf | acc_ovf));
-            nan_q   <= nan_q | (r4_v & r4_nan);
-            valid_q <= r4_v;
+            ovf_q   <= ovf_q | (r4_v_use & ~r4_nan & (r4_ovf | acc_ovf));
+            nan_q   <= nan_q | (r4_v_use & r4_nan);
+            valid_q <= r4_v_use;
         end
     end
 
     assign ovf       = ovf_q;
     assign nan       = nan_q;
-    assign acc_valid = valid_q;
+    assign acc_valid = valid_use;
 
     // THE LAST BLOCK OF THE ELEMENT IS MARKED, NOT DETECTED. This used to be `valid_q & ~(r1_v | r1b_v | r2_v | r3_v |
     // r4_v)`, which is true only when nothing is behind the accumulator, so it needed the sequencer to stop firing for
     // six clocks after every output element and those six clocks were dead. The marker makes the pulse independent of
     // whether the pipeline is full, which is what lets the next element start on the very next clock.
     // MEASURED: 224 clocks per image before, 201 after, with the same 196 fires and the same answers.
-    assign acc_last = last_q;
+    assign acc_last = last_use;
 
 endmodule

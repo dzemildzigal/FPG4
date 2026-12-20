@@ -157,31 +157,36 @@ module payload_quant
         endcase
     end
 
-    logic [9:0] b1, b3, b5, b7, b10, b14, b20, b24;
-    assign b1  = n;                 // the midpoint between code 0 and code 1
-    assign b5  = (n << 2) + n;
-    assign b3  = (n << 1) + n;      // the midpoint between code 1 and code 2
-    assign b7  = (n << 3) - n;      // the midpoint between code 3 and code 4
-    assign b10 = (n << 3) + (n << 1);
-    assign b14 = (n << 4) - (n << 1);
-    assign b20 = (n << 4) + (n << 2);
-    assign b24 = (n << 4) + (n << 3);   // the clip point, six scale units
-
-    // ---------------------------------------------------------------- how many midpoints the value passed
-    // A midpoint counts as passed when the value is strictly above it, or exactly on it with `sticky` set. That
-    // is the tie rule: a tie keeps the lower code.
-    logic [6:0] ge;
-    assign ge[0] = (r_win > b1)  | ((r_win == b1)  & r_sticky);
-    assign ge[1] = (r_win > b3)  | ((r_win == b3)  & r_sticky);
-    assign ge[2] = (r_win > b5)  | ((r_win == b5)  & r_sticky);
-    assign ge[3] = (r_win > b7)  | ((r_win == b7)  & r_sticky);
-    assign ge[4] = (r_win > b10) | ((r_win == b10) & r_sticky);
-    assign ge[5] = (r_win > b14) | ((r_win == b14) & r_sticky);
-    assign ge[6] = (r_win > b20) | ((r_win == b20) & r_sticky);
-
-    // The clip flag is the point above six scale units. `high` means the value is far above the window.
+    // The clip point is the only nearest threshold the stochastic build still needs. With STOCH on, nearest
+    // rounding is the same comparison with a draw of one half (0x8000), so the seven midpoint comparators and
+    // their population count are only built for the STOCH=0 build.
     logic clp;
-    assign clp = r_high | (r_win > b24) | ((r_win == b24) & r_sticky);
+    logic [6:0] ge;
+    logic [9:0] b24_s;
+    assign b24_s = (n << 4) + (n << 3);
+    generate
+        if (STOCH) begin : g_clp_stoch
+            assign clp = r_high | (r_win > b24_s) | ((r_win == b24_s) & r_sticky);
+            assign ge  = 7'd0;
+        end else begin : g_near
+            logic [9:0] b1, b3, b5, b7, b10, b14, b20;
+            assign b1  = n;
+            assign b5  = (n << 2) + n;
+            assign b3  = (n << 1) + n;
+            assign b7  = (n << 3) - n;
+            assign b10 = (n << 3) + (n << 1);
+            assign b14 = (n << 4) - (n << 1);
+            assign b20 = (n << 4) + (n << 2);
+            assign clp = r_high | (r_win > b24_s) | ((r_win == b24_s) & r_sticky);
+            assign ge[0] = (r_win > b1)  | ((r_win == b1)  & r_sticky);
+            assign ge[1] = (r_win > b3)  | ((r_win == b3)  & r_sticky);
+            assign ge[2] = (r_win > b5)  | ((r_win == b5)  & r_sticky);
+            assign ge[3] = (r_win > b7)  | ((r_win == b7)  & r_sticky);
+            assign ge[4] = (r_win > b10) | ((r_win == b10) & r_sticky);
+            assign ge[5] = (r_win > b14) | ((r_win == b14) & r_sticky);
+            assign ge[6] = (r_win > b20) | ((r_win == b20) & r_sticky);
+        end
+    endgenerate
 
     // ---------------------------------------------------------------- E1: THE COUNT GETS ITS OWN CLOCK
     //
@@ -252,16 +257,16 @@ module payload_quant
     logic [9:0]  n_q;
     logic [15:0] draw_q, frac_q;
     logic        nz_q;
-    logic        en_sr_q;
+    logic [15:0] draw_eff;
+    assign draw_eff = (STOCH && !en_sr) ? 16'h8000 : r_draw;
 
     always_ff @(posedge clk) begin
         if (r_valid) begin
             r_win_q <= r_win;
             n_q     <= n;
-            draw_q  <= r_draw;
+            draw_q  <= draw_eff;
             frac_q  <= r_frac;
             nz_q    <= r_nz;
-            en_sr_q <= en_sr;
         end
     end
 
@@ -285,20 +290,22 @@ module payload_quant
     assign lov = 3'(gpass[0]) + 3'(gpass[1]) + 3'(gpass[2])
                + 3'(gpass[3]) + 3'(gpass[4]) + 3'(gpass[5]);
 
-    // THE GRID POINT OF `lo`, and the span above it, both by a case on that index. Code seven has no neighbour,
-    // which is the clip point, so the span is zero there and no draw can move it.
-    logic [10:0] g_lo, span;
+    // THE GRID POINT OF `lo`. The span above it is always n << j, so the later stage applies the shift to the
+    // small product draw*n; the six comparisons can never report lov = 7.
+    logic [10:0] g_lo;
+    logic [1:0]  j_span;
     always_comb begin
         unique case (lov)
-            3'd0:    begin g_lo = 11'd0;                          span = 11'(n_q) << 1; end
-            3'd1:    begin g_lo = 11'(n_q) << 1;                  span = 11'(n_q) << 1; end
-            3'd2:    begin g_lo = 11'(n_q) << 2;                  span = 11'(n_q) << 1; end
-            3'd3:    begin g_lo = (11'(n_q) << 1) + (11'(n_q) << 2); span = 11'(n_q) << 1; end  // 6n
-            3'd4:    begin g_lo = 11'(n_q) << 3;                  span = 11'(n_q) << 2; end        // 8n
-            3'd5:    begin g_lo = (11'(n_q) << 2) + (11'(n_q) << 3); span = 11'(n_q) << 2; end  // 12n
-            3'd6:    begin g_lo = 11'(n_q) << 4;                  span = 11'(n_q) << 3; end        // 16n
-            default: begin g_lo = (11'(n_q) << 3) + (11'(n_q) << 4); span = 11'd0;          end  // 24n, no neighbour
+            3'd0:    g_lo = 11'd0;
+            3'd1:    g_lo = 11'(n_q) << 1;
+            3'd2:    g_lo = 11'(n_q) << 2;
+            3'd3:    g_lo = (11'(n_q) << 1) + (11'(n_q) << 2);
+            3'd4:    g_lo = 11'(n_q) << 3;
+            3'd5:    g_lo = (11'(n_q) << 2) + (11'(n_q) << 3);
+            3'd6:    g_lo = 11'(n_q) << 4;
+            default: g_lo = (11'(n_q) << 3) + (11'(n_q) << 4);
         endcase
+        j_span = (lov <= 3'd3) ? 2'd1 : ((lov <= 3'd5) ? 2'd2 : 2'd3);
     end
 
     // PIPELINE CUTS FOR THE STOCHASTIC PATH. The grid selection, the small multiply and the compare were one path
@@ -307,19 +314,19 @@ module payload_quant
     logic [10:0] rem_q;
     logic [3:0]  n4_q;
     logic [2:0]  lov_q, cnt_q;
+    logic [1:0]  j_q;
     logic [15:0] draw_q2, frac_q2;
-    logic        nz_q2, span_nz_q, en_sr_q2, clp_q2, sign_q2, nan_q2, v3;
+    logic        nz_q2, clp_q2, sign_q2, nan_q2, v3;
     always_ff @(posedge clk) begin
         if (v2) begin
             rem_q     <= r_win_q - g_lo;
             n4_q      <= n_q[3:0];
-            span_nz_q <= (span != 11'd0);
             lov_q     <= lov;
             cnt_q     <= cnt;
+            j_q       <= j_span;
             draw_q2   <= draw_q;
             frac_q2   <= frac_q;
             nz_q2     <= nz_q;
-            en_sr_q2  <= en_sr_q;
             clp_q2    <= clp_q;
             sign_q2   <= sign_q;
             nan_q2    <= nan_q;
@@ -333,17 +340,15 @@ module payload_quant
     logic [26:0] thr_q;
     logic [2:0]  lov_q2, cnt_q2;
     logic [1:0]  j_q2;
-    logic        nz_q3, span_nz_q2, en_sr_q3, clp_q3, sign_q3, nan_q3, v4;
+    logic        nz_q3, clp_q3, sign_q3, nan_q3, v4;
     always_ff @(posedge clk) begin
         if (v3) begin
             lhs_q       <= 20'(draw_q2) * 20'(n4_q);
             thr_q       <= ({16'd0, rem_q} << 16) + {11'd0, frac_q2};
             lov_q2      <= lov_q;
             cnt_q2      <= cnt_q;
-            j_q2        <= (lov_q <= 3'd3) ? 2'd1 : ((lov_q <= 3'd5) ? 2'd2 : 2'd3);
+            j_q2        <= j_q;
             nz_q3       <= nz_q2;
-            span_nz_q2  <= span_nz_q;
-            en_sr_q3    <= en_sr_q2;
             clp_q3      <= clp_q2;
             sign_q3     <= sign_q2;
             nan_q3      <= nan_q2;
@@ -357,7 +362,7 @@ module payload_quant
     logic up;
     logic [2:0] idx;
     assign lhs_shift = 23'(lhs_q) << j_q2;
-    assign up  = span_nz_q2 && ((27'(lhs_shift) < thr_q) || ((27'(lhs_shift) == thr_q) && nz_q3));
+    assign up  = (27'(lhs_shift) < thr_q) || ((27'(lhs_shift) == thr_q) && nz_q3);
     assign idx = up ? 3'(lov_q2 + 3'd1) : lov_q2;
 
     // ---------------------------------------------------------------- the answers, from the same clock
@@ -366,7 +371,13 @@ module payload_quant
     // WITH STOCHASTIC ROUNDING OFF THE ANSWER IS THE COUNT, bit for bit what this block did before. With it on the
     // answer is the count or one above it, and a clipped value is code seven either way.
     logic [2:0] code_sel;
-    assign code_sel = (STOCH && en_sr_q3) ? idx : cnt_q2;
+    generate
+        if (STOCH) begin : g_code_stoch
+            assign code_sel = idx;
+        end else begin : g_code_near
+            assign code_sel = cnt_q2;
+        end
+    endgenerate
     assign p     = nan_q3 ? payload_t'(4'd0)
                  : {sign_q3, clp_q3 ? 3'd7 : code_sel};
     assign out_valid = v4;

@@ -32,7 +32,8 @@ module enc_share
     parameter int unsigned LANES = BLOCK,   // values per block, sixteen
     parameter int unsigned QUNITS = 2,      // payload units inside enc_block
     parameter int unsigned UNITS = 4,       // values per group of the maximum unit
-    parameter bit          STOCH = 1'b0     // 1 = stochastic rounding on the training side
+    parameter bit          STOCH = 1'b0,    // 1 = stochastic rounding on the training side
+    parameter bit          HAS_AUX = 1'b0   // third encoder source bank for the aux microengine
 )(
     input  logic                     clk,
     input  logic                     clr,
@@ -70,6 +71,10 @@ module enc_share
     input  logic                     t_up,
     input  logic signed [ACC_W-1:0]  t_v[LANES],
     input  logic                     t_vs[LANES],
+    input  logic signed [ACC_W-1:0]  a_v[LANES],   // aux source bank (HAS_AUX)
+    input  logic                     a_vs[LANES],
+    input  logic                     sel_aux,      // aux owns the encoder block
+    input  logic signed [ACC_W-1:0]  a_amax,       // aux maximum (HAS_AUX)
     input  logic signed [ACC_W-1:0]  t_amax,
     input  logic                     t_amax_ok,
     output payload_t                 t_p[LANES],
@@ -101,12 +106,13 @@ module enc_share
         up_m      = sel_train ? t_up      : s_up;
     end
 
-    enc_block_dual #(.FMT(FMT), .LANES(LANES), .QUNITS(QUNITS), .STOCH(STOCH), .STEP(1)) u_enc (
+    enc_block_dual #(.FMT(FMT), .LANES(LANES), .QUNITS(QUNITS), .STOCH(STOCH), .STEP(1), .HAS_AUX(HAS_AUX)) u_enc (
         .clk(clk), .clr(clr | s_clr),
         .seed_bus(seed_back), .seed_bus2(seed_store), .seed_load(seed_load), .store_sel(store_sel),
         .p_exp(p_exp_m), .start(start_m), .up(up_m),
         .sel_train(sel_train),
         .s_v(s_v), .s_vs(s_vs), .t_v(t_v), .t_vs(t_vs),
+        .a_v(a_v), .a_vs(a_vs), .sel_aux(sel_aux), .a_amax(a_amax),
         .s_amax(s_amax), .t_amax(t_amax), .s_amax_ok(s_amax_ok), .t_amax_ok(t_amax_ok),
         .amax_take(amax_take_w),
         .p(p_w), .scale(scale_w), .clip(clip_w), .nan(), .done(done_w), .draw_dbg());

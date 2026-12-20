@@ -54,6 +54,8 @@ module tb_lane
   end
   logic signed [ACC_W-1:0] acc;
   logic                    ovf, nan, acc_valid, acc_last;
+  logic                    ctl_v4 = 1'b0, ctl_last = 1'b0, ctl_valid = 1'b0;
+  logic [3:0]              ctl_na2 = 4'd0;
 
   lane #(.FMT(FMT)) dut (.*);
 

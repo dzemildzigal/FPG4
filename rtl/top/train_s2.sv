@@ -127,7 +127,8 @@ module train_s2
 
     stage2_core #(
         .BLOCK(BLOCK), .LANES(LANES), .AW(15), .ACC_DEPTH(ACC_DEPTH),
-        .NLAYER(NLAYER), .NLW(NLW), .PW(PW), .RAW(RAW), .GW(GW)
+        .NLAYER(NLAYER), .NLW(NLW), .PW(PW), .RAW(RAW), .GW(GW),
+        .WL3_DATA_SHARE(1'b1)
     ) u_core (
         .clk(clk), .clr(clr),
         .fwd_start(fwd_start), .fwd_kb(fwd_kb), .fwd_n(fwd_n), .fwd_m(fwd_m),

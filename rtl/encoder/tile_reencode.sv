@@ -175,17 +175,22 @@ module tile_reencode
         end
     end
 
-    // ------------------------------------------------------------------ the 16 column banks
-    // Bank c holds tile[row][c] at address row.  One shared address drives all sixteen banks.
-    logic [3:0]              rd_addr;
-    logic signed [ACC_W-1:0] bank_q[BLOCK];
+    // ------------------------------------------------------------------ FOUR COLUMN-GROUP BANKS
+    // Bank b holds columns 4*g+b at address {row, g}. Reading all four banks at one address returns the four
+    // columns of group g in parallel, so the maximum pass needs no 16-to-1 output multiplexer. The serial row
+    // and column passes select one of the four bank outputs with a 4-to-1 multiplexer.
+    logic [5:0]              rd_slot;
+    logic [5:0]              wr_slot;
+    logic signed [ACC_W-1:0] bank_q[4];
 
     always_comb begin
         case (st)
-            S_MAX_ADDR, S_MAX_FEED:      rd_addr = max_row_q[3:0];
-            S_ROW_ADDR, S_ROW_MAG:       rd_addr = enc_rec_q;
-            S_COL_ADDR, S_COL_CAP:       rd_addr = ser_idx_q;
-            default:                     rd_addr = 4'd0;
+            S_MAX_ADDR: rd_slot = {max_row_q[3:0], 2'd0};
+            S_MAX_FEED: rd_slot = {max_row_q[3:0], 2'(mg_step_q + 2'd1)};
+            S_ROW_ADDR: rd_slot = {enc_rec_q, 2'd0};
+            S_ROW_MAG:  rd_slot = {enc_rec_q, 2'((ser_idx_q + 4'd1) >> 2)};
+            S_COL_ADDR, S_COL_CAP: rd_slot = {ser_idx_q, enc_rec_q[3:2]};
+            default:               rd_slot = 6'd0;
         endcase
     end
 
@@ -193,19 +198,22 @@ module tile_reencode
     assign int_take = (st == S_INT) && int_valid;
     logic write_en;
     logic [3:0] write_addr;
+    logic [3:0] write_col;
     logic signed [ACC_W-1:0] write_data;
     assign write_en   = int_take || dec_we;
     assign write_addr = int_take ? int_row : dec_row_q;
+    assign write_col  = int_take ? int_col : idx_p2;
     assign write_data = int_take ? int_d : dec_v0;
+    assign wr_slot    = {write_addr, write_col[3:2]};
 
     generate
-        for (genvar c = 0; c < BLOCK; c++) begin : g_bank
-            (* ram_style = "block" *) logic signed [ACC_W-1:0] mem [0:15];
-            logic we_c;
-            assign we_c = write_en && (int_take ? (int_col == 4'(c)) : (idx_p2 == 4'(c)));
+        for (genvar b = 0; b < 4; b++) begin : g_bank
+            (* ram_style = "block" *) logic signed [ACC_W-1:0] mem [0:63];
+            logic we_b;
+            assign we_b = write_en && (write_col[1:0] == 2'(b));
             always_ff @(posedge clk) begin
-                if (we_c) mem[write_addr] <= write_data;
-                bank_q[c] <= mem[rd_addr];
+                if (we_b) mem[wr_slot] <= write_data;
+                bank_q[b] <= mem[rd_slot];
             end
         end
     endgenerate
@@ -217,19 +225,19 @@ module tile_reencode
 
     // ------------------------------------------------------------------ maximum pass: four values per clock
     always_comb begin
-        for (int k = 0; k < 4; k++) amax_v_o[k] = bank_q[4*int'(mg_step_q) + k];
+        for (int k = 0; k < 4; k++) amax_v_o[k] = bank_q[k];
     end
     assign amax_start_o = (st == S_MAX_FEED) && (mg_step_q == 2'd0) && (max_row_q == 5'd0);
     assign amax_valid_o = (st == S_MAX_FEED);
     assign amax_last_o  = (st == S_MAX_FEED) && (mg_step_q == 2'd3) && (max_row_q == 5'd15);
 
     // one serial magnitude unit for both row and column encode passes
-    logic [3:0]              ser_sel_idx;
+    logic [1:0]              ser_bank;
     logic signed [ACC_W-1:0] ser_v;
     logic [ACC_W-1:0]        ser_mag;
     logic                    shift_en;
-    assign ser_sel_idx = (st == S_ROW_MAG) ? ser_idx_q : enc_rec_q;
-    assign ser_v       = bank_q[ser_sel_idx];
+    assign ser_bank = (st == S_ROW_MAG) ? ser_idx_q[1:0] : enc_rec_q[1:0];
+    assign ser_v    = bank_q[ser_bank];
     mag48 u_mag_ser (.v(ser_v), .mag(ser_mag));
     assign shift_en    = (st == S_ROW_MAG) || (st == S_COL_CAP);
 

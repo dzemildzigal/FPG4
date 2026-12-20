@@ -80,7 +80,8 @@ module aux_engine
     logic        enc_start_q, enc_active_q, enc_done_q, enc_clip_q;
     logic [7:0]  enc_scale_q;
     logic [63:0] enc_codes_q;
-    logic [63:0] enc_in[16];
+    // Only the low 48 magnitude bits and bit 63 sign are consumed; keeping the full 64 bits cost 240 FFs.
+    logic [48:0] enc_in[16];
     logic [47:0] enc_amax_q;
     logic [6:0]  enc_p_q;
 
@@ -237,7 +238,7 @@ module aux_engine
 
             // CPU writes ENCWR bank
             if (enc_wr) begin
-                if (enc_wr_idx < 8'd16) enc_in[enc_wr_idx[3:0]] <= enc_wr_data;
+                if (enc_wr_idx < 8'd16) enc_in[enc_wr_idx[3:0]] <= {enc_wr_data[63], enc_wr_data[47:0]};
                 else if (enc_wr_idx == 8'd16) enc_amax_q <= enc_wr_data[47:0];
                 else if (enc_wr_idx == 8'd17) enc_p_q <= enc_wr_data[6:0];
             end
@@ -266,7 +267,7 @@ module aux_engine
     always_comb begin
         for (int i = 0; i < 16; i++) begin
             enc_v[i]  = $signed(enc_in[i][47:0]);
-            enc_vs[i] = enc_in[i][63];
+            enc_vs[i] = enc_in[i][48];
         end
     end
 

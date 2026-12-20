@@ -41,7 +41,8 @@ module enc_block_dual
     // On, each quantiser owns one register of its own, because two quantisers sharing a register in the same clock
     // would take the SAME draw for two different values, and a rounding error that repeats is not a rounding error.
     parameter bit          STOCH  = 1'b0,
-    parameter int          STEP   = 4          // register states per draw
+    parameter int          STEP   = 4,         // register states per draw
+    parameter bit          HAS_AUX = 1'b0      // third source bank for the aux microengine
 )(
     input  logic                    clk,
     input  logic                    clr,
@@ -58,8 +59,12 @@ module enc_block_dual
     input  logic                    sel_train,  // 1 picks t_* (training/aux), 0 picks s_* (streaming)
     input  logic signed [ACC_W-1:0] s_v[LANES], // streaming magnitudes
     input  logic                    s_vs[LANES],// streaming signs
-    input  logic signed [ACC_W-1:0] t_v[LANES], // training/aux magnitudes
-    input  logic                    t_vs[LANES],// training/aux signs
+    input  logic signed [ACC_W-1:0] t_v[LANES], // training magnitudes
+    input  logic                    t_vs[LANES],// training signs
+    input  logic signed [ACC_W-1:0] a_v[LANES], // aux magnitudes (HAS_AUX)
+    input  logic                    a_vs[LANES],// aux signs (HAS_AUX)
+    input  logic                    sel_aux,    // aux owns the encoder block
+    input  logic signed [ACC_W-1:0] a_amax,     // aux maximum (HAS_AUX)
     input  logic signed [ACC_W-1:0] s_amax,     // streaming maximum
     input  logic signed [ACC_W-1:0] t_amax,     // training/aux maximum
     input  logic                    s_amax_ok,  // streaming maximum ready
@@ -87,8 +92,10 @@ module enc_block_dual
 
     state_e st;
 
-    logic signed [ACC_W-1:0] cur_val[LANES];    // selected block, rotated one group per quantising clock
-    logic                    cur_s[LANES];      // selected block signs
+    // The source banks are the callers' own registers (collector shelf, tile encoder output, aux encoder
+    // input). They stay stable for the whole encode, so the indexed read uses the ports directly and no
+    // copy banks are stored here. The source select is captured once at start.
+    logic                    sel_t_q, sel_a_q;
     logic [4:0]              ci;                // which pair of values goes in next
     logic [4:0]              co;                // how many payloads have come back
     logic signed [ACC_W-1:0] amax_q;            // the largest magnitude of this block
@@ -135,16 +142,27 @@ module enc_block_dual
     logic                    sel_s[QUNITS];
     logic                    pv_d;
 
-    // THE PICK IS THE HEAD OF A ROTATING REGISTER. The indexed read `val[ci]` made the step counter drive a
-    // sixteen-to-one mux on forty-eight bits (fanout 398); the routed build measured 7.95 ns of route on
-    // ci_reg[1] alone. The selected block is loaded once on start, then shifts left by QUNITS on each
-    // quantising clock, so the values to quantise stay at positions 0 and 1. The shift is constant wiring.
-    always_comb begin
-        for (int k = 0; k < QUNITS; k++) begin
-            pick[k]  = cur_val[k];
-            picks[k] = cur_s[k];
+    // Read the selected source at the current counter position. The aux source exists only in the build
+    // that connects it, so inferential and training-only benches pay nothing for it.
+    generate
+        if (HAS_AUX) begin : g_pick_aux
+            always_comb begin
+                for (int k = 0; k < QUNITS; k++) begin
+                    pick[k]  = sel_a_q ? a_v[int'(ci) + k] :
+                               sel_t_q ? t_v[int'(ci) + k] : s_v[int'(ci) + k];
+                    picks[k] = sel_a_q ? a_vs[int'(ci) + k] :
+                               sel_t_q ? t_vs[int'(ci) + k] : s_vs[int'(ci) + k];
+                end
+            end
+        end else begin : g_pick_two
+            always_comb begin
+                for (int k = 0; k < QUNITS; k++) begin
+                    pick[k]  = sel_t_q ? t_v[int'(ci) + k] : s_v[int'(ci) + k];
+                    picks[k] = sel_t_q ? t_vs[int'(ci) + k] : s_vs[int'(ci) + k];
+                end
+            end
         end
-    end
+    endgenerate
 
     always_ff @(posedge clk) begin
         if (clr) begin
@@ -235,11 +253,9 @@ module enc_block_dual
             sft_q     <= '0;
             clip_q    <= 1'b0;
             done      <= 1'b0;
-            for (int i = 0; i < LANES; i++) begin
-                cur_val[i] <= '0;
-                cur_s[i]   <= 1'b0;
-                p_q[i]     <= '0;
-            end
+            for (int i = 0; i < LANES; i++) p_q[i] <= '0;
+            sel_t_q <= 1'b0;
+            sel_a_q <= 1'b0;
         end else begin
             done      <= 1'b0;
             amax_take <= 1'b0;
@@ -257,21 +273,11 @@ module enc_block_dual
                 for (int k = 0; k < QUNITS; k++) if (pclip[k]) clip_q <= 1'b1;
             end
 
-            // ONE ROTATION PER QUANTISING CLOCK. `sel` samples the head on the same edge.
-            if (pv) begin
-                for (int i = 0; i < int'(LANES) - int'(QUNITS); i++) begin
-                    cur_val[i] <= cur_val[i + QUNITS];
-                    cur_s[i]   <= cur_s[i + QUNITS];
-                end
-            end
-
             case (st)
                 IDLE: begin
                     if (start) begin
-                        for (int i = 0; i < LANES; i++) begin
-                            cur_val[i] <= sel_train ? t_v[i]  : s_v[i];
-                            cur_s[i]   <= sel_train ? t_vs[i] : s_vs[i];
-                        end
+                        if (HAS_AUX) sel_a_q <= sel_aux;
+                        sel_t_q <= sel_train;
                         ci     <= '0;
                         co     <= '0;
                         clip_q <= 1'b0;
@@ -282,7 +288,8 @@ module enc_block_dual
                 // tells the collector that the flag may be cleared.
                 WAITM: begin
                     if (sel_train ? t_amax_ok : s_amax_ok) begin
-                        amax_q    <= sel_train ? t_amax : s_amax;
+                        if (HAS_AUX && sel_a_q) amax_q <= a_amax;
+                        else                    amax_q <= sel_t_q ? t_amax : s_amax;
                         amax_take <= 1'b1;
                         st        <= SNAP;
                     end

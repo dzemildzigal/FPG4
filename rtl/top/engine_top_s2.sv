@@ -911,28 +911,20 @@ module engine_top_s2
     // streaming read-out path owns the encoder. The aux engine borrows the training side while it runs its one block.
     logic signed [8:0] tenc_p_exp_m;
     logic             tenc_start_m, tenc_up_m, tenc_amax_ok_m;
-    logic signed [ACC_W-1:0] tenc_v_m[BLOCK], tenc_amax_m;
-    logic             tenc_vs_m[BLOCK];
     always_comb begin
         if (aux_enc_active) begin
             tenc_p_exp_m = aux_enc_p_exp;
             tenc_start_m = aux_enc_start;
             tenc_up_m = 1'b0;
-            tenc_v_m = aux_enc_v;
-            tenc_vs_m = aux_enc_vs;
-            tenc_amax_m = aux_enc_amax;
             tenc_amax_ok_m = 1'b1;
         end else begin
             tenc_p_exp_m = tenc_p_exp;
             tenc_start_m = tenc_start;
             tenc_up_m = tenc_up;
-            tenc_v_m = tenc_v;
-            tenc_vs_m = tenc_vs;
-            tenc_amax_m = tenc_amax;
             tenc_amax_ok_m = tenc_amax_ok;
         end
     end
-    enc_share #(.FMT(SCALE_UE6M2), .LANES(BLOCK), .QUNITS(1), .UNITS(4), .STOCH(1'b1)) u_enc (
+    enc_share #(.FMT(SCALE_UE6M2), .LANES(BLOCK), .QUNITS(1), .UNITS(4), .STOCH(1'b1), .HAS_AUX(1'b1)) u_enc (
         .clk(clk), .clr(clr), .s_clr(eng_clr), .s_max_clr(sh_max_clr), .sel_train(t_busy | aux_enc_active),
         .s_p_exp(sh_enc_p_exp), .s_start(sh_enc_start), .s_up(sh_enc_up),
         .s_v(sh_enc_v), .s_vs(sh_enc_vs), .s_amax(sh_enc_amax), .s_amax_ok(sh_enc_amax_ok),
@@ -941,7 +933,9 @@ module engine_top_s2
         .s_max_start(sh_max_start), .s_max_valid(sh_max_valid), .s_max_last(sh_max_last),
         .s_max_v(sh_max_v), .s_amax_mag(sh_amax_mag), .s_amax_done(sh_amax_done),
         .t_p_exp(tenc_p_exp_m), .t_start(tenc_start_m), .t_up(tenc_up_m),
-        .t_v(tenc_v_m), .t_vs(tenc_vs_m), .t_amax(tenc_amax_m), .t_amax_ok(tenc_amax_ok_m),
+        .t_v(tenc_v), .t_vs(tenc_vs),
+        .a_v(aux_enc_v), .a_vs(aux_enc_vs), .sel_aux(aux_enc_active), .a_amax(aux_enc_amax),
+        .t_amax(tenc_amax), .t_amax_ok(tenc_amax_ok_m),
         .t_p(tenc_p), .t_scale(tenc_scale), .t_clip(tenc_clip), .t_done(tenc_done),
         .t_max_start(tmax_start), .t_max_valid(tmax_valid), .t_max_last(tmax_last),
         .t_max_v(tmax_v), .t_amax_mag(tmax_mag), .t_amax_done(tmax_done),

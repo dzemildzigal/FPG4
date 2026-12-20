@@ -124,8 +124,8 @@ module tb_payload_quant
             // FOURTEEN ARGUMENTS FOR THIRTEEN SPECIFIERS SHIFTED EVERY FIELD BY ONE on the first version of this
             // line, so the bench reported a threshold of 10378 that was really the draw. Count the arguments against
             // the format before believing a debug print.
-            if (SR && fails <= 3) $display("  NOTE sft=%0d n_q=%0d cnt=%0d g_lo=%0d span=%0d r_win_q=%0d rem=%0d thr16=%0d lhs=%0d up=%b clp=%b frac16=%h nz=%b draw=%h",
-                                           sft, dut.n_q, dut.cnt, dut.g_lo, dut.span, dut.r_win_q,
+            if (SR && fails <= 3) $display("  NOTE sft=%0d n_q=%0d cnt=%0d g_lo=%0d r_win_q=%0d rem=%0d thr16=%0d lhs=%0d up=%b clp=%b frac16=%h nz=%b draw=%h",
+                                           sft, dut.n_q, dut.cnt, dut.g_lo, dut.r_win_q,
                                            dut.r_win_q - dut.g_lo, dut.thr_q, dut.lhs_q, dut.up, dut.clp_q,
                                            dut.frac_q, dut.nz_q, dut.draw_q);
           end

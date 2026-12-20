@@ -20,7 +20,8 @@ module stage2_core
     parameter int unsigned NLW    = 2,
     parameter int unsigned PW     = 7,
     parameter int unsigned RAW    = 32,
-    parameter int unsigned GW     = 48
+    parameter int unsigned GW     = 48,
+    parameter bit          WL3_DATA_SHARE = 1'b0  // top drives tr_wbeat_data and wl3_beat_data from one bus
 )(
     input  logic                     clk,
     input  logic                     clr,
@@ -213,7 +214,8 @@ module stage2_core
     logic tr_ww_en;
     logic [3:0] tr_ww_lane;
     logic [8:0] tr_ww_addr;
-    logic [71:0] tr_ww_data;
+    logic da_wl_cap;
+    logic [71:0] tc_out_rec;
     logic ww_wr_en[LANES];
     logic [8:0] ww_wr_addr[LANES];
     logic [71:0] ww_wr_data[LANES];
@@ -226,32 +228,40 @@ module stage2_core
     logic wl_rec_ready;
     logic [2:0] wf_cnt;
 
+    // ONE DATA BUS FOR BOTH LOADERS. The forward loader already routes its three record slots to every lane
+    // by a constant slot index. During training the three slots carry the single training record, so the
+    // sixteen lane write-data muxes disappear; only three 72-bit muxes remain.
+    logic [71:0] wfwd_rec_data[3];
+    always_comb begin
+        for (int j = 0; j < 3; j++) begin
+            if (tr_busy_q) wfwd_rec_data[j] = da_wl_cap ? act_rd_word : tc_out_rec;
+            else           wfwd_rec_data[j] = pu_rec_data[j];
+        end
+    end
+
     weight_loader3_rec #(.LANES(LANES), .AW(9)) u_wfwd (
         .clk(clk), .clr(clr), .start(wl_start), .n_tiles(wl_tiles), .kb_count(wl_kb),
         .buf_release(eng_super_done),
         .rec_valid(pu_rec_valid && !tr_busy_q), .rec_ready(wl_rec_ready),
-        .rec_cnt(pu_rec_count), .rec_data(pu_rec_data),
+        .rec_cnt(pu_rec_count), .rec_data(wfwd_rec_data),
         .wr_en(ww_wr_en_fwd), .wr_addr(ww_wr_addr_fwd), .wr_data(ww_wr_data_fwd),
         .busy(), .done(), .recs_written(), .tiles_done(),
         .super_loaded(wl_super_loaded), .buf_free0(), .buf_free1());
 
+    // ONE SHARED ADDRESS BUS ABOVE SIXTEEN LANES. Every lane gets the same loader write address in that build,
+    // so one 9-bit mux selects between the forward and training addresses for all lanes.
+    logic [8:0] ww_wr_addr_m;
     always_comb begin
+        ww_wr_addr_m = tr_busy_q ? tr_ww_addr : ww_wr_addr_fwd[0];
         for (int l = 0; l < LANES; l++) begin
-            if (l < BLOCK) begin
-                if (tr_busy_q) begin
-                    ww_wr_en[l]   = tr_ww_en && (tr_ww_lane == 4'(l));
-                    ww_wr_addr[l] = tr_ww_addr;
-                    ww_wr_data[l] = tr_ww_data;
-                end else begin
-                    ww_wr_en[l]   = ww_wr_en_fwd[l];
-                    ww_wr_addr[l] = ww_wr_addr_fwd[l];
-                    ww_wr_data[l] = ww_wr_data_fwd[l];
-                end
-            end else begin
-                ww_wr_en[l]   = !tr_busy_q && ww_wr_en_fwd[l];
-                ww_wr_addr[l] = ww_wr_addr_fwd[l];
-                ww_wr_data[l] = ww_wr_data_fwd[l];
-            end
+            if (LANES > 16) ww_wr_addr[l] = ww_wr_addr_m;
+            else            ww_wr_addr[l] = tr_busy_q ? tr_ww_addr : ww_wr_addr_fwd[l];
+            // The forward loader's own valid is already zero while training, so no extra gate is needed.
+            if (l < BLOCK)
+                ww_wr_en[l] = ww_wr_en_fwd[l] || (tr_busy_q && tr_ww_en && (tr_ww_lane == 4'(l)));
+            else
+                ww_wr_en[l] = ww_wr_en_fwd[l];
+            ww_wr_data[l] = ww_wr_data_fwd[l];
             ww_rd_addr[l] = eng_rd_addr_w[l][8:0];
         end
     end
@@ -325,7 +335,6 @@ module stage2_core
     logic tc_in_valid, tc_in_ready;
     logic [71:0] tc_in_rec;
     logic tc_out_valid, tc_out_ready;
-    logic [71:0] tc_out_rec;
     logic [3:0] tc_out_idx;
     logic tc_out_col;
     logic tc_busy, tc_done;
@@ -354,13 +363,14 @@ module stage2_core
     logic signed [ACC_W-1:0] had_load_x;
     logic had_valid_o;
     logic [3:0] had_rd_idx;
-    logic signed [ACC_W+3:0] had_rd_y;
-    hadamard16_ser #(.W(ACC_W), .OW(ACC_W+4)) u_had (
+    logic signed [ACC_W-1:0] had_rd_y;
+    logic signed [ACC_W-1:0] as_rd_sel;
+    hadamard16_ser #(.W(ACC_W), .OW(ACC_W)) u_had (
         .clk(clk), .clr(clr),
         .load_en(had_load), .load_idx(had_ld_q), .load_x(had_load_x), .in_sign(HAD_SIGN_BITS),
         .start(had_start), .busy(had_busy), .done_o(had_valid_o),
         .rd_idx(had_rd_idx), .rd_y(had_rd_y));
-    assign had_load_x = as_rd_data[had_ld_q];
+    assign had_load_x = as_rd_sel;
 
     // ------------------------------------------------------------------ host dZ buffer (16 images x 16 columns)
     (* ram_style = "block" *) logic signed [39:0] hz_mem [0:255];
@@ -383,7 +393,10 @@ module stage2_core
     always_comb begin
         pu_start_total  = tr_busy_q ? tr_nrec_w_q : {wl_tiles[27:0], 4'b0000};
         pu_beat_valid_m = tr_busy_q ? tr_wbeat_valid : wl3_beat_valid;
-        for (int k = 0; k < 3; k++) pu_beat_data_m[k] = tr_busy_q ? tr_wbeat_data[k] : wl3_beat_data[k];
+        for (int k = 0; k < 3; k++) begin
+            if (WL3_DATA_SHARE) pu_beat_data_m[k] = tr_wbeat_data[k];
+            else                pu_beat_data_m[k] = tr_busy_q ? tr_wbeat_data[k] : wl3_beat_data[k];
+        end
     end
     assign tr_wbeat_ready  = tr_busy_q && pu_beat_ready;
     assign wl3_beat_ready  = !tr_busy_q && pu_beat_ready;
@@ -395,24 +408,25 @@ module stage2_core
         .rec_valid(pu_rec_valid), .rec_ready(pu_rec_ready), .rec_count(pu_rec_count), .rec_data(pu_rec_data),
         .busy(pu_busy), .done(pu_done), .recs_out(pu_recs), .beats_in(pu_beats));
 
-    // three-entry shift FIFO fed by pack_unpack3; a new chunk enters only when the FIFO is empty
-    logic [71:0] wf0, wf1, wf2;
+    // three-entry circular FIFO fed by pack_unpack3; a new chunk enters only when the FIFO is empty.
+    // Reading through a read pointer removes the 72-bit shift multiplexers; only the three-entry head select remains.
+    logic [71:0] wf_bank[3];
+    logic [1:0]  wf_rd_q;
     logic wf_push, wf_pop;
-    logic [1:0] wf_push_n;
     assign wf_push = pu_rec_valid && pu_rec_ready_train;
-    assign wf_push_n = pu_rec_count;
     always_ff @(posedge clk) begin
         if (clr || pu_start) begin
-            wf_cnt <= 3'd0;
+            wf_cnt  <= 3'd0;
+            wf_rd_q <= 2'd0;
         end else if (wf_push) begin
-            wf0 <= pu_rec_data[0];
-            wf1 <= pu_rec_data[1];
-            wf2 <= pu_rec_data[2];
-            wf_cnt <= {1'b0, pu_rec_count};
+            wf_bank[0] <= pu_rec_data[0];
+            wf_bank[1] <= pu_rec_data[1];
+            wf_bank[2] <= pu_rec_data[2];
+            wf_cnt     <= {1'b0, pu_rec_count};
+            wf_rd_q    <= 2'd0;
         end else if (wf_pop) begin
-            wf0 <= wf1;
-            wf1 <= wf2;
-            wf_cnt <= wf_cnt - 3'd1;
+            wf_rd_q <= (wf_rd_q == 2'd2) ? 2'd0 : (wf_rd_q + 2'd1);
+            wf_cnt  <= wf_cnt - 3'd1;
         end
     end
 
@@ -456,6 +470,7 @@ module stage2_core
         S_DONE
     } st_e;
     st_e st;
+    assign da_wl_cap = (st == S_DA_WL_CAP);
     assign had_start = (st == S_ROT_LAUNCH);
     assign had_load  = (st == S_ROT_LOAD);
 
@@ -472,12 +487,8 @@ module stage2_core
     logic fwd_done_q;
     logic tr_start_q;
 
-    // forward latches
-    logic [7:0] fwd_kb_q, fwd_n_q, fwd_m_q;
-    logic [11:0] fwd_ac_base_q, fwd_wc_base_q;
-    logic signed [8:0] fwd_p_q;
-    logic fwd_wstream_q, fwd_ext_rd_q;
-    logic [14:0] fwd_acc_base_q;
+    // forward latches: the engine configuration registers are shared with the training setup.
+    logic e_wstream_q;
     logic fwd_busy_seen_q;
 
     // training engine latches
@@ -489,11 +500,11 @@ module stage2_core
 
     // current layer descriptors
     logic [3:0] cur_lay;
-    logic [15:0] cur_nfeat, cur_ncls, cur_ng, cur_ncb, cur_nga, cur_nimg, cur_nrecw;
+    logic [15:0] cur_ng, cur_ncb, cur_nrecw;
     logic [15:0] cur_base_a, cur_wvtiles;
     logic [31:0] cur_wbase;
     logic [RAW-1:0] cur_recw_base, cur_recb_base;
-    logic signed [8:0] cur_pw, cur_pz, cur_pdz, cur_pgdw, cur_pgda;
+    logic signed [8:0] cur_pw, cur_pdz, cur_pgdw, cur_pgda;
     logic [NLAYER-1:0] tr_rot_q;
 
     // stats tracks
@@ -514,9 +525,6 @@ module stage2_core
     logic [ACT_AW-1:0] da_tile_idx_q;
     logic [5:0] rot_g_q, rot_img_q;
     logic [ACT_AW-1:0] rot_mask_base_q;
-    logic signed [ACC_W-1:0] masked_cur;
-    logic signed [ACC_W-1:0] rot_cur, cur_val_c;
-    logic signed [ACC_W-1:0] as_rd_sel;
     logic msk_sel;
     logic [3:0] dyn_idx;
     logic signed [ACC_W-1:0] sum_addend;
@@ -588,28 +596,17 @@ module stage2_core
         end
     end
 
-    // engine config mux
+    // engine config: one register set, written by the forward trigger or by the training setup.
     always_comb begin
-        if (mode_fwd_q) begin
-            e_kb = fwd_kb_q; e_n = fwd_n_q; e_m = fwd_m_q;
-            e_ac_base = AW'(fwd_ac_base_q); e_wc_base = AW'(fwd_wc_base_q);
-            e_swap = 1'b0; e_wstream = fwd_wstream_q; e_st_mode = 1'b0;
-            e_wbuf_loaded = wl_super_loaded;
-            e_ac_blk_st = '0; e_ac_row_st = '0; e_w_blk_st = '0; e_w_col_st = '0;
-            e_ac_grp_st = '0; e_w_grp_st = '0;
-            e_acc_base = AW'(fwd_acc_base_q);
-            e_p = fwd_p_q;
-        end else begin
-            e_kb = tr_e_kb_q; e_n = tr_e_n_q; e_m = tr_e_m_q;
-            e_ac_base = tr_e_ac_q; e_wc_base = tr_e_wc_q;
-            e_swap = 1'b1; e_wstream = 1'b1; e_st_mode = 1'b1;
-            e_wbuf_loaded = 32'hffff_ffff;
-            e_ac_blk_st = tr_e_ac_blk_q; e_ac_row_st = tr_e_ac_row_q;
-            e_w_blk_st = tr_e_w_blk_q; e_w_col_st = tr_e_w_col_q;
-            e_ac_grp_st = tr_e_ac_grp_q; e_w_grp_st = tr_e_w_grp_q;
-            e_acc_base = tr_e_acc_q;
-            e_p = tr_e_p_q;
-        end
+        e_kb = tr_e_kb_q; e_n = tr_e_n_q; e_m = tr_e_m_q;
+        e_ac_base = tr_e_ac_q; e_wc_base = tr_e_wc_q;
+        e_swap = !mode_fwd_q; e_wstream = e_wstream_q; e_st_mode = !mode_fwd_q;
+        e_wbuf_loaded = mode_fwd_q ? wl_super_loaded : 32'hffff_ffff;
+        e_ac_blk_st = tr_e_ac_blk_q; e_ac_row_st = tr_e_ac_row_q;
+        e_w_blk_st = tr_e_w_blk_q; e_w_col_st = tr_e_w_col_q;
+        e_ac_grp_st = tr_e_ac_grp_q; e_w_grp_st = tr_e_w_grp_q;
+        e_acc_base = tr_e_acc_q;
+        e_p = tr_e_p_q;
     end
 
     // act_store read requests from controller
@@ -637,40 +634,48 @@ module stage2_core
         endcase
     end
 
-    // tile_codec input mux
+    // tile_codec input mux: one four-way mux (three FIFO entries or a_rec_q) instead of two levels.
+    logic [1:0] wf_sel;
     always_comb begin
         tc_in_sel_w = (st == S_WLOAD_RUN) || (st == S_WLOAD_TILE_DONE);
         wf_pop = 1'b0;
-        if (tc_in_sel_w) begin
-            tc_in_valid = (wf_cnt != 3'd0);
-            tc_in_rec   = wf0;
-        end else begin
-            tc_in_valid = a_rec_valid_q;
-            tc_in_rec   = a_rec_q;
-        end
+        wf_sel = tc_in_sel_w ? wf_rd_q : 2'd3;
+        case (wf_sel)
+            2'd0: tc_in_rec = wf_bank[0];
+            2'd1: tc_in_rec = wf_bank[1];
+            2'd2: tc_in_rec = wf_bank[2];
+            default: tc_in_rec = a_rec_q;
+        endcase
+        tc_in_valid = tc_in_sel_w ? (wf_cnt != 3'd0) : a_rec_valid_q;
         if (tc_in_sel_w && tc_in_valid && tc_in_ready) wf_pop = 1'b1;
         tc_int_valid = (st == S_HZ_CAP) || (st == S_ROT_SUM);
         tc_int_row   = (st == S_ROT_SUM) ? rot_img_q[3:0] : hz_img_q;
         tc_int_col   = (st == S_HZ_CAP) ? hz_col_q : sum_i_q;
-        tc_int_d     = (st == S_HZ_CAP) ? ACC_W'(signed'(hz_q)) : cur_val_c;
+        tc_int_d     = sum_addend;
     end
 
-    // one shared adder feeds a rotating bias-sum shift register; after 16 steps the order is restored
-    assign sum_addend = (st == S_HZ_CAP) ? ACC_W'(signed'(hz_q)) : cur_val_c;
+    // one shared adder feeds a rotating bias-sum shift register; after 16 steps the order is restored.
+    // One four-way mux selects the addend: host dZ, zero, rotated value, or masked accumulator value.
+    always_comb begin
+        if (st == S_HZ_CAP)         sum_addend = ACC_W'(signed'(hz_q));
+        else if (!msk_sel)         sum_addend = '0;
+        else if (tr_rot_q[cur_lay]) sum_addend = had_rd_y;
+        else                       sum_addend = as_rd_sel;
+    end
     assign sum_new_c  = bsum_q[0] + 48'(signed'(sum_addend));
     assign bsum_clr   = (st == S_Z_TILE_START) || (st == S_ROT_INIT);
     assign sum_step   = ((st == S_HZ_CAP) || (st == S_ROT_SUM)) && tc_int_ready;
     assign gr_src_dw   = (st == S_DW_D_SEND);
     assign gr_rot_bias = ((st == S_Z_BIAS_SEND) || (st == S_ROT_BIAS_SEND)) && gr_ready;
-    assign dyn_idx     = gr_src_dw ? gr_idx : sum_i_q;
+    // One lane-select mux serves the data path, the rotation load and the gradient walk. A second 16-to-one
+    // 48-bit mux on the same bus cost area for no extra function.
+    assign dyn_idx     = (st == S_ROT_LOAD) ? had_ld_q :
+                         gr_src_dw ? gr_idx : sum_i_q;
     assign as_rd_sel   = as_rd_data[dyn_idx];
     assign msk_sel     = act_rd_msk[dyn_idx];
-    assign masked_cur  = msk_sel ? as_rd_sel : '0;
-    // The backward rotation keeps the 52-bit butterfly result through the mask; it enters the 48-bit
-    // encoder/tile path at the low 48 bits, which is exact for every value the 40-bit fit_bits container holds.
+    // MASK ONCE, AFTER THE ROTATION CHOICE. A value is masked whether it comes from the accumulator read or
+    // from the rotation result, so one mux selects the source and one mask gates both.
     assign had_rd_idx  = sum_i_q;
-    assign rot_cur     = act_rd_msk[sum_i_q] ? ACC_W'(signed'(had_rd_y)) : '0;
-    assign cur_val_c   = tr_rot_q[cur_lay] ? rot_cur : masked_cur;
     always_comb begin
         if (gr_src_dw) gr_src_val = GW'(as_rd_sel);
         else           gr_src_val = GW'(bsum_q[0]);
@@ -698,7 +703,6 @@ module stage2_core
         tr_ww_en   = 1'b0;
         tr_ww_lane = 4'd0;
         tr_ww_addr = 9'd0;
-        tr_ww_data = tc_out_rec;
         if (tc_out_valid) begin
             case (tc_mode_q)
                 TM_Z: begin
@@ -717,7 +721,6 @@ module stage2_core
                     tr_ww_en   = 1'b1;
                     tr_ww_lane = tc_out_idx;
                     tr_ww_addr = 9'd0;
-                    tr_ww_data = tc_out_rec;
                 end
                 default: ;
             endcase
@@ -726,7 +729,6 @@ module stage2_core
             tr_ww_en   = 1'b1;
             tr_ww_lane = da_j_q[3:0];
             tr_ww_addr = 9'(da_b_q[3:0]);
-            tr_ww_data = act_rd_word;
         end
     end
 
@@ -803,11 +805,10 @@ module stage2_core
             a_rec_valid_q <= 1'b0;
             a_rec_q <= 72'd0;
             cur_lay <= 4'd0;
-            cur_nfeat <= 16'd0; cur_ncls <= 16'd0; cur_ng <= 16'd0; cur_ncb <= 16'd0;
-            cur_nga <= 16'd0; cur_nimg <= 16'd0; cur_nrecw <= 16'd0;
+            cur_ng <= 16'd0; cur_ncb <= 16'd0; cur_nrecw <= 16'd0;
             cur_base_a <= 16'd0; cur_wvtiles <= 16'd0; cur_wbase <= 32'd0;
             cur_recw_base <= '0; cur_recb_base <= '0;
-            cur_pw <= 9'sd0; cur_pz <= 9'sd0; cur_pdz <= 9'sd0; cur_pgdw <= 9'sd0; cur_pgda <= 9'sd0;
+            cur_pw <= 9'sd0; cur_pdz <= 9'sd0; cur_pgdw <= 9'sd0; cur_pgda <= 9'sd0;
             cur_pa_q <= 9'sd0; pdz_next_q <= 9'sd0;
             a_min_q <= 6'd63; a_max_q <= 6'd0; a_any_q <= 1'b0;
             z_min_q <= 6'd63; z_max_q <= 6'd0; z_any_q <= 1'b0;
@@ -831,9 +832,7 @@ module stage2_core
             tr_e_ac_q <= '0; tr_e_wc_q <= '0; tr_e_acc_q <= '0;
             tr_e_ac_blk_q <= '0; tr_e_ac_row_q <= '0; tr_e_w_blk_q <= '0; tr_e_w_col_q <= '0;
             tr_e_ac_grp_q <= '0; tr_e_w_grp_q <= '0; tr_e_p_q <= 9'sd0;
-            fwd_kb_q <= 8'd0; fwd_n_q <= 8'd0; fwd_m_q <= 8'd0;
-            fwd_ac_base_q <= 12'd0; fwd_wc_base_q <= 12'd0; fwd_p_q <= 9'sd0;
-            fwd_wstream_q <= 1'b0; fwd_ext_rd_q <= 1'b0; fwd_acc_base_q <= 15'd0;
+            e_wstream_q <= 1'b0;
             fwd_busy_seen_q <= 1'b0; tr_busy_seen_q <= 1'b0;
             pa_exp_q <= 6'd0;
         end else begin
@@ -879,13 +878,17 @@ module stage2_core
                     tr_done_q <= 1'b0;
                     if (fwd_start) begin
                         mode_fwd_q <= 1'b1;
-                        fwd_kb_q <= fwd_kb; fwd_n_q <= fwd_n; fwd_m_q <= fwd_m;
-                        fwd_ac_base_q <= fwd_ac_base; fwd_wc_base_q <= fwd_wc_base;
-                        fwd_p_q <= fwd_p; fwd_wstream_q <= fwd_wstream;
-                        fwd_acc_base_q <= fwd_acc_base; fwd_ext_rd_q <= fwd_ext_rd;
+                        tr_e_kb_q <= fwd_kb; tr_e_n_q <= fwd_n; tr_e_m_q <= fwd_m;
+                        tr_e_ac_q <= AW'(fwd_ac_base); tr_e_wc_q <= AW'(fwd_wc_base);
+                        tr_e_p_q <= fwd_p; e_wstream_q <= fwd_wstream;
+                        tr_e_acc_q <= AW'(fwd_acc_base);
+                        tr_e_ac_blk_q <= '0; tr_e_ac_row_q <= '0;
+                        tr_e_w_blk_q <= '0; tr_e_w_col_q <= '0;
+                        tr_e_ac_grp_q <= '0; tr_e_w_grp_q <= '0;
                         st <= S_FWD_TRIG;
                     end else if (tr_start && !tr_start_q) begin
                         mode_fwd_q <= 1'b0;
+                        e_wstream_q <= 1'b1;
                         tr_busy_q <= 1'b1;
                         tr_done_q <= 1'b0;
                         tr_rot_q <= tr_rot;
@@ -912,12 +915,8 @@ module stage2_core
 
                 // ---------------------------------------------------------- layer initialisation
                 S_L_INIT: begin
-                    cur_nfeat <= n_feat[cur_lay];
-                    cur_ncls  <= n_cls[cur_lay];
                     cur_ng    <= ng_a[cur_lay];
                     cur_ncb   <= 16'((n_cls[cur_lay] + 16'd15) >> 4);
-                    cur_nga   <= ng_a[cur_lay];
-                    cur_nimg  <= n_img[cur_lay];
                     cur_nrecw <= nrec_w[cur_lay];
                     cur_base_a <= base_a[cur_lay];
                     cur_wvtiles <= wv_tiles[cur_lay];
@@ -925,7 +924,6 @@ module stage2_core
                     cur_recw_base <= rec_base[cur_lay];
                     cur_recb_base <= rec_stride[cur_lay];
                     cur_pw <= p_w[cur_lay];
-                    cur_pz <= p_z[cur_lay];
                     cur_pgdw <= 9'sd0; cur_pgda <= 9'sd0;
                     if (!z_ready_q) begin
                         cur_pdz <= p_z[cur_lay];
@@ -1287,7 +1285,7 @@ module stage2_core
                                 st <= S_ROT_TILE_WAIT;
                             end else begin
                                 rot_img_q <= rot_img_q + 6'd1;
-                                rot_mask_base_q <= rot_mask_base_q + ACT_AW'(cur_nga);
+                                rot_mask_base_q <= rot_mask_base_q + ACT_AW'(cur_ng);
                                 st <= S_ROT_READ;
                             end
                         end else begin
