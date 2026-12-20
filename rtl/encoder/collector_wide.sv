@@ -34,6 +34,7 @@ module collector_wide
     input  logic signed [ACC_W-1:0] ser_data[4],
     output logic signed [ACC_W-1:0] q[BLOCK],
     output logic                    qs[BLOCK],
+    output logic [BLOCK-1:0]        qpos,
     input  logic signed [ACC_W-1:0] amax,
     output logic                    amax_ok,
     input  logic                    amax_take,
@@ -74,6 +75,7 @@ module collector_wide
             state_e st;
             logic signed [ACC_W-1:0] mag_shelf[0:BLOCK-1];
             logic [BLOCK-1:0]        sgn_shelf;
+            logic [BLOCK-1:0]        pos_shelf;
             logic [2:0]              blk_q;
             logic [2:0]              mag_step;
             logic                    amax_ok_q;
@@ -131,6 +133,7 @@ module collector_wide
                     qs[i] = sgn_shelf[i];
                 end
             end
+            assign qpos = pos_shelf;
 
             assign amax_ok = amax_ok_q;
             assign full    = full_q[0] && full_q[1];
@@ -148,6 +151,7 @@ module collector_wide
                     send_q     <= 1'b0;
                     drops_q    <= 8'd0;
                     sgn_shelf  <= '0;
+                    pos_shelf  <= '0;
                     for (int i = 0; i < BLOCK; i++) mag_shelf[i] <= '0;
                     cap_bank_q <= 1'b0;
                     proc_bank_q <= 1'b0;
@@ -184,6 +188,8 @@ module collector_wide
                                 sidx = int'(mag_step) * 4 + k;
                                 mag_shelf[sidx] <= signed'(mag_w[k]);
                                 sgn_shelf[sidx] <= raw_pick[k][ACC_W-1];
+                                pos_shelf[sidx] <= (raw_pick[k] != '0) && !raw_pick[k][ACC_W-1];
+                                pos_shelf[sidx] <= (raw_pick[k] != '0) && !raw_pick[k][ACC_W-1];
                             end
                             if (mag_step == 3'd3) st <= C_WAITMAX;
                             else                  mag_step <= mag_step + 3'd1;
@@ -226,6 +232,7 @@ module collector_wide
             state_e st;
             logic signed [ACC_W-1:0] mag_shelf[0:BLOCK-1];
             logic [BLOCK-1:0]        sgn_shelf;
+            logic [BLOCK-1:0]        pos_shelf;
             logic [2:0]              fill_g;
             logic [2:0]              blk_q;
             logic [2:0]              mag_step;
@@ -272,6 +279,7 @@ module collector_wide
                     qs[i] = sgn_shelf[i];
                 end
             end
+            assign qpos = pos_shelf;
 
             assign amax_ok = amax_ok_q;
             assign full    = (st != C_IDLE);
@@ -294,6 +302,7 @@ module collector_wide
                     send_q     <= 1'b0;
                     drops_q    <= 8'd0;
                     sgn_shelf  <= '0;
+                    pos_shelf  <= '0;
                     for (int i = 0; i < BLOCK; i++) mag_shelf[i] <= '0;
                 end else begin
                     send_q <= 1'b0;
@@ -328,6 +337,8 @@ module collector_wide
                                 sidx = int'(mag_step) * 4 + k;
                                 mag_shelf[sidx] <= signed'(mag_w[k]);
                                 sgn_shelf[sidx] <= raw_pick[k][ACC_W-1];
+                                pos_shelf[sidx] <= (raw_pick[k] != '0) && !raw_pick[k][ACC_W-1];
+                                pos_shelf[sidx] <= (raw_pick[k] != '0) && !raw_pick[k][ACC_W-1];
                             end
                             if (mag_step == 3'd3) st <= C_WAITMAX;
                             else                  mag_step <= mag_step + 3'd1;

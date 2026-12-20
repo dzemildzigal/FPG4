@@ -46,6 +46,7 @@ module collector
     input  logic signed [ACC_W-1:0] v_data[LANES],
     output logic signed [ACC_W-1:0] q[BLOCK],     // the sixteen gathered magnitudes, unsigned bits in a signed carrier
     output logic                    qs[BLOCK],    // the sign of each of the sixteen, bit 47 of the arriving value
+    output logic [BLOCK-1:0]        qpos,
     input  logic signed [ACC_W-1:0] amax,         // the largest magnitude of the sealed block, from the shared maximum unit
     output logic                    amax_ok,      // `amax` is final and has not been taken yet
     input  logic                    amax_take,    // one clock: the encoder copied `amax`
@@ -77,6 +78,7 @@ module collector
     // THE MAXIMUM UNIT STILL TAKES THE RAW VALUE. `amax16p` computes its own magnitude per lane, and leaving it alone
     // keeps a block that is proven on silicon out of this change.
     logic [BLOCK-1:0]            shelf_s;         // the sign of each shelf entry
+    logic [BLOCK-1:0]            shelf_p;         // pre-activation positive mask
     logic                        sealed;          // the shelf holds a complete block
     logic                        busy;            // the encoder has been told, and has not yet copied it
     logic                        start_q;
@@ -101,6 +103,7 @@ module collector
 
     always_comb for (int i = 0; i < BLOCK; i++) q[i] = shelf[i];
     always_comb for (int i = 0; i < BLOCK; i++) qs[i] = shelf_s[i];
+    assign qpos = shelf_p;
 
     // THE SHARED MAXIMUM UNIT ALREADY COMPUTES THE MAGNITUDES of the same group.
     logic [ACC_W-1:0] vmag[LANES];
@@ -123,6 +126,7 @@ module collector
             g         <= 2'd0;
             send      <= 1'b0;
             drops     <= 32'd0;
+            shelf_p   <= '0;
             // `amax_ok_q` MUST BE RESET HERE. It was not, so it started as X, and X made the bench's wait loop fall
             // through on the first block and read a maximum that had not happened yet. The bench said `got x want 1`,
             // which is the one failure that names the cause instead of the symptom.
@@ -135,6 +139,7 @@ module collector
             if (accept) begin
                 for (int k = 0; k < LANES; k++) shelf[(g * LANES) + k] <= vmag[k];
                 for (int k = 0; k < LANES; k++) shelf_s[(g * LANES) + k] <= vsgn[k];
+                for (int k = 0; k < LANES; k++) shelf_p[(g * LANES) + k] <= (v_data[k] != '0) && !v_data[k][ACC_W-1];
                 if (g == 2'(GROUPS - 1)) begin
                     g      <= 2'd0;
                     sealed <= 1'b1;

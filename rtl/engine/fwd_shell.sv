@@ -227,6 +227,7 @@ module fwd_shell
     output logic [14:0]             st_addr,
     output payload_t                st_block[BLOCK],
     output scale_t                  st_scale,
+    output logic [BLOCK-1:0]        st_msk,
     input  logic                    tap_lane_valid, tap_lane_last, tap_acc_we,
     input  logic [14:0]             tap_acc_addr,
     input  logic signed [ACC_W-1:0] tap_acc0,
@@ -240,6 +241,7 @@ module fwd_shell
     logic [AW-1:0] wr_addr;
     payload_t      wr_block[BLOCK];
     scale_t        wr_scale;
+    logic [BLOCK-1:0] enc_msk, tile_msk;
 
     // ONE WRITE PORT, TWO OWNERS. The processing system streams weights and activations in through the bridge. The encoder
     // writes the block it just made. The bridge wins a tie, so a download in flight is never damaged, and the encoder
@@ -265,6 +267,8 @@ module fwd_shell
     assign tile_addr  = wr_en ? wr_addr : enc_addr_q;
     assign tile_block = wr_en ? wr_block : enc_block;
     assign tile_scale = wr_en ? wr_scale : enc_scale;
+    assign tile_msk   = wr_en ? 16'd0 : enc_msk;
+    assign st_msk     = tile_msk;
 
     dma_bridge #(.AW(AW)) u_bridge (
         .clk(clk), .clr(clr), .base_addr(base_addr), .s_valid(s_valid), .s_block(s_block), .s_scale(s_scale), .s_ready(s_ready),
@@ -972,6 +976,7 @@ module fwd_shell
     assign feed_enc = w_enc_en[ctx_q] && !(model_en && run_last_q);
 
     logic                     col_full, col_start, col_send, enc_done;
+    logic [BLOCK-1:0]         col_qpos;
     logic signed [ACC_W-1:0]  col_q[BLOCK];
     // THE SIGNS TRAVEL BESIDE THE MAGNITUDES. The collector computes |v| on arrival and keeps the sign, so the
     // quantiser has no magnitude circuit of its own. One bit per value, sixteen in all.
@@ -1008,7 +1013,7 @@ module fwd_shell
         if (LANES <= 4) begin : g_col_small
             collector #(.LANES(LANES), .BLOCK(BLOCK)) u_col (
                 .clk(clk), .clr(clr | ~w_enc_en[ctx_q]), .v_valid(o_valid && feed_enc), .v_data(col_in),
-                .q(col_q), .qs(col_qs),
+                .q(col_q), .qs(col_qs), .qpos(col_qpos),
                 .amax(sh_amax_mag), .amax_ok(col_amax_ok), .amax_take(sh_enc_amax_take), .amax_done(sh_amax_done),
                 .max_start(sh_max_start), .max_valid(sh_max_valid), .max_last(sh_max_last), .max_v(sh_max_v),
                 .mag_now(sh_mag_now),
@@ -1033,7 +1038,7 @@ module fwd_shell
             collector_wide #(.LANES(LANES), .BLOCK(BLOCK)) u_col (
                 .clk(clk), .clr(clr | ~w_enc_en[ctx_q]), .v_valid(o_valid && feed_enc),
                 .ser_valid(out_ser_valid && feed_enc), .ser_idx(out_ser_idx), .ser_data(col_ser_in),
-                .q(col_q), .qs(col_qs),
+                .q(col_q), .qs(col_qs), .qpos(col_qpos),
                 .amax(sh_amax_mag), .amax_ok(col_amax_ok), .amax_take(sh_enc_amax_take), .amax_done(sh_amax_done),
                 .max_start(sh_max_start), .max_valid(sh_max_valid), .max_last(sh_max_last), .max_v(sh_max_v),
                 .mag_now(sh_mag_now),
@@ -1090,6 +1095,7 @@ module fwd_shell
             enc_blocks_q <= 16'd0;
             enc_lost_q   <= 1'b0;
             enc_scale    <= '0;
+            enc_msk      <= '0;
             enc_addr_q   <= '0;
             run_enc_base <= '0;
         end else begin
@@ -1127,6 +1133,7 @@ module fwd_shell
                 if (enc_pend_q) enc_lost_q <= 1'b1;
                 for (int i = 0; i < BLOCK; i++) enc_block[i] <= enc_p[i];
                 enc_scale    <= enc_scale_now;
+                enc_msk      <= col_qpos;
                 enc_pend_q   <= 1'b1;
                 enc_blocks_q <= enc_blocks_q + 16'd1;
             end
