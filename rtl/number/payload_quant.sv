@@ -101,18 +101,25 @@ module payload_quant
     logic        sticky, high;
     norm_window u_win (.x(mag), .sft(sft), .win(win), .sticky(sticky), .high(high));
 
-    // ONE HUNDRED AND TWENTY EIGHT BITS OF INTERMEDIATE, and it is simulation and synthesis free when STOCH is off
-    // because nothing downstream reads it. `sft` reaches fifty six in this design and `mag` is forty eight.
-    logic [127:0] low_x, mask_x, low_x16;
-    always_comb begin
-        mask_x  = (sft <= 0) ? 128'd0 : ((128'd1 << sft) - 128'd1);
-        low_x   = 128'(mag) & mask_x;
-        low_x16 = low_x << 16;
-    end
+    // THE FRACTION IS A SMALL SHIFT OF A 64-BIT WORD, NOT A 128-BIT MASK. frac16 is the low sixteen bits of
+    // (mag * 2^16) >> sft; frac_nz is true when any bit of mag below sft-16 is set. This is identical to the old
+    // 128-bit mask formulation and saves the wide mask and shift logic.
+    logic [63:0] frac_shift;
     logic [15:0] frac16_w;
     logic        frac_nz_w;
-    assign frac16_w  = (sft <= 0) ? 16'd0 : 16'(low_x16 >> sft);
-    assign frac_nz_w = (sft <= 0) ? 1'b0  : ((low_x16 & mask_x) != 128'd0);
+    always_comb begin
+        frac16_w  = 16'd0;
+        frac_nz_w = 1'b0;
+        frac_shift = '0;
+        if (sft > 7'sd0) begin
+            frac_shift = ({16'd0, mag} << 16) >> 7'(sft);
+            frac16_w   = frac_shift[15:0];
+            if (7'(sft) > 7'd16) begin
+                if (7'(sft) >= 7'd64) frac_nz_w = (mag != 48'd0);
+                else                  frac_nz_w = ((48'(mag) << (7'd64 - 7'(sft))) != 48'd0);
+            end
+        end
+    end
 
     // ---------------------------------------------------------------- the register between the two stages
     logic [10:0] r_win;
@@ -294,17 +301,18 @@ module payload_quant
         endcase
     end
 
-    // PIPELINE CUTS FOR THE STOCHASTIC PATH. The grid selection, the multiply and the compare were one path of
-    // 14.7 ns in the full synthesis. Register the grid selection, then the product and threshold, then compare.
-    logic [10:0] span_q, rem_q;
+    // PIPELINE CUTS FOR THE STOCHASTIC PATH. The grid selection, the small multiply and the compare were one path
+    // of 14.7 ns in the full synthesis. The multiply is only draw * n (n = 4..7 for UE6M2) followed by a shift by j,
+    // because every span is n << j. Register the grid selection, then the small product and threshold, then compare.
+    logic [10:0] rem_q;
+    logic [3:0]  n4_q;
     logic [2:0]  lov_q, cnt_q;
     logic [15:0] draw_q2, frac_q2;
     logic        nz_q2, span_nz_q, en_sr_q2, clp_q2, sign_q2, nan_q2, v3;
-    logic [6:0]  ge_q_dummy;
     always_ff @(posedge clk) begin
         if (v2) begin
-            span_q    <= span;
             rem_q     <= r_win_q - g_lo;
+            n4_q      <= n_q[3:0];
             span_nz_q <= (span != 11'd0);
             lov_q     <= lov;
             cnt_q     <= cnt;
@@ -321,16 +329,18 @@ module payload_quant
         end
     end
 
-    logic [22:0] lhs_q;
+    logic [19:0] lhs_q;
     logic [26:0] thr_q;
     logic [2:0]  lov_q2, cnt_q2;
+    logic [1:0]  j_q2;
     logic        nz_q3, span_nz_q2, en_sr_q3, clp_q3, sign_q3, nan_q3, v4;
     always_ff @(posedge clk) begin
         if (v3) begin
-            lhs_q       <= 23'(draw_q2) * 23'(span_q);
+            lhs_q       <= 20'(draw_q2) * 20'(n4_q);
             thr_q       <= ({16'd0, rem_q} << 16) + {11'd0, frac_q2};
             lov_q2      <= lov_q;
             cnt_q2      <= cnt_q;
+            j_q2        <= (lov_q <= 3'd3) ? 2'd1 : ((lov_q <= 3'd5) ? 2'd2 : 2'd3);
             nz_q3       <= nz_q2;
             span_nz_q2  <= span_nz_q;
             en_sr_q3    <= en_sr_q2;
@@ -343,9 +353,11 @@ module payload_quant
         end
     end
 
+    logic [22:0] lhs_shift;
     logic up;
     logic [2:0] idx;
-    assign up  = span_nz_q2 && ((lhs_q < thr_q) || ((lhs_q == thr_q) && nz_q3));
+    assign lhs_shift = 23'(lhs_q) << j_q2;
+    assign up  = span_nz_q2 && ((27'(lhs_shift) < thr_q) || ((27'(lhs_shift) == thr_q) && nz_q3));
     assign idx = up ? 3'(lov_q2 + 3'd1) : lov_q2;
 
     // ---------------------------------------------------------------- the answers, from the same clock

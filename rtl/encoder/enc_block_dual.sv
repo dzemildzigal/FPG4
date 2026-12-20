@@ -187,6 +187,12 @@ module enc_block_dual
         for (int k = 0; k < QUNITS; k++) draw_dbg[16*k +: 16] = qdraw[k];
     end
 
+    // Stochastic rounding is enabled only after the host writes at least one non-zero seed. The seed registers reset to
+    // zero, so an old driver that never writes them keeps exact nearest rounding. The host writes Python's derived
+    // seeds to turn the rounding draws on for a training run.
+    logic stoch_on;
+    assign stoch_on = (seed_bus != '0) || (seed_bus2 != '0);
+
     genvar q;
     generate
         for (q = 0; q < QUNITS; q++) begin : g_quant
@@ -211,7 +217,7 @@ module enc_block_dual
                 assign qdraw[q] = 16'd0;
             end
             payload_quant #(.FMT(FMT), .STOCH(STOCH)) u_quant (
-                .clk(clk), .in_valid(pv_d), .en_sr(sel_train), .sft(sft_q), .mag(sel[q]), .sign(sel_s[q]), .code(scale_q),
+                .clk(clk), .in_valid(pv_d), .en_sr(sel_train && stoch_on), .sft(sft_q), .mag(sel[q]), .sign(sel_s[q]), .code(scale_q),
                 .draw(qdraw[q]),
                 .p(pq[q]), .clip(pclip[q]), .nan(pnan[q]), .out_valid(pq_valid[q]));
         end

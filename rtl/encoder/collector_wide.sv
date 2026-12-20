@@ -80,6 +80,7 @@ module collector_wide
             logic [BLOCK-1:0]        pos_shelf;
             logic [2:0]              blk_q;
             logic [2:0]              mag_step;
+            logic [1:0]              mag_sub;
             logic                    amax_ok_q;
             logic                    send_q;
             logic [7:0]              drops_q;
@@ -153,9 +154,11 @@ module collector_wide
             end
 
             always_comb for (int k = 0; k < 4; k++) mag_w[k] = ACC_W'(mag_now[k]);
-            assign max_start = ((st == C_MAG) || (st == C_ROT_MAG)) && (mag_step == 3'd0);
-            assign max_valid = (st == C_MAG) || (st == C_ROT_MAG);
-            assign max_last  = ((st == C_MAG) || (st == C_ROT_MAG)) && (mag_step == 3'd3);
+            assign max_start = ((st == C_MAG) && (mag_step == 3'd0)) ||
+                               ((st == C_ROT_MAG) && (mag_step == 3'd0) && (mag_sub == 2'd0));
+            assign max_valid = (st == C_MAG) || ((st == C_ROT_MAG) && (mag_sub == 2'd0));
+            assign max_last  = ((st == C_MAG) && (mag_step == 3'd3)) ||
+                               ((st == C_ROT_MAG) && (mag_step == 3'd3) && (mag_sub == 2'd0));
 
             always_comb begin
                 for (int i = 0; i < BLOCK; i++) begin
@@ -184,6 +187,7 @@ module collector_wide
                     pos_shelf  <= '0;
                     rot_sgn_q  <= 16'd0;
                     rot_ld_q   <= 4'd0;
+                    mag_sub    <= 2'd0;
                     for (int i = 0; i < BLOCK; i++) mag_shelf[i] <= '0;
                     cap_bank_q <= 1'b0;
                     proc_bank_q <= 1'b0;
@@ -211,6 +215,7 @@ module collector_wide
                             if (full_q[proc_bank_q]) begin
                                 blk_q     <= 3'd0;
                                 mag_step  <= 3'd0;
+                                mag_sub   <= 2'd0;
                                 rot_ld_q  <= 4'd0;
                                 st        <= rot ? C_ROT_CAP : C_MAG;
                             end
@@ -250,24 +255,36 @@ module collector_wide
                             if (rot_ld_q == 4'd15) begin
                                 rot_ld_q <= 4'd0;
                                 mag_step <= 3'd0;
+                                mag_sub  <= 2'd0;
                                 st       <= C_ROT_MAG;
                             end else begin
                                 rot_ld_q <= rot_ld_q + 4'd1;
                             end
                         end
                         C_ROT_MAG: begin
-                            for (int k = 0; k < 4; k++) begin
-                                int sidx;
-                                sidx = int'(mag_step) * 4 + k;
-                                mag_shelf[sidx] <= signed'(mag_w[k]);
-                                sgn_shelf[sidx] <= rot_g_sign[k];
-                                pos_shelf[sidx] <= (rot_g_val[k] != '0) && !rot_g_sign[k];
+                            if (mag_sub == 2'd0) begin
+                                for (int k = 0; k < 4; k++) begin
+                                    int sidx;
+                                    sidx = int'(mag_step) * 4 + k;
+                                    mag_shelf[sidx] <= signed'(mag_w[k]);
+                                    sgn_shelf[sidx] <= rot_g_sign[k];
+                                    pos_shelf[sidx] <= (rot_g_val[k] != '0) && !rot_g_sign[k];
+                                end
                             end
-                            for (int i = 0; i < BLOCK - 4; i++) rot_out[i] <= rot_out[i + 4];
-                            for (int k = 0; k < 4; k++) rot_out[BLOCK - 4 + k] <= '0;
-                            rot_sgn_q <= {4'd0, rot_sgn_q[15:4]};
-                            if (mag_step == 3'd3) st <= C_WAITMAX;
-                            else                  mag_step <= mag_step + 3'd1;
+                            // one shift mode only: the same left-shift register as C_ROT_OUT, four shifts per group
+                            for (int i = 0; i < BLOCK - 1; i++) rot_out[i] <= rot_out[i + 1];
+                            rot_out[BLOCK - 1] <= had_rd_y[ACC_W-1:0];
+                            if (mag_step == 3'd3 && mag_sub == 2'd0) begin
+                                mag_step <= 3'd0;
+                                mag_sub  <= 2'd0;
+                                st       <= C_WAITMAX;
+                            end else if (mag_sub == 2'd3) begin
+                                mag_sub  <= 2'd0;
+                                mag_step <= mag_step + 3'd1;
+                                rot_sgn_q <= {4'd0, rot_sgn_q[15:4]};
+                            end else begin
+                                mag_sub <= mag_sub + 2'd1;
+                            end
                         end
                         C_WAITMAX: begin
                             if (amax_done) st <= C_ENC;
@@ -281,6 +298,7 @@ module collector_wide
                                 if ((int'(blk_q) + 1) < int'(NBLK)) begin
                                     blk_q    <= blk_q + 3'd1;
                                     mag_step <= 3'd0;
+                                    mag_sub  <= 2'd0;
                                     rot_ld_q <= 4'd0;
                                     st       <= rot ? C_ROT_CAP : C_MAG;
                                 end else begin
