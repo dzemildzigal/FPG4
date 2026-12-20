@@ -128,7 +128,8 @@ module tb_stage2_l3;
         .t_v(tenc_v), .t_vs(tenc_vs), .t_amax(tenc_amax), .t_amax_ok(tenc_amax_ok),
         .t_p(tenc_p), .t_scale(tenc_scale), .t_clip(tenc_clip), .t_done(tenc_done),
         .t_max_start(tmax_start), .t_max_valid(tmax_valid), .t_max_last(tmax_last),
-        .t_max_v(tmax_v), .t_amax_mag(tmax_mag), .t_amax_done(tmax_done), .max_mag_now());
+        .t_max_v(tmax_v), .t_amax_mag(tmax_mag), .t_amax_done(tmax_done), .max_mag_now(),
+        .seed_back('0), .seed_store('0), .seed_load(1'b0), .store_sel(1'b0));
 
     logic [63:0] recmem [0:RECW-1];
     integer dwr_cnt = 0;

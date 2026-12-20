@@ -210,6 +210,7 @@ module fwd_engine
         .d_w_base(32'd0),
         .d_p_exp(d_p_exp),
         .d_p_next(d_p_next),
+        .rot_mask(16'd0),
         .d_img_n(d_img_n), .d_acc_words(d_acc_words),
         .model_en(model_en), .desc_last(desc_last), .d_bias_base(d_bias_base), .quiet(quiet),
         .run_done(run_done), .img_done(img_done), .acc_base_o(acc_base_o),
@@ -294,6 +295,7 @@ module fwd_engine
         .t_v(tenc_v), .t_vs(tenc_vs), .t_amax(tenc_amax), .t_amax_ok(tenc_amax_ok),
         .t_p(tenc_p), .t_scale(tenc_scale), .t_clip(tenc_clip), .t_done(tenc_done),
         .t_max_start(tmax_start), .t_max_valid(tmax_valid), .t_max_last(tmax_last),
-        .t_max_v(tmax_v), .t_amax_mag(tmax_mag), .t_amax_done(tmax_done));
+        .t_max_v(tmax_v), .t_amax_mag(tmax_mag), .t_amax_done(tmax_done),
+        .seed_back('0), .seed_store('0), .seed_load(1'b0), .store_sel(1'b0));
 
 endmodule

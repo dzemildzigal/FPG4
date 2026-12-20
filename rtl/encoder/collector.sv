@@ -42,6 +42,7 @@ module collector
 )(
     input  logic                    clk,
     input  logic                    clr,
+    input  logic                    rot,          // forward rotation enable (narrow path does not rotate)
     input  logic                    v_valid,      // one group arrived, v_data is good on this clock
     input  logic signed [ACC_W-1:0] v_data[LANES],
     output logic signed [ACC_W-1:0] q[BLOCK],     // the sixteen gathered magnitudes, unsigned bits in a signed carrier

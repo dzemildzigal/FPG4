@@ -125,7 +125,8 @@ module tb_stage_seq
         .t_p(tenc_p), .t_scale(tenc_scale), .t_clip(tenc_clip), .t_done(tenc_done),
         .t_max_start(tmax_start), .t_max_valid(tmax_valid), .t_max_last(tmax_last),
         .t_max_v(tmax_v), .t_amax_mag(tmax_mag), .t_amax_done(tmax_done),
-        .max_mag_now(tmax_mag_now));
+        .max_mag_now(tmax_mag_now),
+        .seed_back('0), .seed_store('0), .seed_load(1'b0), .store_sel(1'b0));
 
     localparam int DW_RECS  = (MMAX / BLOCK) * 12;      // dW: four feature blocks by twelve classes
     localparam int DA_RECS  = (IMAX / BLOCK) * FMAX;    // dA: eight image blocks by sixty four features

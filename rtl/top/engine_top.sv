@@ -519,6 +519,7 @@ module engine_top
         .d_w_base(desc_q.w_base),
         .d_p_exp(e_p_exp),
         .d_p_next(e_p_next),
+        .rot_mask(16'd0),
         .d_img_n(img_n), .d_acc_words(acc_words),
         .model_en(model_en), .desc_last(desc_q.last), .d_bias_base(e_bias_base),
         .quiet(quiet_w), .mlayer(mlayer), .stall(layer_stall),
@@ -921,6 +922,7 @@ module engine_top
         .t_p(tenc_p), .t_scale(tenc_scale), .t_clip(tenc_clip), .t_done(tenc_done),
         .t_max_start(tmax_start), .t_max_valid(tmax_valid), .t_max_last(tmax_last),
         .t_max_v(tmax_v), .t_amax_mag(tmax_mag), .t_amax_done(tmax_done),
-        .max_mag_now(max_mag_now));
+        .max_mag_now(max_mag_now),
+        .seed_back('0), .seed_store('0), .seed_load(1'b0), .store_sel(1'b0));
 
 endmodule

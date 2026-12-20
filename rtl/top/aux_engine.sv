@@ -31,6 +31,8 @@ module aux_engine
     output logic        enc_vs[16],
     output logic signed [47:0] enc_amax,
     output logic        enc_active,
+    output logic [15:0] seed_back,     // host seed for the backward LFSR stream (0x3B4)
+    output logic [15:0] seed_store,    // host seed for the store LFSR stream (0x3B8)
     input  payload_t    enc_p_i[16],
     input  logic [7:0]  enc_scale_i,
     input  logic        enc_clip_i,
@@ -68,6 +70,9 @@ module aux_engine
     logic        cmd_valid, cmd_bias, cmd_kind;
     logic [6:0]  reg_P, reg_PG;
     logic [47:0] reg_CT, reg_AT;
+    logic [15:0] seed_back_q, seed_store_q;
+    assign seed_back  = seed_back_q;
+    assign seed_store = seed_store_q;
     logic [31:0] reg_nblk;
     logic [1:0]  reg_layer;
     logic        reg_phase;
@@ -178,6 +183,7 @@ module aux_engine
             enc_start_q <= 1'b0; enc_active_q <= 1'b0; enc_done_q <= 1'b0;
             enc_clip_q <= 1'b0; enc_scale_q <= '0; enc_codes_q <= '0;
             enc_amax_q <= '0; enc_p_q <= '0;
+            seed_back_q <= '0; seed_store_q <= '0;
             for (int i = 0; i < 16; i++) enc_in[i] <= '0;
         end else begin
             enc_start_q <= 1'b0;
@@ -220,6 +226,8 @@ module aux_engine
                         cmd_valid <= 1'b1; cmd_bias <= 1'b0; cmd_kind <= 1'b1;
                     end
                     12'h398: sm_ridx <= w_data[4:0];
+                    12'h3B4: seed_back_q  <= w_data[15:0];
+                    12'h3B8: seed_store_q <= w_data[15:0];
                     default: ;
                 endcase
             end
@@ -273,6 +281,8 @@ module aux_engine
             12'h3B0: aux_rdata = host_b_rdata[63:32];
             12'h354: aux_rdata = reg_nblk;
             12'h35C: aux_rdata = {29'd0, reg_phase, reg_layer};
+            12'h3B4: aux_rdata = {16'd0, seed_back_q};
+            12'h3B8: aux_rdata = {16'd0, seed_store_q};
             12'h39C: aux_rdata = sm_ridx[4] ? host_b_rdata[63:32] : host_b_rdata[31:0];
             12'h350, 12'h358, 12'h394, 12'h3A0, 12'h3A4: aux_rdata = host_b_rdata[31:0];
             default: aux_rdata = 32'd0;

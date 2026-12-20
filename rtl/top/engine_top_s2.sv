@@ -510,6 +510,8 @@ module engine_top_s2
 
     assign m_axis_result_tvalid = out_mvalid && out_ok;
 
+    logic [NLAYER-1:0] h_rot;
+
     // ------------------------------------------------------------------ the streaming shell
     fwd_shell #(.AW(AW), .ACC_DEPTH(ACC_DEPTH_L), .ACC_RGN(ACC_RGN_L), .BIAS_DEPTH(BIAS_DEPTH_L), .ENC_RGN(8), .LANES(LANES), .FMT(SCALE_UE6M2)) u_engine (
         .clk(clk), .clr(eng_clr),
@@ -520,6 +522,7 @@ module engine_top_s2
         .d_w_base(desc_q.w_base),
         .d_p_exp(e_p_exp),
         .d_p_next(e_p_next),
+        .rot_mask({13'd0, h_rot}),
         .d_img_n(img_n), .d_acc_words(acc_words),
         .model_en(model_en), .desc_last(desc_q.last), .d_bias_base(e_bias_base),
         .quiet(quiet_w), .mlayer(mlayer), .stall(layer_stall),
@@ -585,7 +588,6 @@ module engine_top_s2
 
     logic [NLW:0]  h_nlayer;
     logic          h_mode;
-    logic [NLAYER-1:0] h_rot;
 
     logic signed [8:0] d_p_a[NLAYER], d_p_z[NLAYER], d_p_w[NLAYER], d_p_g_dw[NLAYER], d_p_g_da[NLAYER];
     logic [15:0] d_n_img[NLAYER], d_n_feat[NLAYER], d_n_cls[NLAYER];
@@ -817,6 +819,7 @@ module engine_top_s2
     logic [8:0]  aux_enc_p_exp;
     logic signed [ACC_W-1:0] aux_enc_v[BLOCK], aux_enc_amax;
     logic        aux_enc_vs[BLOCK];
+    logic [15:0] seed_back_w, seed_store_w;
 
     aux_engine u_aux (
         .clk(clk), .clr(clr),
@@ -828,6 +831,7 @@ module engine_top_s2
         .opt_layer(opt_layer), .opt_phase(opt_phase),
         .enc_start(aux_enc_start), .enc_p_exp(aux_enc_p_exp),
         .enc_v(aux_enc_v), .enc_vs(aux_enc_vs), .enc_amax(aux_enc_amax), .enc_active(aux_enc_active),
+        .seed_back(seed_back_w), .seed_store(seed_store_w),
         .enc_p_i(tenc_p), .enc_scale_i(tenc_scale), .enc_clip_i(tenc_clip),
         .enc_done_i(aux_enc_active && tenc_done));
 
@@ -928,7 +932,7 @@ module engine_top_s2
             tenc_amax_ok_m = tenc_amax_ok;
         end
     end
-    enc_share #(.FMT(SCALE_UE6M2), .LANES(BLOCK), .QUNITS(1), .UNITS(4)) u_enc (
+    enc_share #(.FMT(SCALE_UE6M2), .LANES(BLOCK), .QUNITS(1), .UNITS(4), .STOCH(1'b1)) u_enc (
         .clk(clk), .clr(clr), .s_clr(eng_clr), .s_max_clr(sh_max_clr), .sel_train(t_busy | aux_enc_active),
         .s_p_exp(sh_enc_p_exp), .s_start(sh_enc_start), .s_up(sh_enc_up),
         .s_v(sh_enc_v), .s_vs(sh_enc_vs), .s_amax(sh_enc_amax), .s_amax_ok(sh_enc_amax_ok),
@@ -941,6 +945,8 @@ module engine_top_s2
         .t_p(tenc_p), .t_scale(tenc_scale), .t_clip(tenc_clip), .t_done(tenc_done),
         .t_max_start(tmax_start), .t_max_valid(tmax_valid), .t_max_last(tmax_last),
         .t_max_v(tmax_v), .t_amax_mag(tmax_mag), .t_amax_done(tmax_done),
-        .max_mag_now(max_mag_now));
+        .max_mag_now(max_mag_now),
+        .seed_back(seed_back_w), .seed_store(seed_store_w),
+        .seed_load(go_trig), .store_sel(aux_enc_active));
 
 endmodule

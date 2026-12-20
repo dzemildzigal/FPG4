@@ -54,7 +54,8 @@ module tb_tile_reencode;
         .t_v(enc_v_o), .t_vs(enc_vs_o), .t_amax(enc_amax_o), .t_amax_ok(enc_amax_ok_o),
         .t_p(enc_p_i), .t_scale(enc_scale_i), .t_clip(enc_clip_i), .t_done(enc_done_i),
         .t_max_start(amax_start_o), .t_max_valid(amax_valid_o), .t_max_last(amax_last_o),
-        .t_max_v(amax_v_o), .t_amax_mag(amax_mag_i), .t_amax_done(amax_done_i));
+        .t_max_v(amax_v_o), .t_amax_mag(amax_mag_i), .t_amax_done(amax_done_i),
+        .seed_back('0), .seed_store('0), .seed_load(1'b0), .store_sel(1'b0));
 
     int fails = 0, checks = 0;
     task automatic chk(input logic c, input string msg);

@@ -51,6 +51,7 @@ module payload_quant
 )(
     input  logic                    clk,
     input  logic                    in_valid,   // 1 when v and code carry a value
+    input  logic                    en_sr,      // 1 = use the draw (stochastic); 0 = nearest count
     // THE SHIFT AMOUNT ARRIVES ON A PORT AND IS NOT COMPUTED HERE, and it is ONE value for the whole block.
     //
     // The shift is `e + SH0 - p_exp`. `e` comes from the block's scale code and `p_exp` is the layer point, so the sum
@@ -315,7 +316,9 @@ module payload_quant
     assign clip  = ~nan_q & clp_q;
     // WITH STOCHASTIC ROUNDING OFF THE ANSWER IS THE COUNT, bit for bit what this block did before. With it on the
     // answer is the count or one above it, and a clipped value is code seven either way.
+    logic [2:0] code_sel;
+    assign code_sel = (STOCH && en_sr) ? idx : cnt;
     assign p     = nan_q ? payload_t'(4'd0)
-                 : {sign_q, clp_q ? 3'd7 : (STOCH ? idx : cnt)};
+                 : {sign_q, clp_q ? 3'd7 : code_sel};
 
 endmodule

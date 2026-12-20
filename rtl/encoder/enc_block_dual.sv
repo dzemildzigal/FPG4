@@ -48,7 +48,10 @@ module enc_block_dual
     // ONE SEED PER QUANTISER, packed into one bus so it crosses the port without an unpacked array. The host writes
     // Python's own derived values: `mix([run_seed, 1], i)` for the backward pass, `mix([run_seed, 9], i)` for the
     // store. A run that never draws leaves this unconnected and nothing reads it.
-    input  logic [16*QUNITS-1:0]    seed_bus,
+    input  logic [16*QUNITS-1:0]    seed_bus,   // backward stream seeds, loaded on seed_load
+    input  logic [16*QUNITS-1:0]    seed_bus2,  // store stream seeds, loaded on seed_load
+    input  logic                    seed_load,  // one clock: load both LFSR state sets from the seeds
+    input  logic                    store_sel,  // 1 = store stream, 0 = backward stream
     input  logic signed [8:0]       p_exp,      // the layer point, the same register the lanes read at 0x20
     input  logic                    start,      // 1 for one clock: the selected side's values are ready
     input  logic                    up,         // the scale rule, 0 nearest, 1 at or above. ADR-032
@@ -196,13 +199,19 @@ module enc_block_dual
                 // value of every run would take the load value instead of the first draw and the whole stream would
                 // sit one step behind Python. The bench measured exactly that: six f f six, the seed, where the
                 // reference had its advance.
-                rng #(.STEP(STEP)) u_rng (
-                    .clk(clk), .clr(clr), .seed(seed_bus[16*q +: 16]), .en(pv), .q(qdraw[q]));
+                logic [15:0] q_back, q_store;
+                rng #(.STEP(STEP)) u_rng_back (
+                    .clk(clk), .clr(clr | seed_load), .seed(seed_bus[16*q +: 16]),
+                    .en(pv && !store_sel), .q(q_back));
+                rng #(.STEP(STEP)) u_rng_store (
+                    .clk(clk), .clr(clr | seed_load), .seed(seed_bus2[16*q +: 16]),
+                    .en(pv && store_sel), .q(q_store));
+                assign qdraw[q] = store_sel ? q_store : q_back;
             end else begin : g_nodraw
                 assign qdraw[q] = 16'd0;
             end
             payload_quant #(.FMT(FMT), .STOCH(STOCH)) u_quant (
-                .clk(clk), .in_valid(pv_d), .sft(sft_q), .mag(sel[q]), .sign(sel_s[q]), .code(scale_q),
+                .clk(clk), .in_valid(pv_d), .en_sr(sel_train), .sft(sft_q), .mag(sel[q]), .sign(sel_s[q]), .code(scale_q),
                 .draw(qdraw[q]),
                 .p(pq[q]), .clip(pclip[q]), .nan(pnan[q]), .out_valid(pq_valid[q]));
         end

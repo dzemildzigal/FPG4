@@ -52,7 +52,7 @@ module tb_collector;
         .v(max_v), .mag_now_o(amax_mag_now), .mag(amax_mag), .done(amax_done));
 
     collector #(.LANES(LANES), .BLOCK(BLOCK)) dut (
-        .clk(clk), .clr(clr), .v_valid(v_valid), .v_data(v_data), .q(q), .qs(qs),
+        .clk(clk), .clr(clr), .rot(1'b0), .v_valid(v_valid), .v_data(v_data), .q(q), .qs(qs),
         .amax(amax), .amax_ok(amax_ok), .amax_take(amax_take), .amax_done(amax_done),
         .max_start(max_start), .max_valid(max_valid), .max_last(max_last), .max_v(max_v),
         .mag_now(amax_mag_now),

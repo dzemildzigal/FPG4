@@ -62,7 +62,7 @@ module tb_payload_quant
   // that puts a harness bug in the fault record.
   logic [15:0] draw = 16'd0;
 
-  payload_quant #(.FMT(FMT), .STOCH(SR)) dut (.clk(clk), .in_valid(in_valid), .sft(sft), .mag(mag), .sign(sign),
+  payload_quant #(.FMT(FMT), .STOCH(SR)) dut (.clk(clk), .in_valid(in_valid), .en_sr(SR), .sft(sft), .mag(mag), .sign(sign),
                                                   .code(code), .draw(draw),
                                                   .p(p), .clip(clip), .nan(nan), .out_valid(out_valid));
 

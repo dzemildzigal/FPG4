@@ -64,7 +64,8 @@ module tb_weight_reencode_loader;
         .t_p(enc_p_i), .t_scale(enc_scale_i), .t_clip(enc_clip_i), .t_done(enc_done_i),
         .t_max_start(amax_start_o), .t_max_valid(amax_valid_o), .t_max_last(amax_last_o),
         .t_max_v(amax_v_o), .t_amax_mag(amax_mag_i), .t_amax_done(amax_done_i),
-        .max_mag_now());
+        .max_mag_now(),
+        .seed_back('0), .seed_store('0), .seed_load(1'b0), .store_sel(1'b0));
 
     int checks = 0, fails = 0;
     int in_sc[NT][16];

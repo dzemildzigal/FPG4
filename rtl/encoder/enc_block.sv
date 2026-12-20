@@ -199,7 +199,7 @@ module enc_block
                 assign qdraw[q] = 16'd0;
             end
             payload_quant #(.FMT(FMT), .STOCH(STOCH)) u_quant (
-                .clk(clk), .in_valid(pv_d), .sft(sft_q), .mag(sel[q]), .sign(sel_s[q]), .code(scale_q),
+                .clk(clk), .in_valid(pv_d), .en_sr(STOCH), .sft(sft_q), .mag(sel[q]), .sign(sel_s[q]), .code(scale_q),
                 .draw(qdraw[q]),
                 .p(pq[q]), .clip(pclip[q]), .nan(pnan[q]), .out_valid(pq_valid[q]));
         end

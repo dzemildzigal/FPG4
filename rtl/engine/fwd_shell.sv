@@ -93,6 +93,7 @@ module fwd_shell
     // THE NEXT LAYER'S POINT, for the requantisation between layers (`rtl-plan` 5.89 option two). Equal to the layer's
     // own point when there is no next layer, so the shift is zero there.
     input  logic signed [8:0]       d_p_next,
+    input  logic [15:0]             rot_mask,    // per-layer forward rotation enable, from tr_regs.rot
     // HOW MANY IMAGES ONE START RUNS. Zero or one means one image per start, which is the old behaviour and every
     // existing script and bench keeps it. Above one the engine advances the activation window itself.
     // THE IMAGE COUNT IS SIXTEEN BITS. Eight bits made a batch of two hundred and fifty five the largest a single
@@ -349,7 +350,7 @@ module fwd_shell
     logic signed [8:0] w_p_exp[CTX];
     logic signed [ACC_W-1:0] w_mask[CTX];
     logic [1:0]        w_rq_mode[CTX];
-    logic              w_relu[CTX], w_enc_en[CTX], w_enc_up[CTX];
+    logic              w_relu[CTX], w_enc_en[CTX], w_enc_up[CTX], w_rot[CTX];
     logic [AW-1:0]     w_bias_base[CTX], w_ac_base[CTX];
 
     logic              slot;      // the context with the run in flight, from the loop (ack picks the new one)
@@ -462,6 +463,7 @@ module fwd_shell
             w_relu[slot]      <= relu_en;
             w_enc_en[slot]    <= enc_en;
             w_enc_up[slot]    <= enc_up;
+            w_rot[slot]       <= rot_mask[r_layer];
             w_bias_base[slot] <= r_bias_base;
             w_ac_base[slot]   <= r_ac_base;
         end
@@ -1012,7 +1014,7 @@ module fwd_shell
     generate
         if (LANES <= 4) begin : g_col_small
             collector #(.LANES(LANES), .BLOCK(BLOCK)) u_col (
-                .clk(clk), .clr(clr | ~w_enc_en[ctx_q]), .v_valid(o_valid && feed_enc), .v_data(col_in),
+                .clk(clk), .clr(clr | ~w_enc_en[ctx_q]), .rot(1'b0), .v_valid(o_valid && feed_enc), .v_data(col_in),
                 .q(col_q), .qs(col_qs), .qpos(col_qpos),
                 .amax(sh_amax_mag), .amax_ok(col_amax_ok), .amax_take(sh_enc_amax_take), .amax_done(sh_amax_done),
                 .max_start(sh_max_start), .max_valid(sh_max_valid), .max_last(sh_max_last), .max_v(sh_max_v),
@@ -1036,7 +1038,7 @@ module fwd_shell
                 end
             end
             collector_wide #(.LANES(LANES), .BLOCK(BLOCK)) u_col (
-                .clk(clk), .clr(clr | ~w_enc_en[ctx_q]), .v_valid(o_valid && feed_enc),
+                .clk(clk), .clr(clr | ~w_enc_en[ctx_q]), .rot(w_rot[ctx_q]), .v_valid(o_valid && feed_enc),
                 .ser_valid(out_ser_valid && feed_enc), .ser_idx(out_ser_idx), .ser_data(col_ser_in),
                 .q(col_q), .qs(col_qs), .qpos(col_qpos),
                 .amax(sh_amax_mag), .amax_ok(col_amax_ok), .amax_take(sh_enc_amax_take), .amax_done(sh_amax_done),
@@ -1049,7 +1051,7 @@ module fwd_shell
 
     // THE COLLECTOR'S BLOCK, ITS MAXIMUM AND THE ENCODER'S ANSWER GO OUT TO `enc_share`, which holds the one
     // `enc_block` and the one `amax16p` for the whole chip. This side never draws, so the seed bus there is tied off.
-    assign sh_enc_p_exp   = w_p_exp[ctx_q];
+    assign sh_enc_p_exp   = w_p_exp[ctx_q] - (w_rot[ctx_q] ? 9'sd2 : 9'sd0);
     assign sh_enc_start   = col_start;
     assign sh_enc_up      = w_enc_up[ctx_q];
     assign sh_enc_amax    = sh_amax_mag;

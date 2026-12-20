@@ -349,14 +349,13 @@ module stage2_core
     assign tc_out_ready = 1'b1;
 
     // ------------------------------------------------------------------ hadamard16 for rotation
-    logic had_valid;
+    logic had_start, had_busy;
     logic signed [ACC_W-1:0] had_x[BLOCK];
     logic had_valid_o;
     logic signed [ACC_W+3:0] had_y[BLOCK];
-    logic signed [ACC_W+3:0] had_q[BLOCK];
-    hadamard16 #(.W(ACC_W), .OW(ACC_W+4)) u_had (
-        .clk(clk), .clr(clr), .valid(had_valid), .x(had_x), .in_sign(HAD_SIGN_BITS), .sign_after(1'b0),
-        .valid_o(had_valid_o), .y(had_y));
+    hadamard16_ser #(.W(ACC_W), .OW(ACC_W+4)) u_had (
+        .clk(clk), .clr(clr), .start(had_start), .x(had_x), .in_sign(HAD_SIGN_BITS), .sign_after(1'b0),
+        .busy(had_busy), .done_o(had_valid_o), .y(had_y));
     always_comb begin
         for (int i = 0; i < BLOCK; i++) had_x[i] = as_rd_data[i];
     end
@@ -455,7 +454,7 @@ module stage2_core
         S_DONE
     } st_e;
     st_e st;
-    assign had_valid = (st == S_ROT_LAUNCH);
+    assign had_start = (st == S_ROT_LAUNCH);
 
     typedef enum logic [2:0] {TM_NONE, TM_Z, TM_APREP, TM_ADW, TM_WLOAD, TM_ROT} tmode_e;
     tmode_e tc_mode_q;
@@ -666,7 +665,7 @@ module stage2_core
     assign masked_cur  = msk_sel ? as_rd_sel : '0;
     // The backward rotation keeps the 52-bit butterfly result through the mask; it enters the 48-bit
     // encoder/tile path at the low 48 bits, which is exact for every value the 40-bit fit_bits container holds.
-    assign rot_cur     = act_rd_msk[sum_i_q] ? ACC_W'(signed'(had_q[sum_i_q])) : '0;
+    assign rot_cur     = act_rd_msk[sum_i_q] ? ACC_W'(signed'(had_y[sum_i_q])) : '0;
     assign cur_val_c   = tr_rot_q[cur_lay] ? rot_cur : masked_cur;
     always_comb begin
         if (gr_src_dw) gr_src_val = GW'(as_rd_sel);
@@ -819,7 +818,6 @@ module stage2_core
             hz_col_q <= 4'd0; hz_img_q <= 4'd0; hz_val_q <= 40'd0;
             sum_i_q <= 4'd0;
             gr_ld_q <= 4'd0;
-            for (int i = 0; i < BLOCK; i++) had_q[i] <= '0;
             gr_base_q <= '0; gr_stride_q <= RAW'(32); gr_nrec_q <= 16'd0; gr_goff_q <= 16'd0;
             tr_nrec_w_q <= 32'd0;
             wload_tiles_q <= 32'd0; wload_beats_q <= 32'd0; wload_pbeats_q <= 32'd0;
@@ -974,7 +972,6 @@ module stage2_core
                     if (gr_ready) begin
                         if (gr_ld_q == 4'd15) begin
                             gr_ld_q <= 4'd0;
-            for (int i = 0; i < BLOCK; i++) had_q[i] <= '0;
                             st <= S_Z_BIAS_WAIT;
                         end else begin
                             gr_ld_q <= gr_ld_q + 4'd1;
@@ -1115,7 +1112,6 @@ module stage2_core
                     if (gr_ready) begin
                         if (gr_ld_q == 4'd15) begin
                             gr_ld_q <= 4'd0;
-            for (int i = 0; i < BLOCK; i++) had_q[i] <= '0;
                             if (dw_m_q == 6'd15) begin
                                 st <= S_DW_NEXT;
                             end else begin
@@ -1273,10 +1269,7 @@ module stage2_core
                     st <= S_ROT_HAD;
                 end
                 S_ROT_HAD: begin
-                    if (had_valid_o) begin
-                        for (int i = 0; i < BLOCK; i++) had_q[i] <= had_y[i];
-                        st <= S_ROT_SUM;
-                    end
+                    if (had_valid_o) st <= S_ROT_SUM;
                 end
                 S_ROT_SUM: begin
                     if (tc_int_ready) begin
@@ -1300,7 +1293,6 @@ module stage2_core
                     if (gr_ready) begin
                         if (gr_ld_q == 4'd15) begin
                             gr_ld_q <= 4'd0;
-            for (int i = 0; i < BLOCK; i++) had_q[i] <= '0;
                             st <= S_ROT_NEXT;
                         end else begin
                             gr_ld_q <= gr_ld_q + 4'd1;

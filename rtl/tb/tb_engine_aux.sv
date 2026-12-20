@@ -243,6 +243,19 @@ module tb_engine_aux
         clr = 1'b0;
         repeat (5) @(negedge clk);
 
+        // ---- host seed registers 0x3B4 / 0x3B8
+        begin
+            logic [31:0] sd;
+            axi_wr(12'h3B4, 32'h0000_1234);
+            axi_wr(12'h3B8, 32'h0000_5678);
+            axi_rd(12'h3B4, sd);
+            checks++;
+            if (sd !== 32'h0000_1234) begin fails++; $display("FAIL: seed_back read %08x want 1234", sd); end
+            axi_rd(12'h3B8, sd);
+            checks++;
+            if (sd !== 32'h0000_5678) begin fails++; $display("FAIL: seed_store read %08x want 5678", sd); end
+        end
+
         // ---- optimizer rows
         fd = $fopen("tb/vec_optim_loop.txt", "r");
         if (fd == 0) begin fails++; $display("FAIL: cannot open vec_optim_loop.txt"); end

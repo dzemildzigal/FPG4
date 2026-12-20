@@ -31,13 +31,18 @@ module enc_share
     parameter scale_fmt_e FMT    = SCALE_UE6M2,
     parameter int unsigned LANES = BLOCK,   // values per block, sixteen
     parameter int unsigned QUNITS = 2,      // payload units inside enc_block
-    parameter int unsigned UNITS = 4        // values per group of the maximum unit
+    parameter int unsigned UNITS = 4,       // values per group of the maximum unit
+    parameter bit          STOCH = 1'b0     // 1 = stochastic rounding on the training side
 )(
     input  logic                     clk,
     input  logic                     clr,
     input  logic                     s_clr,
     input  logic                     s_max_clr,
     input  logic                     sel_train,
+    input  logic [16*QUNITS-1:0]     seed_back,   // backward stream LFSR seeds
+    input  logic [16*QUNITS-1:0]     seed_store,  // store stream LFSR seeds
+    input  logic                     seed_load,   // one clock: load both LFSR states
+    input  logic                     store_sel,   // 1 = aux/store phase uses the store seed
 
     // ---- the streaming side: `fwd_shell`'s collector and its encoder connection
     input  logic signed [8:0]        s_p_exp,
@@ -96,9 +101,10 @@ module enc_share
         up_m      = sel_train ? t_up      : s_up;
     end
 
-    enc_block_dual #(.FMT(FMT), .LANES(LANES), .QUNITS(QUNITS), .STOCH(1'b0)) u_enc (
+    enc_block_dual #(.FMT(FMT), .LANES(LANES), .QUNITS(QUNITS), .STOCH(STOCH), .STEP(1)) u_enc (
         .clk(clk), .clr(clr | s_clr),
-        .seed_bus((16*QUNITS)'(0)), .p_exp(p_exp_m), .start(start_m), .up(up_m),
+        .seed_bus(seed_back), .seed_bus2(seed_store), .seed_load(seed_load), .store_sel(store_sel),
+        .p_exp(p_exp_m), .start(start_m), .up(up_m),
         .sel_train(sel_train),
         .s_v(s_v), .s_vs(s_vs), .t_v(t_v), .t_vs(t_vs),
         .s_amax(s_amax), .t_amax(t_amax), .s_amax_ok(s_amax_ok), .t_amax_ok(t_amax_ok),

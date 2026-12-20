@@ -21,6 +21,8 @@ set PARAMS [expr {$argc > 1 ? [lindex $argv 1] : ""}]
 set TAG [expr {$argc > 2 ? "_[lindex $argv 2]" : ""}]
 set DIRECTIVE [expr {$argc > 3 ? [lindex $argv 3] : ""}]
 set PART xc7z020clg400-1
+set_param general.maxThreads 16
+puts "SYN THREADS [get_param general.maxThreads]"
 set OUT [file normalize "./out_syn"]
 
 file mkdir $OUT
