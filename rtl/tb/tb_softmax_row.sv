@@ -40,7 +40,7 @@ module tb_softmax_row;
     logic [31:0] rows, dead_rows, tiny_rows;
 
     softmax_row #(.N(N), .ZW(ZW), .Q(Q)) dut (
-        .clk(clk), .clr(clr), .start(start), .z(z), .target(target), .frac(frac), .batch_shift(batch_shift),
+        .clk(clk), .clr(clr), .start(start), .z(z), .target(target), .frac(frac), .batch_shift(batch_shift), .valid({N{1'b1}}),
         .p(p), .dz(dz), .busy(busy), .done(done), .dead(dead), .tiny_true(tiny_true),
         .loss_q24(loss_q24), .loss_sum(loss_sum),
         .rows(rows), .dead_rows(dead_rows), .tiny_rows(tiny_rows));

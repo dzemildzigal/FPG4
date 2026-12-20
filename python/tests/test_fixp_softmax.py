@@ -155,6 +155,29 @@ def test_with_a_stored_model():
     chk("the integer logits keep the decision", acc > 0.8, True)
 
 
+def test_valid_mask():
+    """Padded classes are excluded, not given a finite logit: p, dZ and loss equal the sliced valid-class call."""
+    rng = np.random.default_rng(19)
+    z = rng.integers(-400, 401, size=(5, 16)).astype(np.int64)
+    z[:, 10:] = 40000  # junk in the padded columns must not change any valid output
+    y = np.array([0, 3, 9, 7, 2])
+    p, dz, loss, _ = fs.softmax_ce_int(z, y, frac=16, batch=16, valid=10)
+    p10, dz10, loss10, _ = fs.softmax_ce_int(z[:, :10], y, frac=16, batch=16)
+    chk("masked valid probabilities equal the 10-class result", bool(np.array_equal(p[:, :10], p10)), True)
+    chk("masked valid gradients equal the 10-class result", bool(np.array_equal(dz[:, :10], dz10)), True)
+    chk("masked loss equals the 10-class loss", loss, loss10)
+    chk("masked probabilities are exactly zero", int(np.count_nonzero(p[:, 10:])), 0)
+    chk("masked gradients are exactly zero", int(np.count_nonzero(dz[:, 10:])), 0)
+    mask = np.array([1] * 10 + [0] * 6)
+    p2, dz2, loss2, _ = fs.softmax_ce_int(z, y, frac=16, batch=16, valid=mask)
+    chk("mask list equals mask count", bool(np.array_equal(p, p2) and np.array_equal(dz, dz2) and loss == loss2), True)
+    try:
+        fs.softmax_ce_int(z, y, frac=16, batch=16, valid=5)
+        chk("target outside valid mask raises", False, True)
+    except ValueError:
+        chk("target outside valid mask raises", True, True)
+
+
 if __name__ == "__main__":
     test_exp()
     test_log2()
@@ -162,6 +185,7 @@ if __name__ == "__main__":
     test_gradient_sums_to_zero()
     test_dead_row()
     test_with_a_stored_model()
+    test_valid_mask()
     if FAILS == 0:
         print(f"FIXP_SOFTMAX: {CHECKS} checks, 0 failures")
     else:

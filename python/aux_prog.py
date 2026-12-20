@@ -22,6 +22,7 @@ SP_CTRL  = 0xF6  # wrapper special [0]cmd_valid [1]bias [3:2]kind
 SP_CFG   = 0xF7  # wrapper special P | PG<<8
 SP_CT   = 0xF8
 SP_AT   = 0xF9
+SM_MASK     = 0xFA
 SP_ENC_STAT  = 0xFE
 SP_ENC_CODES = 0xFF
 SM_Z   = A_S    # softmax logits reuse S

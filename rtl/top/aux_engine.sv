@@ -41,12 +41,12 @@ module aux_engine
 
     localparam logic [7:0] A_DW=8'h30, REC=8'h60, SM_Z=8'h00, SM_RES=8'h10,
         SM_CFG=8'hF0, SM_STAT=8'hF1, SM_SAT=8'hF2, SM_LOSS=8'hF3,
-        OPT_STAT=8'hF4, OPT_ST2=8'hF5,
+        OPT_STAT=8'hF4, OPT_ST2=8'hF5, SM_MASK=8'hFA,
         SP_CTRL=8'hF6, SP_CFG=8'hF7, SP_CT=8'hF8, SP_AT=8'hF9,
         SP_ENC_STAT=8'hFE, SP_ENC_CODES=8'hFF;
 
     // ------------------------------------------------------------------ program / CPU / RAM
-    logic [10:0] prog_addr;
+    logic [11:0] prog_addr;
     logic        prog_en;
     logic [17:0] prog_d;
     logic [7:0]  cpu_addr;
@@ -71,6 +71,7 @@ module aux_engine
     logic [6:0]  reg_P, reg_PG;
     logic [47:0] reg_CT, reg_AT;
     logic [15:0] seed_back_q, seed_store_q;
+    logic [15:0] sm_mask_q;
     assign seed_back  = seed_back_q;
     assign seed_store = seed_store_q;
     logic [31:0] reg_nblk;
@@ -158,6 +159,7 @@ module aux_engine
             SP_CFG:   spec_rdata = {49'd0, reg_PG, 1'b0, reg_P};
             SP_CT:    spec_rdata = {16'd0, reg_CT};
             SP_AT:    spec_rdata = {{16{reg_AT[47]}}, reg_AT};
+            SM_MASK:  spec_rdata = {48'd0, sm_mask_q};
             SP_ENC_STAT: spec_rdata = {48'd0, enc_scale_q, 6'd0, enc_clip_q, enc_done_q};
             SP_ENC_CODES: spec_rdata = enc_codes_q;
             default: spec_rdata = 64'd0;
@@ -185,6 +187,7 @@ module aux_engine
             enc_clip_q <= 1'b0; enc_scale_q <= '0; enc_codes_q <= '0;
             enc_amax_q <= '0; enc_p_q <= '0;
             seed_back_q <= '0; seed_store_q <= '0;
+            sm_mask_q <= 16'hFFFF;
             for (int i = 0; i < 16; i++) enc_in[i] <= '0;
         end else begin
             enc_start_q <= 1'b0;
@@ -227,6 +230,7 @@ module aux_engine
                         cmd_valid <= 1'b1; cmd_bias <= 1'b0; cmd_kind <= 1'b1;
                     end
                     12'h398: sm_ridx <= w_data[4:0];
+                    12'h37C: sm_mask_q    <= w_data[15:0];
                     12'h3B4: seed_back_q  <= w_data[15:0];
                     12'h3B8: seed_store_q <= w_data[15:0];
                     default: ;
@@ -283,6 +287,7 @@ module aux_engine
             12'h354: aux_rdata = reg_nblk;
             12'h35C: aux_rdata = {29'd0, reg_phase, reg_layer};
             12'h3B4: aux_rdata = {16'd0, seed_back_q};
+            12'h37C: aux_rdata = {16'd0, sm_mask_q};
             12'h3B8: aux_rdata = {16'd0, seed_store_q};
             12'h39C: aux_rdata = sm_ridx[4] ? host_b_rdata[63:32] : host_b_rdata[31:0];
             12'h350, 12'h358, 12'h394, 12'h3A0, 12'h3A4: aux_rdata = host_b_rdata[31:0];

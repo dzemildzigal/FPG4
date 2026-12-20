@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Aux microengine model + assembler (18-bit instruction, 2048 words).
+"""Aux microengine model + assembler (18-bit instruction, 4096 words).
 
 The aux CPU is a 64-bit accumulator machine with two 64-bit registers (A, B),
 two 8-bit index/counter registers (X, Y), a 256-word 64-bit data memory, and
@@ -219,7 +219,7 @@ class Program:
         for it in self.items:
             if it.kind == 'label': lab_pc[it.name] = pc
             else: it.pc = pc; pc += 1
-        if pc > 2048: raise RuntimeError(f"program too long: {pc} > 2048")
+        if pc > 4096: raise RuntimeError(f"program too long: {pc} > 4096")
         out = []
         for it in self.items:
             if it.kind == 'label': continue
@@ -228,7 +228,7 @@ class Program:
             if op in BRANCH_OPS:
                 if it.target is None: raise RuntimeError("branch without target")
                 tgt = lab_pc[it.target]
-                if tgt > 2047: raise RuntimeError("target >2047")
+                if tgt > 4095: raise RuntimeError("target >4095")
                 word |= tgt
             else:
                 word |= it.payload & 0xFFF
@@ -287,7 +287,7 @@ class Sim:
         name = REV[op]
         mode = (payload >> 8) & 7
         addr = payload & 0xFF
-        target = payload & 0x7FF if op in BRANCH_OPS else 0
+        target = payload & 0xFFF if op in BRANCH_OPS else 0
         npc = self.pc + 1
         self.instrs += 1; self.cycles += 1
         if self.trace is not None: self.trace.append((self.pc,name,self.A,self.B,self.X,self.Y))

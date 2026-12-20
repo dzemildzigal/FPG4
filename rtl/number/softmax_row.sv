@@ -49,6 +49,7 @@ module softmax_row
     input  logic [7:0]           target,        // the true class, below N
     input  logic [7:0]           frac,          // fraction bits the logits carry, 0 to 16
     input  logic [7:0]           batch_shift,   // dz is divided by 2^batch_shift
+    input  logic [N-1:0]         valid,         // 1 = real class; 0 = padded class, p and dz are zero
     output logic [Q:0]           p[N],          // the probabilities, Q30
     output logic signed [Q+1:0]  dz[N],         // the gradients, Q30, already divided by the batch
     output logic                 busy,
@@ -76,6 +77,7 @@ module softmax_row
 
     // ------------------------------------------------------------------ the row, latched
     logic signed [ZW-1:0] z_q[N];
+    logic [N-1:0] valid_q;
     logic [7:0]  target_q, frac_q, batch_shift_q;
     logic [K_W-1:0]    k_q[N];
     logic [S_W-1:0]    s_q;
@@ -289,6 +291,7 @@ module softmax_row
             dcnt <= '0;
             s_q <= '0;
             target_q <= '0;
+            valid_q <= '0;
             frac_q <= '0;
             batch_shift_q <= '0;
             // `num_q`, `dead_q` AND `tiny_q` ARE CLEARED IN THEIR OWN BLOCKS AND NOT HERE. Two blocks driving one
@@ -324,7 +327,7 @@ module softmax_row
             // ONE EXPONENTIAL ARRIVES FROM THE PIPELINE EACH CLOCK, IN CLASS ORDER. The sum and the true class
             // exponential accumulate here, beside the state machine, and the two flags and num_q collect below.
             if (v7) begin
-                s_q <= s_q + S_W'(e7);
+                s_q <= s_q + (valid_q[cls7] ? S_W'(e7) : '0);
                 if (cls7 == target_q[3:0]) e_tgt_q <= S_W'(e7);
             end
             case (st)
@@ -336,6 +339,8 @@ module softmax_row
                     c <= 0;
                     if (start) begin
                         for (int i = 0; i < N; i++) z_q[i] <= z[i];
+                        valid_q       <= valid;
+                        max_q         <= {1'b1, {(ZW-1){1'b0}}};
                         target_q      <= target;
                         frac_q        <= frac;
                         batch_shift_q <= batch_shift;
@@ -347,21 +352,15 @@ module softmax_row
                 end
                 // N CLOCKS: one signed compare per class, the running maximum lives in `max_q`.
                 S_K: begin
-                    if (c == 0) begin
-                        max_q <= z_q[0];
-                        if (N == 1) begin c <= 0; st <= S_KD; end
-                        else c <= 1;
-                    end else begin
-                        if (z_q[c] > max_q) max_q <= z_q[c];
-                        if (c == N - 1) begin c <= 0; st <= S_KD; end
-                        else c <= c + 1;
-                    end
+                    if (valid_q[c] && (z_q[c] > max_q)) max_q <= z_q[c];
+                    if (c == N - 1) begin c <= 0; st <= S_KD; end
+                    else c <= c + 1;
                 end
                 // THREE CLOCKS PER CLASS: subtract, constant multiply, shift and saturate. The registers break every
                 // wide arithmetic path so the row logic fits the 8 ns clock without a long combinational multiplier
                 // beside the divider.
                 S_KD: begin
-                    d_q <= $unsigned(max_q) - $unsigned(z_q[c]);
+                    d_q <= valid_q[c] ? ($unsigned(max_q) - $unsigned(z_q[c])) : '0;
                     st  <= S_KM;
                 end
                 S_KM: begin
@@ -511,7 +510,7 @@ module softmax_row
             // which asks about the highest numbered class and not about the target. The bench caught it on the rows
             // whose true class is the only one that underflows.
             if (cls7 == target_q[3:0]) tiny_q <= (e7 == '0);
-            if (cls7 == 4'(N - 1))     dead_q <= ((s_q + S_W'(e7)) == '0);
+            if (cls7 == 4'(N - 1))     dead_q <= ((s_q + (valid_q[cls7] ? S_W'(e7) : '0)) == '0);
         end
     end
 
@@ -522,7 +521,7 @@ module softmax_row
             for (int i = 0; i < N; i++) e_q[i] <= '0;
         end else if (v7) begin
             // THE CLASS THAT ARRIVES ON THIS CLOCK IS WRITTEN HERE.
-            e_q[cls7] <= e7;
+            e_q[cls7] <= valid_q[cls7] ? e7 : '0;
         end
     end
 

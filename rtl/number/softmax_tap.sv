@@ -49,6 +49,7 @@ module softmax_tap
     input  logic [7:0]           frac,         // fraction bits the shifted row carries, 0 to 16
     input  logic [7:0]           target,       // the true class, below N
     input  logic [7:0]           batch_shift,  // dz is divided by 2^batch_shift
+    input  logic [N-1:0]         valid,
     input  logic                 v_valid,      // one clock per read out beat
     input  logic signed [ZW-1:0] v_data[LANES],
 
@@ -79,6 +80,7 @@ module softmax_tap
     logic signed [ZW-1:0] raw[N];
     logic signed [7:0]    shift_q;
     logic [7:0]           frac_q, target_q, batch_shift_q;
+    logic [N-1:0]         valid_q;
     logic [7:0]           idx;          // values captured so far, saturating at N
     logic [7:0]           k;            // which value the shared shifter is working on
     logic                 sh_clamped, sh_busy, sh_done;
@@ -94,7 +96,7 @@ module softmax_tap
 
     softmax_row #(.N(N), .ZW(ZW), .Q(Q)) u_row (
         .clk(clk), .clr(clr), .start(row_start_q), .z(z),
-        .target(target_q), .frac(frac_q), .batch_shift(batch_shift_q),
+        .target(target_q), .frac(frac_q), .batch_shift(batch_shift_q), .valid(valid_q),
         .p(p), .dz(dz), .busy(), .done(row_done), .dead(dead), .tiny_true(tiny_true),
         .loss_q24(loss_q24), .loss_sum(loss_sum),
         .rows(rows), .dead_rows(dead_rows), .tiny_rows(tiny_rows));
@@ -109,6 +111,7 @@ module softmax_tap
             frac_q       <= 8'd16;
             target_q     <= 8'd0;
             batch_shift_q <= 8'd0;
+            valid_q       <= '0;
             row_start_q  <= 1'b0;
             busy_q       <= 1'b0;
             done_q       <= 1'b0;
@@ -128,6 +131,7 @@ module softmax_tap
                         frac_q        <= frac;
                         target_q      <= target;
                         batch_shift_q <= batch_shift;
+                        valid_q       <= valid;
                         idx           <= 8'd0;
                         busy_q        <= 1'b1;
                         st_q          <= S_CAP;

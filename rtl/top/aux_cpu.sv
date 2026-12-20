@@ -4,7 +4,7 @@
 module aux_cpu (
     input  logic        clk,
     input  logic        clr,
-    output logic [10:0] prog_addr,
+    output logic [11:0] prog_addr,
     output logic        prog_en,
     input  logic [17:0] prog_d,
     output logic [7:0]  mem_addr,
@@ -33,12 +33,13 @@ module aux_cpu (
     localparam logic [2:0] M_ABS=0, M_X=1, M_Y=2, M_XY=3, M_B=4, M_IMM=5;
 
     logic        boot, mem_wait, tab_wait;
-    logic [10:0] pc, read_addr_q;
+    logic [11:0] pc;
+    logic [7:0]  read_addr_q;
     logic        read_spec_q;
     logic [63:0] A, B;
     logic [7:0]  X, Y;
     logic        fz, fn, flts;
-    logic [10:0] stk [0:7];
+    logic [11:0] stk [0:7];
     logic [2:0]  sp;
 
     logic [17:0] ir;
@@ -46,7 +47,7 @@ module aux_cpu (
     logic [11:0] payload;
     logic [2:0]  mode;
     logic [7:0]  addr;
-    logic [10:0] target;
+    logic [11:0] target;
     logic [7:0]  eff_addr;
 
     // Execute stage. The ROM output is a block-RAM registered output; its clock-to-out plus the decode and
@@ -67,7 +68,7 @@ module aux_cpu (
     assign payload = ir[11:0];
     assign mode = payload[10:8];
     assign addr = payload[7:0];
-    assign target = payload[10:0];
+    assign target = payload[11:0];
     assign halted = 1'b0;
 
     function automatic logic [63:0] sx12(input logic [11:0] v);
@@ -75,7 +76,7 @@ module aux_cpu (
     endfunction
     function automatic logic is_special(input logic [7:0] a);
         is_special = (a == 8'hF6) || (a == 8'hF7) || (a == 8'hF8) || (a == 8'hF9)
-                  || (a == 8'hFE) || (a == 8'hFF);
+                  || (a == 8'hFA) || (a == 8'hFE) || (a == 8'hFF);
     endfunction
 
     // table / constant ROMs
@@ -136,11 +137,11 @@ module aux_cpu (
             default: branch_taken = 1'b0;
         endcase
     end
-    logic [10:0] next_pc;
+    logic [11:0] next_pc;
     always_comb begin
-        next_pc = pc + 11'd1;
+        next_pc = pc + 12'd1;
         if (op == O_JMP || op == O_CALL) next_pc = target;
-        else if (op == O_RET) next_pc = (sp != 0) ? stk[sp - 3'd1] : pc + 11'd1;
+        else if (op == O_RET) next_pc = (sp != 0) ? stk[sp - 3'd1] : pc + 12'd1;
         else if (branch_taken) next_pc = target;
     end
 
@@ -172,7 +173,7 @@ module aux_cpu (
     // program fetch control
     always_comb begin
         if (clr || boot) begin
-            prog_en = 1'b1; prog_addr = 11'd0;
+            prog_en = 1'b1; prog_addr = 12'd0;
         end else if (ex_valid) begin
             prog_en = 1'b0; prog_addr = pc;
         end else if (!mem_wait && !tab_wait && (need_rd || need_tab)) begin
@@ -268,7 +269,7 @@ module aux_cpu (
     always_ff @(posedge clk) begin
         if (clr) begin
             boot <= 1'b1; mem_wait <= 1'b0; tab_wait <= 1'b0;
-            pc <= 11'd0; read_addr_q <= 8'd0; read_spec_q <= 1'b0;
+            pc <= 12'd0; read_addr_q <= 8'd0; read_spec_q <= 1'b0;
             A <= 64'd0; B <= 64'd0; X <= 8'd0; Y <= 8'd0;
             fz <= 1'b0; fn <= 1'b0; flts <= 1'b0;
             sh_busy <= 1'b0; sh_cnt <= 6'd0; sh_left_q <= 1'b0; sh_fill_q <= 1'b0; sh_bl <= 1'b0;
@@ -277,9 +278,9 @@ module aux_cpu (
             ex_x <= '0; ex_y <= '0; ex_eff_addr <= '0;
             ex_a <= '0; ex_b <= '0; ex_src <= '0; ex_const <= '0; ex_exp <= '0; ex_log <= '0;
             ex_alu_a <= '0; ex_alu_b <= '0; ex_is_sub <= 1'b0;
-            for (int i = 0; i < 8; i++) stk[i] <= 11'd0;
+            for (int i = 0; i < 8; i++) stk[i] <= 12'd0;
         end else if (boot) begin
-            boot <= 1'b0; pc <= 11'd0; ex_valid <= 1'b0;
+            boot <= 1'b0; pc <= 12'd0; ex_valid <= 1'b0;
         end else if (ex_valid) begin
             // Execute the registered instruction and write back. pc and the stack already moved at capture.
             mem_wait <= 1'b0; tab_wait <= 1'b0;
@@ -309,12 +310,12 @@ module aux_cpu (
                     sh_busy <= 1'b0;
                     A <= 64'd0;
                     fz <= 1'b1; fn <= 1'b0; flts <= 1'b0;
-                    pc <= pc + 11'd1;
+                    pc <= pc + 12'd1;
                 end else if (A[63:1] == 63'd0) begin
                     sh_busy <= 1'b0;
                     A <= {56'd0, 8'd1 + {2'b0, sh_cnt}};
                     fz <= 1'b0; fn <= 1'b0; flts <= 1'b0;
-                    pc <= pc + 11'd1;
+                    pc <= pc + 12'd1;
                 end else begin
                     A <= {1'b0, A[63:1]};
                     sh_cnt <= sh_cnt + 6'd1;
@@ -322,13 +323,13 @@ module aux_cpu (
             end else if (sh_cnt == 6'd0) begin
                 sh_busy <= 1'b0;
                 fz <= (A == 64'd0); fn <= A[63]; flts <= A[63];
-                pc <= pc + 11'd1;
+                pc <= pc + 12'd1;
             end else begin
                 A <= sh_one;
                 if (sh_cnt == 6'd1) begin
                     sh_busy <= 1'b0;
                     fz <= (sh_one == 64'd0); fn <= sh_one[63]; flts <= sh_one[63];
-                    pc <= pc + 11'd1;
+                    pc <= pc + 12'd1;
                 end else begin
                     sh_cnt <= sh_cnt - 6'd1;
                 end
@@ -372,7 +373,7 @@ module aux_cpu (
             ex_alu_b   <= alu_b_live;
             ex_is_sub  <= is_sub_live;
             if (op == O_CALL) begin
-                stk[sp] <= pc + 11'd1;
+                stk[sp] <= pc + 12'd1;
                 sp <= sp + 3'd1;
             end else if (op == O_RET) begin
                 if (sp != 3'd0) sp <= sp - 3'd1;

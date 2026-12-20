@@ -136,13 +136,16 @@ def log2_q24(x):
     return (b << 24) + lo + (((hi - lo) * w) >> 8)
 
 
-def softmax_ce_int(z, target, batch=None, frac=0):
+def softmax_ce_int(z, target, batch=None, frac=0, valid=None):
     """Softmax and cross entropy of integer logits. One row of logits per sample.
 
     z       (n, classes) integer logits, all at the same point
     target  (n,) the true class of each row
     batch   the divisor of the gradient, n by default
     frac    the fraction bits of the logits: the integer z stands for z / 2^frac nats
+    valid   None for all classes, an integer count of valid classes (first N columns), or a 1-D 0/1 mask.
+            Invalid columns are excluded from max, sum, probability and loss; their p and dZ are exactly zero.
+            This is the finite-format equivalent of -infinity: the column never enters the softmax sum.
 
     THE LOGITS ARE IN NATURAL LOG UNITS, and `frac` says how many fraction bits they carry. With frac = 0 one
     integer is one nat, which is the form the 52 checks of tests/test_fixp_softmax.py gate. A training loop must
@@ -162,16 +165,34 @@ def softmax_ce_int(z, target, batch=None, frac=0):
     n, classes = z.shape
     batch = n if batch is None else int(batch)
     rows = np.arange(n)
+    if valid is None:
+        mask = np.ones(classes, dtype=bool)
+    elif np.isscalar(valid):
+        nv = int(valid)
+        if not (1 <= nv <= classes):
+            raise ValueError(f"valid class count {nv} out of 1..{classes}")
+        mask = np.zeros(classes, dtype=bool)
+        mask[:nv] = True
+    else:
+        mask = np.asarray(valid).astype(bool)
+        if mask.shape != (classes,):
+            raise ValueError(f"valid mask shape {mask.shape}, want ({classes},)")
+        if not mask.any():
+            raise ValueError("valid mask has no valid class")
+    if not mask[target].all():
+        raise ValueError("target class is not in the valid mask")
 
-    # STEP 1. The row maximum.
-    d = z - z.max(axis=1, keepdims=True)
+    # STEP 1. The row maximum over valid classes only.
+    z_valid = np.where(mask[None, :], z, -(1 << 60))
+    d = np.where(mask[None, :], z - z_valid.max(axis=1, keepdims=True), 0)
 
     # STEP 2. exp(d) = 2^(d log2 e), with the exponent counted in Q16 of an octave. With `frac` fraction bits on
     # d, the product carries 16 + frac fraction bits, so it is shifted down by frac to land in Q16 octaves.
-    if np.any(-d > GUARD_Q16):
+    if np.any(-d[:, mask] > GUARD_Q16):
         raise ValueError("a logit spread this wide overflows the exponent product in int64")
     k = ((-d) * LOG2E_Q16) >> int(frac)
     e = exp_neg(k)
+    e = np.where(mask[None, :], e, 0)
 
     # STEP 3. The normaliser, and the probability in Q30. The dead rows are the ones whose every exponential is
     # zero at this resolution, which needs a spread of more than 32 octaves in one row.
@@ -179,6 +200,7 @@ def softmax_ce_int(z, target, batch=None, frac=0):
     dead = s == 0
     s_safe = np.where(dead, 1, s)
     p = (e * ONE) // s_safe
+    p = np.where(mask[None, :], p, 0)
 
     e_true = np.maximum(e[rows, target], 1)
     loss = ((log2_q24(s_safe[:, 0]) - log2_q24(e_true)) * LN2_Q24) >> 24
@@ -188,10 +210,12 @@ def softmax_ce_int(z, target, batch=None, frac=0):
     # square, so the old mean was also wrong whenever a row was dead.
     loss = np.where(dead[:, 0], 0, loss)
 
-    # The gradient with respect to the logits is p - onehot, divided by the batch.
+    # The gradient with respect to the logits is p - onehot, divided by the batch. Invalid columns keep exactly
+    # zero probability and zero gradient.
     dz = p.copy()
     dz[rows, target] -= ONE
     dz = dz // batch
+    dz = np.where(mask[None, :], dz, 0)
 
     # A row whose true class sits more than about twenty octaves below the maximum has an exponential of zero at
     # Q30, so its loss is not representable. The count is reported and the caller decides; the training loop never

@@ -49,7 +49,7 @@ module tb_softmax_tap;
 
     softmax_tap #(.N(N), .LANES(LANES), .ZW(ZW), .Q(Q)) dut (
         .clk(clk), .clr(clr), .start(start), .shift(shift), .frac(frac), .target(target),
-        .batch_shift(batch_shift), .v_valid(v_valid), .v_data(v_data),
+        .batch_shift(batch_shift), .valid({N{1'b1}}), .v_valid(v_valid), .v_data(v_data),
         .z(z), .saturations(saturations), .row_start(row_start),
         .p(p), .dz(dz), .busy(busy), .done(done), .dead(dead), .tiny_true(tiny_true),
         .loss_q24(loss_q24), .loss_sum(loss_sum),

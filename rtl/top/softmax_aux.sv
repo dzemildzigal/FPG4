@@ -54,7 +54,7 @@ module softmax_aux (
     softmax_tap #(.N(N), .LANES(LANES), .ZW(48), .Q(Q)) u_sm (
         .clk(clk), .clr(clr), .start(sm_start), .shift(cfg_shift), .frac(cfg_frac),
         .target(cfg_target), .batch_shift(cfg_batch),
-        .v_valid(v_valid), .v_data(v_data),
+        .v_valid(v_valid), .v_data(v_data), .valid({N{1'b1}}),
         .z(), .saturations(sm_sat), .row_start(),
         .p(sm_p), .dz(sm_dz), .busy(sm_busy), .done(sm_done),
         .dead(sm_dead), .tiny_true(sm_tiny), .loss_q24(sm_loss),

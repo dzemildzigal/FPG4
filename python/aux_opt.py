@@ -5,7 +5,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 from aux_model import Sim, M_ABS, M_X, M_Y, M_XY, M_B, M_IMM, MASK64, s64, u64
 import aux_prog as ap
 from aux_prog import (Gen, A_S, A_V, A_A, A_DW, A_ERR, A_G,
-                      REC, SM_CFG, SM_STAT, SM_SAT, SM_LOSS, OPT_STAT, OPT_ST2,
+                      REC, SM_CFG, SM_STAT, SM_SAT, SM_LOSS, OPT_STAT, OPT_ST2, SM_MASK,
                       SP_CTRL, SP_CFG, SP_CT, SP_AT, SP_ENC_STAT, SP_ENC_CODES,
                       emit_shift_rn64, emit_rhe_shift64, emit_mul64_scalar,
                       emit_log2_q24, emit_exp2_neg, emit_vpow)
@@ -932,6 +932,7 @@ class Opt:
         ls=g.salloc('sm_ls'); le=g.salloc('sm_le'); diff=g.salloc('sm_diff')
         lossp=g.salloc('sm_lossp'); loss=g.salloc('sm_loss'); num=g.salloc('sm_num')
         pval=g.salloc('sm_pval'); dz=g.salloc('sm_dz'); onehot=g.salloc('sm_onehot')
+        mask=g.salloc('sm_mask')
         p.label('SM_ENTER')
         # ack command
         p.LD(SP_CTRL); p.LDI(0); p.ST(SP_CTRL)
@@ -942,12 +943,15 @@ class Opt:
         p.LD(cfg); p.SHRI(16); p.ANDI(0xFF); p.ST(target)
         p.LD(cfg); p.SHRI(24); p.ANDI(0x1F); p.ST(bshift)
         p.LDI(0); p.ST(satcnt)
+        p.LD(SM_MASK); p.ST(mask)
         # ---- shift logits in place (A_S), count saturations
         loop=g.new_label('sm_sh'); negl=g.new_label('sm_shneg'); suok=g.new_label('sm_suok')
         suhave=g.new_label('sm_suhave'); shz=g.new_label('sm_shz'); shnz=g.new_label('sm_shnz')
         shnegv=g.new_label('sm_shnegv'); shfitp=g.new_label('sm_shfitp'); shfitn=g.new_label('sm_shfitn')
         shstore=g.new_label('sm_shstore'); noclamp=g.new_label('sm_noclamp')
+        shskip=g.new_label('sm_shskip')
         p.SETX(0); p.label(loop)
+        p.GETX(); p.MOVBA(); p.LD(mask); p.SHRB(); p.ANDI(1); p.branch('BZ', shskip)
         p.LDX(A_S); p.SHLI(16); p.SARI(16); p.ST(vraw)
         p.LD(shift); p.CMPI(0); p.branch('BLT', negl)
         # positive shift: su=min(shift,47)
@@ -979,20 +983,25 @@ class Opt:
         p.LD(satcnt); p.ADDI(1); p.ST(satcnt)
         p.label(noclamp)
         p.LD(tmp); p.STX(A_S)
+        p.label(shskip)
         p.INCX(); p.CMPXI(16); p.branch('BLT', loop)
         # ---- max
         p.LDC(1<<63); p.ST(maxz)
-        mx=g.new_label('sm_max'); p.SETX(0); p.label(mx)
+        mx=g.new_label('sm_max'); mxskip=g.new_label('sm_mxskip')
+        p.SETX(0); p.label(mx)
+        p.GETX(); p.MOVBA(); p.LD(mask); p.SHRB(); p.ANDI(1); p.branch('BZ', mxskip)
         p.LDX(A_S); p.ST(z)
-        p.LDB(maxz); p.CMP(('B',)); p.branch('BLE','sm_mxskip')
+        p.LDB(maxz); p.CMP(('B',)); p.branch('BLE', mxskip)
         p.LD(z); p.ST(maxz)
-        p.label('sm_mxskip')
+        p.label(mxskip)
         p.INCX(); p.CMPXI(16); p.branch('BLT', mx)
         # ---- k and exp
         p.LDI(0); p.ST(ssum); p.ST(etgt); p.ST(tiny)
         ex=g.new_label('sm_exp'); nott=g.new_label('sm_nott'); tin0=g.new_label('sm_tin0')
         kok=g.new_label('sm_kok')
+        exskip=g.new_label('sm_exskip'); excont=g.new_label('sm_excont')
         p.SETX(0); p.label(ex)
+        p.GETX(); p.MOVBA(); p.LD(mask); p.SHRB(); p.ANDI(1); p.branch('BZ', exskip)
         p.LDX(A_S); p.ST(z)
         p.LD(maxz); p.LDB(z); p.SUB(('B',)); p.ST(d)
         p.LDCB(94548); p.LD(d); p.CALL('MUL64'); p.ST(prod)
@@ -1009,6 +1018,10 @@ class Opt:
         p.LDI(1); p.ST(tiny); p.JMP(nott)
         p.label(tin0); p.LDI(0); p.ST(tiny)
         p.label(nott)
+        p.JMP(excont)
+        p.label(exskip)
+        p.LDI(0); p.ST(e); p.STX(A_A)
+        p.label(excont)
         p.INCX(); p.CMPXI(16); p.branch('BLT', ex)
         # dead
         p.LD(ssum); p.CMPI(0); p.branch('BNZ','sm_nd')
@@ -1035,7 +1048,9 @@ class Opt:
         # ---- division and outputs
         p.LDC(1<<30); p.ST(onehot)
         dv=g.new_label('sm_div'); nott2=g.new_label('sm_nott2')
+        dvskip=g.new_label('sm_dvskip'); dvcont=g.new_label('sm_dvcont')
         p.SETX(0); p.label(dv)
+        p.GETX(); p.MOVBA(); p.LD(mask); p.SHRB(); p.ANDI(1); p.branch('BZ', dvskip)
         p.LDX(A_A); p.SHLI(30); p.ST(num)
         p.LDB(sf); p.LD(num); p.CALL('DIV_U64')
         p.SHLI(33); p.SHRI(33); p.ST(pval)
@@ -1045,6 +1060,10 @@ class Opt:
         p.label(nott2)
         p.LDB(bshift); p.LD(dz); p.SARB(); p.ST(dz)
         p.LD(dz); p.SHLI(32); p.LDB(pval); p.OR(('B',)); p.STX(A_V)
+        p.JMP(dvcont)
+        p.label(dvskip)
+        p.LDI(0); p.STX(A_V)
+        p.label(dvcont)
         p.INCX(); p.CMPXI(16); p.branch('BLT', dv)
         # result words first, one complete status word last
         p.LD(satcnt); p.ST(SM_SAT)
@@ -1200,6 +1219,7 @@ if __name__ == '__main__':
         sim.pc=p.lab_pc['SM_ENTER']; sim.stack=[]; sim.halted=False
         def rh(a):
             if a==SP_CTRL: return 1|(2<<2)
+            if a==SM_MASK: return 0xFFFF
             return None
         sim.read_hook=rh
         sim.run(max_instr=5_000_000)
