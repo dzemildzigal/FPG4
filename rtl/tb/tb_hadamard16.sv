@@ -28,13 +28,18 @@ module tb_hadamard16;
     logic clr = 1'b1, valid = 1'b0;
     logic signed [W-1:0] x[B];
     logic [15:0] in_sign;
-    logic valid_o;
-    logic signed [OW-1:0] y[B];
+    logic valid_o, valid_o_f;
+    logic signed [OW-1:0] y[B], y_f[B];
 
     hadamard16 #(.W(W), .OW(OW)) dut (
-        .clk(clk), .clr(clr), .valid(valid), .x(x), .in_sign(in_sign), .valid_o(valid_o), .y(y));
+        .clk(clk), .clr(clr), .valid(valid), .x(x), .in_sign(in_sign), .sign_after(1'b0),
+        .valid_o(valid_o), .y(y));
 
-    longint xv[NV][B], sv[NV][B], yv[NV][B];
+    hadamard16 #(.W(W), .OW(OW)) dut_f (
+        .clk(clk), .clr(clr), .valid(valid), .x(x), .in_sign(in_sign), .sign_after(1'b1),
+        .valid_o(valid_o_f), .y(y_f));
+
+    longint xv[NV][B], sv[NV][B], yv[NV][B], yf[NV][B];
     reg [8*256-1:0] line;
     int nvec = 0, checks = 0, fails = 0;
 
@@ -58,6 +63,7 @@ module tb_hadamard16;
             for (int j = 0; j < B; j++) k = $fscanf(fd, "%d", xv[i][j]);
             for (int j = 0; j < B; j++) k = $fscanf(fd, "%d", sv[i][j]);
             for (int j = 0; j < B; j++) k = $fscanf(fd, "%d", yv[i][j]);
+            for (int j = 0; j < B; j++) k = $fscanf(fd, "%d", yf[i][j]);
         end
         $fclose(fd);
     endfunction
@@ -68,7 +74,12 @@ module tb_hadamard16;
             checks++;
             if (y[j] !== OW'(yv[i][j])) begin
                 fails++;
-                if (fails <= 12) $display("FAIL: vector %0d y[%0d] got %0d want %0d", i, j, y[j], yv[i][j]);
+                if (fails <= 12) $display("FAIL: bwd vector %0d y[%0d] got %0d want %0d", i, j, y[j], yv[i][j]);
+            end
+            checks++;
+            if (y_f[j] !== OW'(yf[i][j])) begin
+                fails++;
+                if (fails <= 12) $display("FAIL: fwd vector %0d y[%0d] got %0d want %0d", i, j, y_f[j], yf[i][j]);
             end
         end
     endtask
@@ -103,7 +114,7 @@ module tb_hadamard16;
             begin
                 while (done_i < nvec) begin
                     @(negedge clk);
-                    if (valid_o !== 1'b1) begin
+                    if (valid_o !== 1'b1 || valid_o_f !== 1'b1) begin
                         // a bubble is a failure: the pipeline must deliver one block per clock
                         if (offered >= 4 && done_i < offered - 4) begin
                             fails++;

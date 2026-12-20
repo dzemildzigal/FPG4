@@ -105,7 +105,7 @@ module rot_mask
 
     hadamard16 #(.W(W), .OW(OW)) u_had (
         .clk(clk), .clr(clr), .valid(had_valid),
-        .x(had_x), .in_sign(HAD_SIGN_BITS),
+        .x(had_x), .in_sign(HAD_SIGN_BITS), .sign_after(1'b0),
         .valid_o(had_valid_o), .y(had_y));
 
     always_ff @(posedge clk) begin

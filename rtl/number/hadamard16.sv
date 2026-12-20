@@ -35,9 +35,10 @@ module hadamard16
 )(
     input  logic                 clk,
     input  logic                 clr,
-    input  logic                 valid,        // one clock: `x` and `in_sign` are valid
+    input  logic                 valid,        // one clock: `x`, `in_sign`, and `sign_after` are valid
     input  logic signed [W-1:0]  x[16],
-    input  logic [15:0]          in_sign,      // bit i set means value i is negated before the rotation
+    input  logic [15:0]          in_sign,      // bit i set negates value i, before or after the butterfly
+    input  logic                 sign_after,   // 0: rot_bwd order (signs first); 1: rot_fwd order (signs last)
     output logic                 valid_o,      // one clock, four clocks after the `valid` that produced it
     output logic signed [OW-1:0] y[16]
 );
@@ -49,10 +50,16 @@ module hadamard16
     logic signed [OW-1:0] n1[B], n2[B], n3[B], n4[B];
     logic signed [OW:0]   u1, w1, u2, w2, u3, w3, u4, w4;
     logic [3:0] vpipe;
+    logic [15:0] sg1, sg2, sg3;        // input signs aligned with the four butterfly stages
+    logic sa1, sa2, sa3;               // sign placement aligned with the butterfly stages
+    logic [15:0] pre_sign;
 
     // ---------------------------------------------------------------- the sign stage
+    // In the backward order the signs enter before stage one. In the forward order they stay off the input and
+    // enter at the output register, so the same butterfly serves both directions.
+    assign pre_sign = sign_after ? 16'd0 : in_sign;
     always_comb begin
-        for (int i = 0; i < B; i++) sgn[i] = in_sign[i] ? -OW'(x[i]) : OW'(x[i]);
+        for (int i = 0; i < B; i++) sgn[i] = pre_sign[i] ? -OW'(x[i]) : OW'(x[i]);
     end
 
     // ---------------------------------------------------------------- the four butterfly stages, h = 1, 2, 4, 8
@@ -104,6 +111,8 @@ module hadamard16
     always_ff @(posedge clk) begin
         if (clr) begin
             vpipe <= 4'd0;
+            sg1 <= '0; sg2 <= '0; sg3 <= '0;
+            sa1 <= 1'b0; sa2 <= 1'b0; sa3 <= 1'b0;
             for (int i = 0; i < B; i++) begin
                 s1[i] <= '0;
                 s2[i] <= '0;
@@ -112,11 +121,13 @@ module hadamard16
             end
         end else begin
             vpipe <= {vpipe[2:0], valid};
+            sg1 <= in_sign; sg2 <= sg1; sg3 <= sg2;
+            sa1 <= sign_after; sa2 <= sa1; sa3 <= sa2;
             for (int i = 0; i < B; i++) begin
                 s1[i] <= n1[i];
                 s2[i] <= n2[i];
                 s3[i] <= n3[i];
-                y[i]  <= n4[i];
+                y[i]  <= (sa3 && sg3[i]) ? -n4[i] : n4[i];
             end
         end
     end

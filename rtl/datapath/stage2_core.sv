@@ -354,7 +354,7 @@ module stage2_core
     logic had_valid_o;
     logic signed [ACC_W+3:0] had_y[BLOCK];
     hadamard16 #(.W(ACC_W), .OW(ACC_W+4)) u_had (
-        .clk(clk), .clr(clr), .valid(had_valid), .x(had_x), .in_sign(HAD_SIGN_BITS),
+        .clk(clk), .clr(clr), .valid(had_valid), .x(had_x), .in_sign(HAD_SIGN_BITS), .sign_after(1'b0),
         .valid_o(had_valid_o), .y(had_y));
 
     // ------------------------------------------------------------------ host dZ buffer (16 images x 16 columns)

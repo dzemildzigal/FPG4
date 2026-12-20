@@ -38,14 +38,16 @@ def main():
         rows.append((x, s))
     n_neg = 0
     with open(OUT, "w") as f:
-        f.write("# hadamard16 vectors: 16 values, 16 signs (1 or -1), then the exact result at W+4 bits\n")
+        f.write("# hadamard16 vectors: 16 values, 16 signs (1 or -1), backward result, then forward result at W+4 bits\n")
         f.write(f"{len(rows)}\n")
         for x, s in rows:
-            y = F.butterfly16((x * s)[None, :])[0]
+            yb = F.butterfly16((x * s)[None, :])[0]
+            yf = F.butterfly16(x[None, :])[0] * s
             f.write(" ".join(str(int(v)) for v in x) + "\n")
             f.write(" ".join(str(int(v)) for v in s) + "\n")
-            f.write(" ".join(str(int(v)) for v in y) + "\n")
-            n_neg += int((np.asarray(y) < 0).sum())
+            f.write(" ".join(str(int(v)) for v in yb) + "\n")
+            f.write(" ".join(str(int(v)) for v in yf) + "\n")
+            n_neg += int((np.asarray(yb) < 0).sum())
     print(f"HADAMARD_VECTORS {len(rows)} rows, {n_neg} negative outputs, wrote {OUT}")
     return 0
 
