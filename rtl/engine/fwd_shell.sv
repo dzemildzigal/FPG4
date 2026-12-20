@@ -56,6 +56,7 @@ module fwd_shell
     input  logic                    s_valid,
     // A WHOLE BLOCK PER CLOCK, NOT A BYTE. See `axis_block_asm`: seventeen bytes of the stream arrive together.
     input  payload_t                s_block[BLOCK],
+    input  logic [BLOCK-1:0]        s_msk,
     input  scale_t                  s_scale,
     output logic                    s_ready,
     input  logic [AW-1:0]           base_addr,
@@ -268,7 +269,7 @@ module fwd_shell
     assign tile_addr  = wr_en ? wr_addr : enc_addr_q;
     assign tile_block = wr_en ? wr_block : enc_block;
     assign tile_scale = wr_en ? wr_scale : enc_scale;
-    assign tile_msk   = wr_en ? 16'd0 : enc_msk;
+    assign tile_msk   = wr_en ? s_msk : enc_msk;
     assign st_msk     = tile_msk;
 
     dma_bridge #(.AW(AW)) u_bridge (

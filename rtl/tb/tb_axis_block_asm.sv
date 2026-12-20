@@ -38,6 +38,7 @@ module tb_axis_block_asm_core
 
   logic        blk_valid;
   payload_t    blk_payload[BLOCK];
+  logic [BLOCK-1:0] blk_msk;
   scale_t      blk_scale;
   logic        blk_ready = 1'b1;
 
@@ -50,7 +51,7 @@ module tb_axis_block_asm_core
       .clk(clk), .clr(clr),
       .s_axis_tdata(s_axis_tdata), .s_axis_tvalid(s_axis_tvalid), .s_axis_tready(s_axis_tready),
       .s_axis_tlast(s_axis_tlast), .s_axis_tkeep(s_axis_tkeep),
-      .blk_valid(blk_valid), .blk_payload(blk_payload), .blk_scale(blk_scale), .blk_ready(blk_ready),
+      .blk_valid(blk_valid), .blk_payload(blk_payload), .blk_msk(blk_msk), .blk_scale(blk_scale), .blk_ready(blk_ready),
       .beats(beats), .last_seen(last_seen));
 
   always #5 clk = ~clk;
@@ -61,7 +62,7 @@ module tb_axis_block_asm_core
 
   initial begin
     for (int b = 0; b < NBLK; b++) begin
-      for (int i = 0; i < BLOCK; i++) want[b*(BLOCK+1) + i] = 8'((3*i + b) % 16);
+      for (int i = 0; i < BLOCK; i++) want[b*(BLOCK+1) + i] = 8'(((3*i + b) % 16) | (((b + i) & 1) << 4));
       want[b*(BLOCK+1) + BLOCK] = 8'(16 + b);          // a scale code, distinct from every payload
     end
   end
@@ -103,6 +104,12 @@ module tb_axis_block_asm_core
           fails++;
           if (fails < 8) $display("FAIL %s: block %0d payload %0d got %0d want %0d", NAME, got, i,
                                   blk_payload[i], want[base + i][3:0]);
+        end
+        checks++;
+        if (blk_msk[i] !== want[base + i][4]) begin
+          fails++;
+          if (fails < 8) $display("FAIL %s: block %0d mask %0d got %0d want %0d", NAME, got, i,
+                                  blk_msk[i], want[base + i][4]);
         end
       end
       checks++;

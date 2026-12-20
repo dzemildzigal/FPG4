@@ -470,13 +470,14 @@ module engine_top_s2
     // ------------------------------------------------------------------ the stream in and the block assembler
     logic        gb_valid, gb_ready;
     payload_t    gb_block[BLOCK];
+    logic [BLOCK-1:0] gb_msk;
     scale_t      gb_scale;
 
     axis_block_asm #(.BEAT(8)) u_gearbox (
         .clk(clk), .clr(clr),
         .s_axis_tdata(s_axis_tdata), .s_axis_tvalid(s_axis_tvalid), .s_axis_tready(s_axis_tready),
         .s_axis_tlast(s_axis_tlast), .s_axis_tkeep(s_axis_tkeep),
-        .blk_valid(gb_valid), .blk_payload(gb_block), .blk_scale(gb_scale), .blk_ready(gb_ready),
+        .blk_valid(gb_valid), .blk_payload(gb_block), .blk_msk(gb_msk), .blk_scale(gb_scale), .blk_ready(gb_ready),
         .beats(), .last_seen(axis_last_seen));
 
     logic s_valid;
@@ -515,7 +516,7 @@ module engine_top_s2
     // ------------------------------------------------------------------ the streaming shell
     fwd_shell #(.AW(AW), .ACC_DEPTH(ACC_DEPTH_L), .ACC_RGN(ACC_RGN_L), .BIAS_DEPTH(BIAS_DEPTH_L), .ENC_RGN(8), .LANES(LANES), .FMT(SCALE_UE6M2)) u_engine (
         .clk(clk), .clr(eng_clr),
-        .s_valid(s_valid), .s_block(gb_block), .s_scale(gb_scale), .s_ready(s_ready), .base_addr('0),
+        .s_valid(s_valid), .s_block(gb_block), .s_msk(gb_msk), .s_scale(gb_scale), .s_ready(s_ready), .base_addr('0),
         .win_base(win_base), .win_blk(win_blk), .win_n(win_n), .win_start(img_done),
         .win_credits(win_credits), .win_w(win_w), .win_bcnt(win_bcnt),
         .d_kb(e_kb), .d_n(e_n), .d_m(e_m), .d_ac_base(e_ac), .d_wc_base(e_wc), .d_wstream(e_wstream),

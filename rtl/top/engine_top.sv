@@ -512,7 +512,7 @@ module engine_top
     // ------------------------------------------------------------------ the streaming shell
     fwd_shell #(.AW(AW), .ACC_DEPTH(ACC_DEPTH_L), .ACC_RGN(ACC_RGN_L), .BIAS_DEPTH(BIAS_DEPTH_L), .ENC_RGN(8), .LANES(LANES), .FMT(SCALE_UE6M2)) u_engine (
         .clk(clk), .clr(eng_clr),
-        .s_valid(s_valid), .s_block(gb_block), .s_scale(gb_scale), .s_ready(s_ready), .base_addr('0),
+        .s_valid(s_valid), .s_block(gb_block), .s_msk('0), .s_scale(gb_scale), .s_ready(s_ready), .base_addr('0),
         .win_base(win_base), .win_blk(win_blk), .win_n(win_n), .win_start(img_done),
         .win_credits(win_credits), .win_w(win_w), .win_bcnt(win_bcnt),
         .d_kb(e_kb), .d_n(e_n), .d_m(e_m), .d_ac_base(e_ac), .d_wc_base(e_wc), .d_wstream(e_wstream),

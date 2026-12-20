@@ -55,6 +55,7 @@ module axis_block_asm
     // ------------------------------------------------------------------ whole blocks out
     output logic              blk_valid,
     output payload_t          blk_payload[BLOCK],
+    output logic [BLOCK-1:0]  blk_msk,
     output scale_t            blk_scale,
     input  logic              blk_ready,
 
@@ -89,6 +90,7 @@ module axis_block_asm
         blk_scale = scale_t'(hold[BB-1]);
         for (int i = 0; i < BLOCK; i++) begin
             blk_payload[i] = payload_t'(hold[i][3:0]);
+            blk_msk[i]     = hold[i][4];
         end
     end
 

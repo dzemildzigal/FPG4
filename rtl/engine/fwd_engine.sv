@@ -203,7 +203,7 @@ module fwd_engine
 
     fwd_shell #(.AW(AW), .ACC_DEPTH(ACC_DEPTH), .ACC_RGN(ACC_RGN), .ENC_RGN(ENC_RGN), .LANES(LANES), .FMT(FMT)) u_shell (
         .clk(clk), .clr(clr),
-        .s_valid(s_valid), .s_block(s_block), .s_scale(s_scale), .s_ready(s_ready), .base_addr(base_addr),
+        .s_valid(s_valid), .s_block(s_block), .s_msk('0), .s_scale(s_scale), .s_ready(s_ready), .base_addr(base_addr),
         .win_base(win_base), .win_blk(win_blk), .win_n(win_n), .win_start(win_start),
         .win_credits(win_credits), .win_w(win_w), .win_bcnt(win_bcnt),
         .d_kb(d_kb), .d_n(d_n), .d_m(d_m), .d_ac_base(d_ac_base), .d_wc_base(d_wc_base), .d_wstream(1'b0),
