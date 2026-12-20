@@ -24,11 +24,9 @@ module tb_tile_reencode;
     logic amax_start_o, amax_valid_o, amax_last_o, amax_done_i;
     logic signed [ACC_W-1:0] amax_v_o[4], amax_mag_i;
 
-    logic signed [ACC_W-1:0] int_zero[BLOCK];
-    always_comb for (int i = 0; i < BLOCK; i++) int_zero[i] = '0;
     tile_reencode dut (
         .clk(clk), .clr(clr), .start(start), .p_exp(p_exp), .up(up), .transpose(transpose),
-        .int_mode(1'b0), .int_valid(1'b0), .int_ready(), .int_row(4'd0), .int_v(int_zero),
+        .int_mode(1'b0), .int_valid(1'b0), .int_ready(), .int_row(4'd0), .int_col(4'd0), .int_d('0),
         .emit_both(1'b0), .out_col(),
         .in_valid(in_valid), .in_ready(in_ready), .in_rec(in_rec),
         .busy(busy), .done(done), .tiles(tiles), .clips(clips),

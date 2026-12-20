@@ -19,8 +19,8 @@
 `timescale 1ns/1ps
 
 module engine_top_bd #(
-    parameter integer NLAYER = 2,
-    parameter integer NLW    = 1,
+    parameter integer NLAYER = 3,
+    parameter integer NLW    = 2,
     parameter integer PW     = 7,
     parameter integer RAW    = 32,
     parameter integer AW     = 12,
@@ -240,7 +240,7 @@ module engine_top_bd #(
     output wire        m_axi_w2_rready
 );
 
-    engine_top #(
+    engine_top_s2 #(
         .NLAYER(NLAYER), .NLW(NLW), .PW(PW), .RAW(RAW), .AW(AW), .LANES(LANES), .ACC_DEPTH(ACC_DEPTH)
     ) u_engine_top (
         .clk(clk),

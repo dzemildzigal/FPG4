@@ -52,6 +52,7 @@ module tb_stage2_core;
     logic [15:0] n_img[NL], n_feat[NL], n_cls[NL], ng_a[NL];
     logic [15:0] base_a[NL], base_z[NL], base_w[NL];
     logic [15:0] nrec_w[NL];
+    logic [15:0] wv_tiles[NL];
     logic [31:0] rec_stride[NL];
     logic [31:0] rec_base[NL];
     logic wn_wr_en = 0;
@@ -98,7 +99,7 @@ module tb_stage2_core;
         .dbg_en(dbg_en), .dbg_addr(dbg_addr),
         .tr_start(tr_start), .tr_rot(tr_rot), .tr_nlayer(tr_nlayer),
         .p_z(p_z), .p_w(p_w), .n_img(n_img), .n_feat(n_feat), .n_cls(n_cls), .ng_a(ng_a),
-        .base_a(base_a), .base_z(base_z), .base_w(base_w), .nrec_w(nrec_w), .rec_base(rec_base), .rec_stride(rec_stride),
+        .base_a(base_a), .base_z(base_z), .base_w(base_w), .nrec_w(nrec_w), .wv_tiles(wv_tiles), .rec_base(rec_base), .rec_stride(rec_stride),
         .wn_wr_en(wn_wr_en), .wn_wr_blk(wn_wr_blk), .wn_wr_img(wn_wr_img), .wn_wr_pos(wn_wr_pos), .wn_wr_val(wn_wr_val),
         .tr_wload_start(tr_wload_start), .tr_wload_tiles(tr_wload_tiles), .tr_wload_kb(tr_wload_kb),
         .tr_wload_base(tr_wload_base), .tr_wload_beats(tr_wload_beats), .tr_wload_pbeats(tr_wload_pbeats),
@@ -229,6 +230,7 @@ module tb_stage2_core;
             rec_base[l] = (l == 0) ? 32'd1024 : 32'd0;
             rec_stride[l] = (l == 0) ? 32'd1536 : 32'd512;
         end
+        wv_tiles[0]=16'd1; wv_tiles[1]=16'd1;
         p_z[1] = 9'(p_dz_fix);
         p_w[1] = 9'(p_w_fix);
         // w_base for layer 1: low 16 in base_z, high 16 in base_w (unused in bench stream)
@@ -338,7 +340,7 @@ module tb_stage2_core;
         chk(dwr_cnt == 408, $sformatf("dwr count %0d want 408", dwr_cnt));
         for (int im = 0; im < 16; im++) begin
             logic [71:0] got;
-            got = dut.u_act.mem[1216 + im];
+            got = dut.u_act.mem[1600 + im];
             chk(got[71:64] == 8'(exp_z0_sc[im]), $sformatf("z0 row %0d scale got %0d want %0d", im, got[71:64], exp_z0_sc[im]));
             for (int j = 0; j < 16; j++) begin
                 chk(got[j*4 +: 4] == 4'(exp_z0[im][j]), $sformatf("z0 row %0d col %0d got %0d want %0d", im, j, got[j*4 +: 4], exp_z0[im][j]));

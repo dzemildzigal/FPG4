@@ -84,12 +84,10 @@ module weight_reencode_loader
     logic [3:0]        tr_out_idx;
     logic [31:0]       tr_tiles, tr_clips;
 
-    logic signed [ACC_W-1:0] int_zero[BLOCK];
-    always_comb for (int i = 0; i < BLOCK; i++) int_zero[i] = '0;
     tile_reencode #(.PW(PW), .TAW(8)) u_reenc (
         .clk(clk), .clr(clr),
         .start(tr_start), .p_exp(p_q), .up(up_q), .transpose(tr_q),
-        .int_mode(1'b0), .int_valid(1'b0), .int_ready(), .int_row(4'd0), .int_v(int_zero),
+        .int_mode(1'b0), .int_valid(1'b0), .int_ready(), .int_row(4'd0), .int_col(4'd0), .int_d('0),
         .emit_both(1'b0), .out_col(),
         .in_valid(tr_in_valid), .in_ready(tr_in_ready), .in_rec(in_rec),
         .busy(tr_busy), .done(tr_done), .tiles(tr_tiles), .clips(tr_clips),

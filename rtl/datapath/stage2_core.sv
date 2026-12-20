@@ -70,6 +70,7 @@ module stage2_core
     input  logic [15:0]              n_img[NLAYER], n_feat[NLAYER], n_cls[NLAYER], ng_a[NLAYER],
     input  logic [15:0]              base_a[NLAYER], base_z[NLAYER], base_w[NLAYER],
     input  logic [15:0]              nrec_w[NLAYER],
+    input  logic [15:0]              wv_tiles[NLAYER],
     input  logic [RAW-1:0]           rec_base[NLAYER], rec_stride[NLAYER],
 
     // host dZ raw integers (16 images x 16 columns at the last layer's point)
@@ -119,9 +120,11 @@ module stage2_core
 );
 
     localparam int unsigned ACT_AW    = 11;
-    localparam int unsigned Z_ROW_BASE = 1216;
-    localparam int unsigned Z_COL_BASE = 1280;
-    localparam int unsigned WSCR_BASE  = 1344;
+    localparam int unsigned Z_ROW_BASE0 = 1216;
+    localparam int unsigned Z_COL_BASE0 = 1280;
+    localparam int unsigned WSCR_BASE   = 1344;
+    localparam int unsigned Z_ROW_BASE1 = 1600;
+    localparam int unsigned Z_COL_BASE1 = 1728;
     localparam logic [15:0] HAD_SIGN_BITS = 16'hd4a5;
 
     // early declarations used by the instances below
@@ -131,6 +134,7 @@ module stage2_core
     logic [15:0] gr_nrec_q, gr_goff_q;
     logic signed [8:0] cur_pa_q, pdz_next_q;
     logic z_ready_q;
+    logic z_bank_q;
     logic [5:0] pa_exp_q;
 
     // ------------------------------------------------------------------ act_store
@@ -206,31 +210,45 @@ module stage2_core
     logic ww_wr_en_fwd[LANES];
     logic [8:0] ww_wr_addr_fwd[LANES];
     logic [71:0] ww_wr_data_fwd[LANES];
-    logic ww_wr_en_tr[LANES];
-    logic [8:0] ww_wr_addr_tr[LANES];
-    logic [71:0] ww_wr_data_tr[LANES];
+    logic tr_ww_en;
+    logic [3:0] tr_ww_lane;
+    logic [8:0] tr_ww_addr;
+    logic [71:0] tr_ww_data;
     logic ww_wr_en[LANES];
     logic [8:0] ww_wr_addr[LANES];
     logic [71:0] ww_wr_data[LANES];
     logic [8:0] ww_rd_addr[LANES];
     logic [71:0] ww_rd_data[LANES];
 
-    weight_loader3 #(.LANES(LANES), .AW(9)) u_wfwd (
+    logic pu_rec_valid, pu_rec_ready, pu_rec_ready_train;
+    logic [1:0] pu_rec_count;
+    logic [71:0] pu_rec_data[3];
+    logic wl_rec_ready;
+    logic [2:0] wf_cnt;
+
+    weight_loader3_rec #(.LANES(LANES), .AW(9)) u_wfwd (
         .clk(clk), .clr(clr), .start(wl_start), .n_tiles(wl_tiles), .kb_count(wl_kb),
         .buf_release(eng_super_done),
-        .beat_valid(wl3_beat_valid), .beat_ready(wl3_beat_ready), .beat_data(wl3_beat_data),
+        .rec_valid(pu_rec_valid && !tr_busy_q), .rec_ready(wl_rec_ready),
+        .rec_cnt(pu_rec_count), .rec_data(pu_rec_data),
         .wr_en(ww_wr_en_fwd), .wr_addr(ww_wr_addr_fwd), .wr_data(ww_wr_data_fwd),
-        .busy(), .done(), .recs_written(), .tiles_done(), .beats_in(),
+        .busy(), .done(), .recs_written(), .tiles_done(),
         .super_loaded(wl_super_loaded), .buf_free0(), .buf_free1());
 
     always_comb begin
         for (int l = 0; l < LANES; l++) begin
-            if (tr_busy_q) begin
-                ww_wr_en[l]   = ww_wr_en_tr[l];
-                ww_wr_addr[l] = ww_wr_addr_tr[l];
-                ww_wr_data[l] = ww_wr_data_tr[l];
+            if (l < BLOCK) begin
+                if (tr_busy_q) begin
+                    ww_wr_en[l]   = tr_ww_en && (tr_ww_lane == 4'(l));
+                    ww_wr_addr[l] = tr_ww_addr;
+                    ww_wr_data[l] = tr_ww_data;
+                end else begin
+                    ww_wr_en[l]   = ww_wr_en_fwd[l];
+                    ww_wr_addr[l] = ww_wr_addr_fwd[l];
+                    ww_wr_data[l] = ww_wr_data_fwd[l];
+                end
             end else begin
-                ww_wr_en[l]   = ww_wr_en_fwd[l];
+                ww_wr_en[l]   = !tr_busy_q && ww_wr_en_fwd[l];
                 ww_wr_addr[l] = ww_wr_addr_fwd[l];
                 ww_wr_data[l] = ww_wr_data_fwd[l];
             end
@@ -302,8 +320,8 @@ module stage2_core
     logic signed [8:0] tc_p_exp;
     logic tc_up, tc_transpose, tc_int_mode, tc_emit_both;
     logic tc_int_valid, tc_int_ready;
-    logic [3:0] tc_int_row;
-    logic signed [ACC_W-1:0] tc_int_v[BLOCK];
+    logic [3:0] tc_int_row, tc_int_col;
+    logic signed [ACC_W-1:0] tc_int_d;
     logic tc_in_valid, tc_in_ready;
     logic [71:0] tc_in_rec;
     logic tc_out_valid, tc_out_ready;
@@ -318,7 +336,8 @@ module stage2_core
         .clk(clk), .clr(clr),
         .start(tc_start), .p_exp(tc_p_exp), .up(tc_up), .transpose(tc_transpose),
         .int_mode(tc_int_mode), .int_valid(tc_int_valid), .int_ready(tc_int_ready),
-        .int_row(tc_int_row), .int_v(tc_int_v), .emit_both(tc_emit_both), .out_col(tc_out_col),
+        .int_row(tc_int_row), .int_col(tc_int_col), .int_d(tc_int_d),
+        .emit_both(tc_emit_both), .out_col(tc_out_col),
         .in_valid(tc_in_valid), .in_ready(tc_in_ready), .in_rec(tc_in_rec),
         .busy(tc_busy), .done(tc_done), .tiles(tc_tiles), .clips(tc_clips),
         .out_valid(tc_out_valid), .out_ready(tc_out_ready), .out_rec(tc_out_rec), .out_idx(tc_out_idx),
@@ -339,7 +358,7 @@ module stage2_core
         .valid_o(had_valid_o), .y(had_y));
 
     // ------------------------------------------------------------------ host dZ buffer (16 images x 16 columns)
-    (* ram_style = "distributed" *) logic signed [39:0] hz_mem [0:255];
+    (* ram_style = "block" *) logic signed [39:0] hz_mem [0:255];
     logic [7:0] hz_rd_addr;
     logic hz_rd_en;
     logic signed [39:0] hz_q;
@@ -350,68 +369,64 @@ module stage2_core
 
     // ------------------------------------------------------------------ 3-port unpacker for training W re-encode
     logic pu_start;
-    logic pu_rec_valid, pu_rec_ready;
-    logic [1:0] pu_rec_count;
-    logic [71:0] pu_rec_data[3];
     logic pu_busy, pu_done;
     logic [31:0] pu_recs, pu_beats;
+    logic pu_beat_ready;
+    logic [31:0] pu_start_total;
+    logic pu_beat_valid_m;
+    logic [63:0] pu_beat_data_m[3];
+    always_comb begin
+        pu_start_total  = tr_busy_q ? tr_nrec_w_q : {wl_tiles[27:0], 4'b0000};
+        pu_beat_valid_m = tr_busy_q ? tr_wbeat_valid : wl3_beat_valid;
+        for (int k = 0; k < 3; k++) pu_beat_data_m[k] = tr_busy_q ? tr_wbeat_data[k] : wl3_beat_data[k];
+    end
+    assign tr_wbeat_ready  = tr_busy_q && pu_beat_ready;
+    assign wl3_beat_ready  = !tr_busy_q && pu_beat_ready;
+    assign pu_rec_ready    = tr_busy_q ? pu_rec_ready_train : wl_rec_ready;
+    assign pu_rec_ready_train = tr_busy_q && (wf_cnt == 3'd0);
     pack_unpack3 #(.PORTS(3)) u_pu (
-        .clk(clk), .clr(clr), .start(pu_start), .rec_total(tr_nrec_w_q),
-        .beat_valid(tr_wbeat_valid), .beat_ready(tr_wbeat_ready), .beat_data(tr_wbeat_data),
+        .clk(clk), .clr(clr), .start(tr_busy_q ? pu_start : wl_start), .rec_total(pu_start_total),
+        .beat_valid(pu_beat_valid_m), .beat_ready(pu_beat_ready), .beat_data(pu_beat_data_m),
         .rec_valid(pu_rec_valid), .rec_ready(pu_rec_ready), .rec_count(pu_rec_count), .rec_data(pu_rec_data),
         .busy(pu_busy), .done(pu_done), .recs_out(pu_recs), .beats_in(pu_beats));
 
-    // four-entry 72-bit record FIFO fed by pack_unpack3 (chunks of up to three)
-    logic [71:0] wf_mem[0:3];
-    logic [1:0]  wf_rd, wf_wr;
-    logic [2:0]  wf_cnt;
+    // three-entry shift FIFO fed by pack_unpack3; a new chunk enters only when the FIFO is empty
+    logic [71:0] wf0, wf1, wf2;
     logic wf_push, wf_pop;
     logic [1:0] wf_push_n;
-    assign pu_rec_ready = (wf_cnt <= 3'd1);
-    assign wf_push = pu_rec_valid && pu_rec_ready;
+    assign wf_push = pu_rec_valid && pu_rec_ready_train;
     assign wf_push_n = pu_rec_count;
     always_ff @(posedge clk) begin
         if (clr || pu_start) begin
             wf_cnt <= 3'd0;
-            wf_rd <= 2'd0;
-            wf_wr <= 2'd0;
-            wf_mem[0] <= 72'd0; wf_mem[1] <= 72'd0; wf_mem[2] <= 72'd0; wf_mem[3] <= 72'd0;
-        end else begin
-            if (wf_push) begin
-                if (2'd0 < wf_push_n) wf_mem[(wf_wr + 2'd0) & 2'd3] <= pu_rec_data[0];
-                if (2'd1 < wf_push_n) wf_mem[(wf_wr + 2'd1) & 2'd3] <= pu_rec_data[1];
-                if (2'd2 < wf_push_n) wf_mem[(wf_wr + 2'd2) & 2'd3] <= pu_rec_data[2];
-                wf_wr <= wf_wr + wf_push_n;
-            end
-            if (wf_pop) wf_rd <= wf_rd + 2'd1;
-            wf_cnt <= wf_cnt + (wf_push ? 3'(wf_push_n) : 3'd0) - (wf_pop ? 3'd1 : 3'd0);
+        end else if (wf_push) begin
+            wf0 <= pu_rec_data[0];
+            wf1 <= pu_rec_data[1];
+            wf2 <= pu_rec_data[2];
+            wf_cnt <= {1'b0, pu_rec_count};
+        end else if (wf_pop) begin
+            wf0 <= wf1;
+            wf1 <= wf2;
+            wf_cnt <= wf_cnt - 3'd1;
         end
     end
 
     // ------------------------------------------------------------------ gradient record writer
     logic gr_start;
     logic gr_vld, gr_ready, gr_busy, gr_done;
-    logic [LANES*GW-1:0] gr_lane_g;
-    logic [15:0] gr_dbg_rec;
-    logic [3:0] gr_dbg_beat;
-    logic signed [GW-1:0] rec_vals[BLOCK];
+    logic [3:0] gr_idx;
+    logic signed [GW-1:0] gr_src_val;
+    logic gr_src_dw, gr_rot_bias;
+    logic [3:0] gr_ld_q;
 
-    always_comb begin
-        gr_lane_g = '0;
-        for (int l = 0; l < LANES; l++) begin
-            if (l < BLOCK) gr_lane_g[l*GW +: GW] = rec_vals[l];
-            else           gr_lane_g[l*GW +: GW] = '0;
-        end
-    end
-
-    grad_rec #(.N(16), .GW(GW), .AW(RAW), .LANES(LANES)) u_grad (
+    grad_rec_ser #(.GW(GW), .AW(RAW)) u_grad (
         .clk(clk), .clr(clr),
         .start(gr_start), .stall(rec_stall),
         .base(gr_base_q), .stride(gr_stride_q), .nrec(gr_nrec_q), .goff(gr_goff_q),
-        .vld(gr_vld), .lane_g(gr_lane_g),
+        .vld(gr_vld), .src_val(gr_src_val), .src_idx(gr_idx),
         .wr_en(dwr_en), .wr_addr(dwr_addr), .wr_data(dwr_data),
-        .dbg_rec(gr_dbg_rec), .dbg_beat(gr_dbg_beat),
         .ready(gr_ready), .busy(gr_busy), .done(gr_done));
+
 
 
     // ------------------------------------------------------------------ FSM declarations
@@ -419,8 +434,8 @@ module stage2_core
         S_IDLE,
         S_FWD_TRIG, S_FWD_WAIT, S_FWD_DONE_P,
         S_L_INIT,
-        S_Z_INIT, S_Z_TILE_START, S_HZ_READ, S_HZ_CAP, S_HZ_FEED,
-        S_Z_TILE_WAIT, S_Z_BIAS_LOAD, S_Z_BIAS_SEND, S_Z_BIAS_WAIT,
+        S_Z_INIT, S_Z_TILE_START, S_HZ_READ, S_HZ_CAP,
+        S_Z_TILE_WAIT, S_Z_BIAS_SEND, S_Z_BIAS_WAIT,
         S_A_SCAN_INIT, S_A_SCAN_READ, S_A_SCAN_CAP,
         S_A_PREP_INIT, S_A_PREP_START, S_A_READ, S_A_CAP, S_A_SEND,
         S_A_TILE_WAIT, S_A_NEXT,
@@ -431,8 +446,8 @@ module stage2_core
         S_DW_NEXT, S_DW_FIN, S_DW_FIN_WAIT,
         S_WLOAD_INIT, S_WLOAD_START, S_WLOAD_RUN, S_WLOAD_TILE_DONE, S_WLOAD_DONE,
         S_DA_LOAD_INIT, S_DA_WL_READ, S_DA_WL_CAP, S_DA_LOAD_NEXT, S_DA_ENG_SETUP,
-        S_ROT_INIT, S_ROT_READ, S_ROT_CAP, S_ROT_FEED, S_ROT_TILE_WAIT,
-        S_ROT_BIAS_LOAD, S_ROT_BIAS_SEND, S_ROT_BIAS_WAIT, S_ROT_NEXT, S_ROT_FIN,
+        S_ROT_INIT, S_ROT_READ, S_ROT_SUM, S_ROT_TILE_WAIT,
+        S_ROT_BIAS_SEND, S_ROT_BIAS_WAIT, S_ROT_NEXT, S_ROT_FIN,
         S_DONE
     } st_e;
     st_e st;
@@ -468,7 +483,7 @@ module stage2_core
     // current layer descriptors
     logic [3:0] cur_lay;
     logic [15:0] cur_nfeat, cur_ncls, cur_ng, cur_ncb, cur_nga, cur_nimg, cur_nrecw;
-    logic [15:0] cur_base_a;
+    logic [15:0] cur_base_a, cur_wvtiles;
     logic [31:0] cur_wbase;
     logic [RAW-1:0] cur_recw_base, cur_recb_base;
     logic signed [8:0] cur_pw, cur_pz, cur_pdz, cur_pgdw, cur_pgda;
@@ -492,17 +507,20 @@ module stage2_core
     logic [ACT_AW-1:0] da_tile_idx_q;
     logic [5:0] rot_g_q, rot_img_q;
     logic [ACT_AW-1:0] rot_mask_base_q;
-    logic signed [ACC_W-1:0] rot_row_q[BLOCK];
-    logic signed [ACC_W-1:0] row_buf_q[BLOCK];
-    logic signed [ACC_W-1:0] masked_c[BLOCK];
+    logic signed [ACC_W-1:0] masked_cur;
+    logic signed [ACC_W-1:0] as_rd_sel;
+    logic msk_sel;
+    logic [3:0] dyn_idx;
+    logic signed [ACC_W-1:0] sum_addend;
     logic [39:0] hz_val_q;
     logic [3:0] hz_col_q, hz_img_q;
 
-    // bias sums
+    // bias sums, accumulated one element per clock by one shared adder
     logic signed [47:0] bsum_q[BLOCK];
-    logic sum_add_en;
-    logic signed [ACC_W-1:0] sum_add_val[BLOCK];
+    logic [3:0] sum_i_q;
+    logic signed [47:0] sum_new_c;
     logic bsum_clr;
+    logic sum_step;
 
     // grad_rec control
     logic gr_vld_c;
@@ -531,6 +549,12 @@ module stage2_core
     assign dbg_phase = eng_phase;
     assign dbg_word = 72'd0;
 
+    logic [ACT_AW-1:0] z_row_base_c, z_col_base_c, nx_row_base_c, nx_col_base_c;
+    assign z_row_base_c  = z_bank_q ? ACT_AW'(Z_ROW_BASE1) : ACT_AW'(Z_ROW_BASE0);
+    assign z_col_base_c  = z_bank_q ? ACT_AW'(Z_COL_BASE1) : ACT_AW'(Z_COL_BASE0);
+    assign nx_row_base_c = z_bank_q ? ACT_AW'(Z_ROW_BASE0) : ACT_AW'(Z_ROW_BASE1);
+    assign nx_col_base_c = z_bank_q ? ACT_AW'(Z_COL_BASE0) : ACT_AW'(Z_COL_BASE1);
+
     assign tr_wload_start  = tr_wload_start_q;
     assign tr_wload_tiles  = wload_tiles_q;
     assign tr_wload_kb     = wload_kb_q;
@@ -541,18 +565,18 @@ module stage2_core
 
     // point calculations: lo = minA+minZ, hi = maxA+maxZ; P = max(lo, hi-24)
     always_comb begin
-        int lo, hi;
+        logic signed [8:0] lo, hi;
         if (!a_any_q || !z_any_q) pt_dw_c = 9'sd0;
         else begin
-            lo = int'(a_min_q) + int'(z_min_q);
-            hi = int'(a_max_q) + int'(z_max_q);
-            pt_dw_c = 9'(lo > (hi - 24) ? lo : (hi - 24));
+            lo = 9'(a_min_q) + 9'(z_min_q);
+            hi = 9'(a_max_q) + 9'(z_max_q);
+            pt_dw_c = (lo > (hi - 9'sd24)) ? lo : (hi - 9'sd24);
         end
         if (!z_any_q || !w_any_q) pt_da_c = 9'sd0;
         else begin
-            lo = int'(z_min_q) + int'(w_min_q);
-            hi = int'(z_max_q) + int'(w_max_q);
-            pt_da_c = 9'(lo > (hi - 24) ? lo : (hi - 24));
+            lo = 9'(z_min_q) + 9'(w_min_q);
+            hi = 9'(z_max_q) + 9'(w_max_q);
+            pt_da_c = (lo > (hi - 9'sd24)) ? lo : (hi - 9'sd24);
         end
     end
 
@@ -595,7 +619,7 @@ module stage2_core
             end
             S_DA_WL_READ: begin
                 ctrl_rd_en = 1'b1;
-                ctrl_rd_addr = ACT_AW'(WSCR_BASE + (int'(da_tile_idx_q) << 4) + int'(da_j_q));
+                ctrl_rd_addr = ACT_AW'(WSCR_BASE) + (ACT_AW'(da_tile_idx_q) << 4) + ACT_AW'(da_j_q);
             end
             S_ROT_READ: begin
                 ctrl_rd_en = 1'b1;
@@ -611,100 +635,85 @@ module stage2_core
         wf_pop = 1'b0;
         if (tc_in_sel_w) begin
             tc_in_valid = (wf_cnt != 3'd0);
-            tc_in_rec   = wf_mem[wf_rd];
+            tc_in_rec   = wf0;
         end else begin
             tc_in_valid = a_rec_valid_q;
             tc_in_rec   = a_rec_q;
         end
         if (tc_in_sel_w && tc_in_valid && tc_in_ready) wf_pop = 1'b1;
-        if ((st == S_HZ_FEED) || (st == S_Z_BIAS_SEND) || (st == S_HZ_CAP)) begin
-            tc_int_valid = (st == S_HZ_FEED);
-            tc_int_row   = hz_img_q;
-            for (int i = 0; i < BLOCK; i++) tc_int_v[i] = row_buf_q[i];
-        end else if ((st == S_ROT_FEED) || (st == S_ROT_READ) || (st == S_ROT_CAP)) begin
-            tc_int_valid = (st == S_ROT_FEED);
-            tc_int_row   = rot_img_q[3:0];
-            for (int i = 0; i < BLOCK; i++) tc_int_v[i] = rot_row_q[i];
-        end else begin
-            tc_int_valid = 1'b0;
-            tc_int_row   = 4'd0;
-            for (int i = 0; i < BLOCK; i++) tc_int_v[i] = '0;
-        end
-        tc_int_valid = (st == S_HZ_FEED) || (st == S_ROT_FEED) ? 1'b1 : 1'b0;
+        tc_int_valid = (st == S_HZ_CAP) || (st == S_ROT_SUM);
+        tc_int_row   = (st == S_ROT_SUM) ? rot_img_q[3:0] : hz_img_q;
+        tc_int_col   = (st == S_HZ_CAP) ? hz_col_q : sum_i_q;
+        tc_int_d     = (st == S_HZ_CAP) ? ACC_W'(signed'(hz_q)) : masked_cur;
     end
 
-    // sum adders: one shared set of sixteen for top host rows and rotation rows
+    // one shared adder feeds a rotating bias-sum shift register; after 16 steps the order is restored
+    assign sum_addend = (st == S_HZ_CAP) ? ACC_W'(signed'(hz_q)) : masked_cur;
+    assign sum_new_c  = bsum_q[0] + 48'(signed'(sum_addend));
+    assign bsum_clr   = (st == S_Z_TILE_START) || (st == S_ROT_INIT);
+    assign sum_step   = ((st == S_HZ_CAP) || (st == S_ROT_SUM)) && tc_int_ready;
+    assign gr_src_dw   = (st == S_DW_D_SEND);
+    assign gr_rot_bias = ((st == S_Z_BIAS_SEND) || (st == S_ROT_BIAS_SEND)) && gr_ready;
+    assign dyn_idx     = gr_src_dw ? gr_idx : sum_i_q;
+    assign as_rd_sel   = as_rd_data[dyn_idx];
+    assign msk_sel     = act_rd_msk[dyn_idx];
+    assign masked_cur  = msk_sel ? as_rd_sel : '0;
     always_comb begin
-        for (int i = 0; i < BLOCK; i++) begin
-            if (st == S_HZ_FEED) sum_add_val[i] = row_buf_q[i];
-            else                  sum_add_val[i] = masked_c[i];
-        end
-        sum_add_en = ((st == S_HZ_FEED) && tc_int_ready) || (st == S_ROT_CAP);
-        bsum_clr = (st == S_Z_TILE_START) || (st == S_ROT_INIT);
+        if (gr_src_dw) gr_src_val = GW'(as_rd_sel);
+        else           gr_src_val = GW'(bsum_q[0]);
     end
-
     always_ff @(posedge clk) begin
         if (clr) begin
             for (int i = 0; i < BLOCK; i++) bsum_q[i] <= '0;
         end else if (bsum_clr) begin
             for (int i = 0; i < BLOCK; i++) bsum_q[i] <= '0;
-        end else if (sum_add_en) begin
-            for (int i = 0; i < BLOCK; i++) bsum_q[i] <= bsum_q[i] + 48'(signed'(sum_add_val[i]));
+        end else if (sum_step) begin
+            for (int i = 0; i < BLOCK - 1; i++) bsum_q[i] <= bsum_q[i + 1];
+            bsum_q[BLOCK - 1] <= sum_new_c;
+        end else if (gr_rot_bias) begin
+            for (int i = 0; i < BLOCK - 1; i++) bsum_q[i] <= bsum_q[i + 1];
+            bsum_q[BLOCK - 1] <= bsum_q[0];
         end
     end
 
-    // masked rotation value
-    always_comb begin
-        for (int i = 0; i < BLOCK; i++) begin
-            masked_c[i] = act_rd_msk[i] ? ACC_W'(as_rd_data[i]) : '0;
-        end
-    end
 
     // output handler from tile_codec
     always_comb begin
         tc_wr_en = 1'b0;
         tc_wr_addr = '0;
         tc_wr_word = tc_out_rec;
-        for (int l = 0; l < LANES; l++) begin
-            ww_wr_en_tr[l] = 1'b0;
-            ww_wr_addr_tr[l] = 9'd0;
-            ww_wr_data_tr[l] = 72'd0;
-        end
+        tr_ww_en   = 1'b0;
+        tr_ww_lane = 4'd0;
+        tr_ww_addr = 9'd0;
+        tr_ww_data = tc_out_rec;
         if (tc_out_valid) begin
             case (tc_mode_q)
                 TM_Z: begin
                     tc_wr_en = 1'b1;
-                    tc_wr_addr = ACT_AW'((tc_out_col ? Z_COL_BASE : Z_ROW_BASE) + (int'(z_g_q) << 4) + int'(tc_out_idx));
+                    tc_wr_addr = (tc_out_col ? z_col_base_c : z_row_base_c) + (ACT_AW'(z_g_q) << 4) + ACT_AW'(tc_out_idx);
                 end
                 TM_ROT: begin
                     tc_wr_en = 1'b1;
-                    tc_wr_addr = ACT_AW'((tc_out_col ? Z_COL_BASE : Z_ROW_BASE) + (int'(rot_g_q) << 4) + int'(tc_out_idx));
+                    tc_wr_addr = (tc_out_col ? nx_col_base_c : nx_row_base_c) + (ACT_AW'(rot_g_q) << 4) + ACT_AW'(tc_out_idx);
                 end
                 TM_WLOAD: begin
                     tc_wr_en = 1'b1;
-                    tc_wr_addr = ACT_AW'(WSCR_BASE + (int'(w_tile_q) << 4) + int'(tc_out_idx));
+                    tc_wr_addr = ACT_AW'(WSCR_BASE) + (ACT_AW'(w_tile_q) << 4) + ACT_AW'(tc_out_idx);
                 end
                 TM_ADW: begin
-                    for (int l = 0; l < LANES; l++) begin
-                        if ((l < BLOCK) && (tc_out_idx == 4'(l))) begin
-                            ww_wr_en_tr[l] = 1'b1;
-                            ww_wr_addr_tr[l] = 9'd0;
-                            ww_wr_data_tr[l] = tc_out_rec;
-                        end
-                    end
+                    tr_ww_en   = 1'b1;
+                    tr_ww_lane = tc_out_idx;
+                    tr_ww_addr = 9'd0;
+                    tr_ww_data = tc_out_rec;
                 end
                 default: ;
             endcase
         end
-        // dA weight window load from scratch
         if (st == S_DA_WL_CAP) begin
-            for (int l = 0; l < LANES; l++) begin
-                if ((l < BLOCK) && (da_j_q == 6'(l))) begin
-                    ww_wr_en_tr[l] = 1'b1;
-                    ww_wr_addr_tr[l] = 9'(da_b_q[3:0]);
-                    ww_wr_data_tr[l] = act_rd_word;
-                end
-            end
+            tr_ww_en   = 1'b1;
+            tr_ww_lane = da_j_q[3:0];
+            tr_ww_addr = 9'(da_b_q[3:0]);
+            tr_ww_data = act_rd_word;
         end
     end
 
@@ -776,13 +785,14 @@ module stage2_core
             eng_ret_q <= RET_DW;
             tr_rot_q <= 1'b0;
             z_ready_q <= 1'b0;
+            z_bank_q <= 1'b0;
             scale_cap_q <= 1'b0;
             a_rec_valid_q <= 1'b0;
             a_rec_q <= 72'd0;
             cur_lay <= 4'd0;
             cur_nfeat <= 16'd0; cur_ncls <= 16'd0; cur_ng <= 16'd0; cur_ncb <= 16'd0;
             cur_nga <= 16'd0; cur_nimg <= 16'd0; cur_nrecw <= 16'd0;
-            cur_base_a <= 16'd0; cur_wbase <= 32'd0;
+            cur_base_a <= 16'd0; cur_wvtiles <= 16'd0; cur_wbase <= 32'd0;
             cur_recw_base <= '0; cur_recb_base <= '0;
             cur_pw <= 9'sd0; cur_pz <= 9'sd0; cur_pdz <= 9'sd0; cur_pgdw <= 9'sd0; cur_pgda <= 9'sd0;
             cur_pa_q <= 9'sd0; pdz_next_q <= 9'sd0;
@@ -797,11 +807,8 @@ module stage2_core
             da_b_q <= 6'd0; da_j_q <= 6'd0; da_g_q <= 6'd0; da_tile_idx_q <= '0;
             rot_g_q <= 6'd0; rot_img_q <= 6'd0; rot_mask_base_q <= '0;
             hz_col_q <= 4'd0; hz_img_q <= 4'd0; hz_val_q <= 40'd0;
-            for (int i = 0; i < BLOCK; i++) begin
-                rot_row_q[i] <= '0;
-                row_buf_q[i] <= '0;
-                rec_vals[i] <= '0;
-            end
+            sum_i_q <= 4'd0;
+            gr_ld_q <= 4'd0;
             gr_base_q <= '0; gr_stride_q <= RAW'(32); gr_nrec_q <= 16'd0; gr_goff_q <= 16'd0;
             tr_nrec_w_q <= 32'd0;
             wload_tiles_q <= 32'd0; wload_beats_q <= 32'd0; wload_pbeats_q <= 32'd0;
@@ -870,6 +877,7 @@ module stage2_core
                         tr_done_q <= 1'b0;
                         tr_rot_q <= tr_rot;
                         z_ready_q <= 1'b0;
+                        z_bank_q <= 1'b0;
                         cur_lay <= 4'(int'(tr_nlayer) - 1);
                         st <= S_L_INIT;
                     end
@@ -899,6 +907,7 @@ module stage2_core
                     cur_nimg  <= n_img[cur_lay];
                     cur_nrecw <= nrec_w[cur_lay];
                     cur_base_a <= base_a[cur_lay];
+                    cur_wvtiles <= wv_tiles[cur_lay];
                     cur_wbase <= {base_w[cur_lay], base_z[cur_lay]};
                     cur_recw_base <= rec_base[cur_lay];
                     cur_recb_base <= rec_stride[cur_lay];
@@ -932,34 +941,33 @@ module stage2_core
                 S_Z_TILE_START: st <= S_HZ_READ;
                 S_HZ_READ: st <= S_HZ_CAP;
                 S_HZ_CAP: begin
-                    row_buf_q[hz_col_q] <= signed'(ACC_W'(hz_q));
-                    if (hz_col_q == 4'd15) begin
-                        hz_col_q <= 4'd0;
-                        st <= S_HZ_FEED;
-                    end else begin
-                        hz_col_q <= hz_col_q + 4'd1;
-                        st <= S_HZ_READ;
-                    end
-                end
-                S_HZ_FEED: begin
                     if (tc_int_ready) begin
-                        if (hz_img_q == 4'd15) begin
-                            st <= S_Z_TILE_WAIT;
+                        if (hz_col_q == 4'd15) begin
+                            hz_col_q <= 4'd0;
+                            if (hz_img_q == 4'd15) begin
+                                st <= S_Z_TILE_WAIT;
+                            end else begin
+                                hz_img_q <= hz_img_q + 4'd1;
+                                st <= S_HZ_READ;
+                            end
                         end else begin
-                            hz_img_q <= hz_img_q + 4'd1;
+                            hz_col_q <= hz_col_q + 4'd1;
                             st <= S_HZ_READ;
                         end
                     end
                 end
                 S_Z_TILE_WAIT: begin
-                    if (tc_done) st <= S_Z_BIAS_LOAD;
-                end
-                S_Z_BIAS_LOAD: begin
-                    for (int i = 0; i < BLOCK; i++) rec_vals[i] <= signed'(bsum_q[i]);
-                    st <= S_Z_BIAS_SEND;
+                    if (tc_done) st <= S_Z_BIAS_SEND;
                 end
                 S_Z_BIAS_SEND: begin
-                    if (gr_ready) st <= S_Z_BIAS_WAIT;
+                    if (gr_ready) begin
+                        if (gr_ld_q == 4'd15) begin
+                            gr_ld_q <= 4'd0;
+                            st <= S_Z_BIAS_WAIT;
+                        end else begin
+                            gr_ld_q <= gr_ld_q + 4'd1;
+                        end
+                    end
                 end
                 S_Z_BIAS_WAIT: begin
                     if (gr_done) begin
@@ -1041,7 +1049,7 @@ module stage2_core
                             tr_e_kb_q <= 8'd1;
                             tr_e_n_q <= 8'd16;
                             tr_e_m_q <= 8'd16;
-                            tr_e_ac_q <= AW'(Z_COL_BASE + (int'(dw_b_q) << 4));
+                            tr_e_ac_q <= AW'(z_col_base_c) + (AW'(dw_b_q) << 4);
                             tr_e_wc_q <= '0;
                             tr_e_ac_blk_q <= '0; tr_e_ac_row_q <= '0;
                             tr_e_w_blk_q <= '0; tr_e_w_col_q <= '0;
@@ -1090,17 +1098,19 @@ module stage2_core
 
                 // ---------------------------------------------------------- dW drain
                 S_DW_D_READ: st <= S_DW_D_CAP;
-                S_DW_D_CAP: begin
-                    for (int i = 0; i < BLOCK; i++) rec_vals[i] <= signed'(as_rd_data[i]);
-                    st <= S_DW_D_SEND;
-                end
+                S_DW_D_CAP: st <= S_DW_D_SEND;
                 S_DW_D_SEND: begin
                     if (gr_ready) begin
-                        if (dw_m_q == 6'd15) begin
-                            st <= S_DW_NEXT;
+                        if (gr_ld_q == 4'd15) begin
+                            gr_ld_q <= 4'd0;
+                            if (dw_m_q == 6'd15) begin
+                                st <= S_DW_NEXT;
+                            end else begin
+                                dw_m_q <= dw_m_q + 6'd1;
+                                st <= S_DW_D_READ;
+                            end
                         end else begin
-                            dw_m_q <= dw_m_q + 6'd1;
-                            st <= S_DW_D_READ;
+                            gr_ld_q <= gr_ld_q + 4'd1;
                         end
                     end
                 end
@@ -1138,7 +1148,7 @@ module stage2_core
                     wload_base_q    <= cur_wbase;
                     wload_pbeats_q  <= 32'(cur_nrecw >> 4) * 32'd6;
                     wload_beats_q   <= 32'(cur_nrecw >> 4) * 32'd18;
-                    wload_poff_q    <= 32'(cur_nrecw >> 4) * 32'd48;
+                    wload_poff_q    <= (32'(cur_wvtiles) << 5) + (32'(cur_wvtiles) << 4);
                     w_min_q <= 6'd63; w_max_q <= 6'd0; w_any_q <= 1'b0;
                     w_tile_q <= 6'd0; w_rec_cnt_q <= 6'd0;
                     scale_cap_q <= 1'b0;
@@ -1220,7 +1230,7 @@ module stage2_core
                     tr_e_kb_q <= 8'(cur_ncb);
                     tr_e_n_q <= 8'd16;
                     tr_e_m_q <= 8'd16;
-                    tr_e_ac_q <= AW'(Z_ROW_BASE);
+                    tr_e_ac_q <= AW'(z_row_base_c);
                     tr_e_wc_q <= '0;
                     tr_e_ac_blk_q <= AW'(16); tr_e_ac_row_q <= '0;
                     tr_e_w_blk_q <= '0; tr_e_w_col_q <= '0;
@@ -1242,31 +1252,37 @@ module stage2_core
                     rot_mask_base_q <= ACT_AW'(cur_base_a) + ACT_AW'(rot_g_q);
                     st <= S_ROT_READ;
                 end
-                S_ROT_READ: st <= S_ROT_CAP;
-                S_ROT_CAP: begin
-                    for (int i = 0; i < BLOCK; i++) rot_row_q[i] <= signed'(masked_c[i]);
-                    st <= S_ROT_FEED;
+                S_ROT_READ: begin
+                    sum_i_q <= 4'd0;
+                    st <= S_ROT_SUM;
                 end
-                S_ROT_FEED: begin
+                S_ROT_SUM: begin
                     if (tc_int_ready) begin
-                        if (rot_img_q == 6'd15) begin
-                            st <= S_ROT_TILE_WAIT;
+                        if (sum_i_q == 4'd15) begin
+                            if (rot_img_q == 6'd15) begin
+                                st <= S_ROT_TILE_WAIT;
+                            end else begin
+                                rot_img_q <= rot_img_q + 6'd1;
+                                rot_mask_base_q <= rot_mask_base_q + ACT_AW'(cur_nga);
+                                st <= S_ROT_READ;
+                            end
                         end else begin
-                            rot_img_q <= rot_img_q + 6'd1;
-                            rot_mask_base_q <= rot_mask_base_q + ACT_AW'(cur_nga);
-                            st <= S_ROT_READ;
+                            sum_i_q <= sum_i_q + 4'd1;
                         end
                     end
                 end
                 S_ROT_TILE_WAIT: begin
-                    if (tc_done) st <= S_ROT_BIAS_LOAD;
-                end
-                S_ROT_BIAS_LOAD: begin
-                    for (int i = 0; i < BLOCK; i++) rec_vals[i] <= signed'(bsum_q[i]);
-                    st <= S_ROT_BIAS_SEND;
+                    if (tc_done) st <= S_ROT_BIAS_SEND;
                 end
                 S_ROT_BIAS_SEND: begin
-                    if (gr_ready) st <= S_ROT_NEXT;
+                    if (gr_ready) begin
+                        if (gr_ld_q == 4'd15) begin
+                            gr_ld_q <= 4'd0;
+                            st <= S_ROT_NEXT;
+                        end else begin
+                            gr_ld_q <= gr_ld_q + 4'd1;
+                        end
+                    end
                 end
                 S_ROT_NEXT: begin
                     if (rot_g_q + 6'd1 < cur_ng[5:0]) begin
@@ -1281,6 +1297,7 @@ module stage2_core
                         cur_lay <= cur_lay - 4'd1;
                         cur_pdz <= pdz_next_q;
                         z_min_q <= nz_min_q; z_max_q <= nz_max_q; z_any_q <= nz_any_q;
+                        z_bank_q <= ~z_bank_q;
                         st <= S_L_INIT;
                     end
                 end

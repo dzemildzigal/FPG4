@@ -7,8 +7,8 @@ module tb_tile_reencode_int;
     logic signed [8:0] p_exp = 9'sd40;
     logic up = 1'b1, transpose = 1'b0, int_mode = 1'b1, emit_both = 1'b1;
     logic int_valid = 1'b0, int_ready;
-    logic [3:0] int_row = '0;
-    logic signed [ACC_W-1:0] int_v[BLOCK];
+    logic [3:0] int_row = '0, int_col = '0;
+    logic signed [ACC_W-1:0] int_d = '0;
     logic out_col;
     logic in_valid = 1'b0, in_ready;
     logic [71:0] in_rec = '0;
@@ -29,7 +29,7 @@ module tb_tile_reencode_int;
 
     tile_reencode dut (
         .clk(clk), .clr(clr), .start(start), .p_exp(p_exp), .up(up), .transpose(transpose),
-        .int_mode(int_mode), .int_valid(int_valid), .int_ready(int_ready), .int_row(int_row), .int_v(int_v),
+        .int_mode(int_mode), .int_valid(int_valid), .int_ready(int_ready), .int_row(int_row), .int_col(int_col), .int_d(int_d),
         .emit_both(emit_both), .out_col(out_col),
         .in_valid(in_valid), .in_ready(in_ready), .in_rec(in_rec),
         .busy(busy), .done(done), .tiles(tiles), .clips(clips),
@@ -84,15 +84,17 @@ module tb_tile_reencode_int;
         @(negedge clk); start = 1'b1;
         @(negedge clk); start = 1'b0;
 
-        // send 16 integer rows; one row accepted every ~6 clocks (int_ready when tile buffer wants a row)
+        // send 16 rows of 16 values, one scalar value per accepted clock
         for (int r = 0; r < 16; r++) begin
-            int_valid = 1'b1; int_row = 4'(r);
-            for (int j = 0; j < 16; j++) int_v[j] = ACC_W'(T[r][j]);
-            @(posedge clk);
-            while (!int_ready) @(posedge clk);
-            @(negedge clk);
-            int_valid = 1'b0;
+            for (int j = 0; j < 16; j++) begin
+                @(negedge clk);
+                int_valid = 1'b1; int_row = 4'(r); int_col = 4'(j); int_d = ACC_W'(T[r][j]);
+                @(posedge clk);
+                while (!int_ready) @(posedge clk);
+            end
         end
+        @(negedge clk);
+        int_valid = 1'b0;
 
         // collect 32 records: first 16 row orientation, then 16 column orientation
         begin : collect

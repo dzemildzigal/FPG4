@@ -4,11 +4,14 @@
 //   input:  16 forward records (row r = 16 values of one 1-D block, each record has its own scale)
 //   output: 16 tile-encoded records with ONE shared tile scale, in row or transposed order.
 //
-// THE 256-VALUE BUFFER IS SIXTEEN 16-DEEP BANKS OF DISTRIBUTED RAM, NOT A 256x48 REGISTER ARRAY.
-// The old array held one dynamic read per output position and synthesized to 72,621 LUT.  Here bank c holds
-// column c (16 rows).  Reading a row is one read of all sixteen banks at the same address.  Reading a column is
-// sixteen sequential reads of one bank.  The banks cost about 192 LUT of distributed RAM and leave the shared
-// encoder and maximum unit as the only arithmetic.
+// THE 256-VALUE TILE LIVES IN SIXTEEN 16-DEEP BANKS OF DISTRIBUTED RAM.  The old 256x48 register array
+// synthesized to 72,621 LUT.  The banked decoder brought that to about 5,000 LUT, and this version removes the
+// extra 16x48 row register that held a copy of the tile: the banks are read directly for the maximum pass and
+// for both the row and the column encode passes.  One shared address drives all sixteen banks.
+//
+// THE DECODER IS ONE PIPELINED VALUE PER CLOCK.  Stage one multiplies the small magnitude by the scale mantissa
+// and forms the shift; stage two shifts the small product into 48 bits.  The held record feeds one code per
+// clock.
 
 `timescale 1ns/1ps
 
@@ -30,7 +33,8 @@ module tile_reencode
     input  logic                     int_valid,
     output logic                     int_ready,
     input  logic [3:0]               int_row,
-    input  logic signed [ACC_W-1:0]  int_v[BLOCK],
+    input  logic [3:0]               int_col,
+    input  logic signed [ACC_W-1:0]  int_d,
     input  logic                     emit_both,
     output logic                     out_col,
 
@@ -69,36 +73,32 @@ module tile_reencode
 );
 
     typedef enum logic [3:0] {
-        S_IDLE, S_IN, S_DEC, S_DEC_TAIL, S_INT, S_FEED, S_WAITMAX,
-        S_ROW_ADDR, S_ROW_CAP, S_COL_ADDR, S_COL_CAP,
-        S_MAG, S_ENC_START, S_ENC_WAIT, S_EMIT
+        S_IDLE, S_IN, S_DEC, S_DEC_TAIL, S_INT, S_MAX_ADDR, S_MAX_FEED, S_WAITMAX,
+        S_ROW_ADDR, S_ROW_MAG, S_COL_ADDR, S_COL_CAP, S_ENC_START, S_ENC_WAIT, S_EMIT
     } state_e;
     state_e st;
 
     logic signed [8:0]        p_q;
     logic                     up_q, tr_q, int_mode_q, both_q, pass_q;
-    logic [4:0]               rec_cnt_q, max_row_q;
-    logic [4:0]               dec_row_q;
-    logic [3:0]               enc_rec_q, col_row_q;
+    logic [4:0]               rec_cnt_q;
+    logic [7:0]               int_cnt_q;
+    logic [3:0]               dec_row_q, enc_rec_q, ser_idx_q;
+    logic [4:0]               idx_q;
+    logic [3:0]               idx_p1, idx_p2;
+    logic [1:0]               tail_cnt_q;
+    logic [4:0]               max_row_q;
     logic [1:0]               mg_step_q;
     logic signed [ACC_W-1:0]  amax_q;
     logic [63:0]              pay_now;
     logic [71:0]              rec_buf_q;
     logic [31:0]              tiles_q, clips_q;
     logic                     done_q;
-    logic signed [ACC_W-1:0]  vals_q[BLOCK];
     logic signed [ACC_W-1:0]  enc_mag_q[BLOCK];
     logic [BLOCK-1:0]         enc_sgn_q;
     logic [71:0]              rec_q;
-    logic [4:0]               idx_q;
-    logic [3:0]               idx_p1, idx_p2;
-    logic [1:0]               tail_cnt_q;
+    logic                     dec_en, dec_we, int_take;
 
     // ------------------------------------------------------------------ decode input records, one value per clock
-    // THE OLD DECODER USED SIXTEEN 64-BIT SHIFTERS IN ONE CLOCK (10,570 LUT, 24 ns).  This decoder is one
-    // pipeline: stage one multiplies the small magnitude by the scale mantissa and forms the shift; stage two
-    // shifts the small product into 48 bits.  The held record feeds one code per clock.
-    logic                    dec_en;
     logic [3:0]              code_now;
     logic [3:0]              mag_lut;
     logic [2:0]              nscale;
@@ -176,33 +176,36 @@ module tile_reencode
     end
 
     // ------------------------------------------------------------------ the 16 column banks
-    // Bank c holds tile[row][c] at address row.  The decoder writes sixteen banks in one clock, one value per
-    // column.  A row record reads all sixteen banks at address row.  A column record reads bank c at addresses
-    // 0..15 one per two clocks (one address clock, one capture clock).
-    logic [3:0]               rd_addr[BLOCK];
-    logic signed [ACC_W-1:0]  bank_q[BLOCK];
-    logic                     dec_we, int_take;
-    assign dec_we   = ((st == S_DEC) || (st == S_DEC_TAIL)) && valid2;
-    assign int_take = (st == S_INT) && int_valid;
+    // Bank c holds tile[row][c] at address row.  One shared address drives all sixteen banks.
+    logic [3:0]              rd_addr;
+    logic signed [ACC_W-1:0] bank_q[BLOCK];
 
     always_comb begin
-        for (int c = 0; c < BLOCK; c++) begin
-            rd_addr[c] = 4'd0;
-        end
-        if (st == S_ROW_ADDR || st == S_ROW_CAP) begin
-            for (int c = 0; c < BLOCK; c++) rd_addr[c] = enc_rec_q;
-        end else if (st == S_COL_ADDR || st == S_COL_CAP) begin
-            for (int c = 0; c < BLOCK; c++) rd_addr[c] = col_row_q;
-        end
+        case (st)
+            S_MAX_ADDR, S_MAX_FEED:      rd_addr = max_row_q[3:0];
+            S_ROW_ADDR, S_ROW_MAG:       rd_addr = enc_rec_q;
+            S_COL_ADDR, S_COL_CAP:       rd_addr = ser_idx_q;
+            default:                     rd_addr = 4'd0;
+        endcase
     end
+
+    assign dec_we   = ((st == S_DEC) || (st == S_DEC_TAIL)) && valid2;
+    assign int_take = (st == S_INT) && int_valid;
+    logic write_en;
+    logic [3:0] write_addr;
+    logic signed [ACC_W-1:0] write_data;
+    assign write_en   = int_take || dec_we;
+    assign write_addr = int_take ? int_row : dec_row_q;
+    assign write_data = int_take ? int_d : dec_v0;
 
     generate
         for (genvar c = 0; c < BLOCK; c++) begin : g_bank
-            (* ram_style = "distributed" *) logic signed [ACC_W-1:0] mem [0:15];
+            (* ram_style = "block" *) logic signed [ACC_W-1:0] mem [0:15];
+            logic we_c;
+            assign we_c = write_en && (int_take ? (int_col == 4'(c)) : (idx_p2 == 4'(c)));
             always_ff @(posedge clk) begin
-                if (int_take) mem[int_row] <= int_v[c];
-                else if (dec_we && (idx_p2 == 4'(c))) mem[dec_row_q[3:0]] <= dec_v0;
-                bank_q[c] <= mem[rd_addr[c]];
+                if (we_c) mem[write_addr] <= write_data;
+                bank_q[c] <= mem[rd_addr];
             end
         end
     endgenerate
@@ -212,29 +215,23 @@ module tile_reencode
     assign int_ready = (st == S_INT);
     assign dec_en   = (st == S_DEC) && (idx_q < 5'd16);
 
-    // ------------------------------------------------------------------ maximum pass: four decoded values per clock
-    logic signed [ACC_W-1:0] feed_v[4];
+    // ------------------------------------------------------------------ maximum pass: four values per clock
     always_comb begin
-        for (int k = 0; k < 4; k++) feed_v[k] = vals_q[4*int'(mg_step_q) + k];
+        for (int k = 0; k < 4; k++) amax_v_o[k] = bank_q[4*int'(mg_step_q) + k];
     end
-    assign amax_start_o = (st == S_FEED) && (mg_step_q == 2'd0) && (max_row_q == 5'd0);
-    assign amax_valid_o = (st == S_FEED);
-    assign amax_last_o  = (st == S_FEED) && (mg_step_q == 2'd3) && (max_row_q == 5'd15);
-    always_comb begin
-        for (int k = 0; k < 4; k++) amax_v_o[k] = feed_v[k];
-    end
+    assign amax_start_o = (st == S_MAX_FEED) && (mg_step_q == 2'd0) && (max_row_q == 5'd0);
+    assign amax_valid_o = (st == S_MAX_FEED);
+    assign amax_last_o  = (st == S_MAX_FEED) && (mg_step_q == 2'd3) && (max_row_q == 5'd15);
 
-    // ------------------------------------------------------------------ four shared magnitude units
-    logic signed [ACC_W-1:0] mag_src[4];
-    logic [ACC_W-1:0]        mag_w[4];
-    always_comb begin
-        for (int k = 0; k < 4; k++) mag_src[k] = vals_q[4*int'(mg_step_q) + k];
-    end
-    generate
-        for (genvar g = 0; g < 4; g++) begin : g_mag
-            mag48 u_mag (.v(mag_src[g]), .mag(mag_w[g]));
-        end
-    endgenerate
+    // one serial magnitude unit for both row and column encode passes
+    logic [3:0]              ser_sel_idx;
+    logic signed [ACC_W-1:0] ser_v;
+    logic [ACC_W-1:0]        ser_mag;
+    logic                    shift_en;
+    assign ser_sel_idx = (st == S_ROW_MAG) ? ser_idx_q : enc_rec_q;
+    assign ser_v       = bank_q[ser_sel_idx];
+    mag48 u_mag_ser (.v(ser_v), .mag(ser_mag));
+    assign shift_en    = (st == S_ROW_MAG) || (st == S_COL_CAP);
 
     always_comb begin
         for (int k = 0; k < BLOCK; k++) begin
@@ -273,32 +270,30 @@ module tile_reencode
             both_q     <= 1'b0;
             pass_q     <= 1'b0;
             rec_cnt_q  <= 5'd0;
+            int_cnt_q  <= 8'd0;
+            dec_row_q  <= 4'd0;
             rec_q      <= 72'd0;
             idx_q      <= 5'd0;
             tail_cnt_q <= 2'd0;
             max_row_q  <= 5'd0;
-            dec_row_q  <= 5'd0;
             enc_rec_q  <= 4'd0;
-            col_row_q  <= 4'd0;
+            ser_idx_q  <= 4'd0;
             mg_step_q  <= 2'd0;
             amax_q     <= '0;
             rec_buf_q  <= 72'd0;
             tiles_q    <= 32'd0;
             clips_q    <= 32'd0;
             done_q     <= 1'b0;
-            enc_sgn_q  <= '0;
-            for (int i = 0; i < BLOCK; i++) begin
-                vals_q[i]    <= '0;
-                enc_mag_q[i] <= '0;
-            end
         end else begin
             done_q <= 1'b0;
-
-            // decode answer: write one bank and hold the value in vals_q
-            if (((st == S_DEC) || (st == S_DEC_TAIL)) && valid2) begin
-                vals_q[idx_p2] <= dec_v0;
+            if (shift_en) begin
+                for (int i = 0; i < BLOCK - 1; i++) begin
+                    enc_mag_q[i] <= enc_mag_q[i + 1];
+                    enc_sgn_q[i] <= enc_sgn_q[i + 1];
+                end
+                enc_mag_q[BLOCK - 1] <= signed'(ser_mag);
+                enc_sgn_q[BLOCK - 1] <= ser_v[ACC_W-1];
             end
-
             case (st)
                 S_IDLE: begin
                     if (start) begin
@@ -309,19 +304,23 @@ module tile_reencode
                         both_q     <= emit_both;
                         pass_q     <= 1'b0;
                         rec_cnt_q  <= 5'd0;
+                        int_cnt_q  <= 8'd0;
+                        dec_row_q  <= 4'd0;
                         max_row_q  <= 5'd0;
-                        dec_row_q  <= 5'd0;
                         enc_rec_q  <= 4'd0;
-                        col_row_q  <= 4'd0;
+                        ser_idx_q  <= 4'd0;
                         mg_step_q  <= 2'd0;
                         st         <= int_mode ? S_INT : S_IN;
                     end
                 end
                 S_INT: begin
                     if (int_valid) begin
-                        for (int i = 0; i < BLOCK; i++) vals_q[i] <= int_v[i];
-                        mg_step_q <= 2'd0;
-                        st        <= S_FEED;
+                        int_cnt_q <= int_cnt_q + 8'd1;
+                        if (int_cnt_q == 8'd255) begin
+                            max_row_q <= 5'd0;
+                            mg_step_q <= 2'd0;
+                            st        <= S_MAX_ADDR;
+                        end
                     end
                 end
                 S_IN: begin
@@ -343,21 +342,29 @@ module tile_reencode
                 end
                 S_DEC_TAIL: begin
                     if (tail_cnt_q == 2'd1) begin
-                        dec_row_q <= dec_row_q + 5'd1;
-                        mg_step_q <= 2'd0;
-                        st        <= S_FEED;
+                        if (dec_row_q == 4'd15) begin
+                            max_row_q <= 5'd0;
+                            mg_step_q <= 2'd0;
+                            st        <= S_MAX_ADDR;
+                        end else begin
+                            dec_row_q <= dec_row_q + 4'd1;
+                            st        <= S_IN;
+                        end
                     end else begin
                         tail_cnt_q <= tail_cnt_q + 2'd1;
                     end
                 end
-                S_FEED: begin
+                S_MAX_ADDR: begin
+                    st <= S_MAX_FEED;
+                end
+                S_MAX_FEED: begin
                     if (mg_step_q == 2'd3) begin
                         mg_step_q <= 2'd0;
                         if (max_row_q == 5'd15) begin
                             st <= S_WAITMAX;
                         end else begin
                             max_row_q <= max_row_q + 5'd1;
-                            st        <= int_mode_q ? S_INT : S_IN;
+                            st        <= S_MAX_ADDR;
                         end
                     end else begin
                         mg_step_q <= mg_step_q + 2'd1;
@@ -365,10 +372,10 @@ module tile_reencode
                 end
                 S_WAITMAX: begin
                     if (amax_done_i) begin
-                        amax_q     <= ACC_W'(amax_mag_i);
-                        enc_rec_q  <= 4'd0;
-                        col_row_q  <= 4'd0;
-                        mg_step_q  <= 2'd0;
+                        amax_q    <= ACC_W'(amax_mag_i);
+                        enc_rec_q <= 4'd0;
+                        ser_idx_q <= 4'd0;
+                        mg_step_q <= 2'd0;
                         if (both_q) begin
                             pass_q <= 1'b0;
                             st     <= S_ROW_ADDR;
@@ -378,37 +385,28 @@ module tile_reencode
                     end
                 end
                 S_ROW_ADDR: begin
-                    st <= S_ROW_CAP;
+                    ser_idx_q <= 4'd0;
+                    st        <= S_ROW_MAG;
                 end
-                S_ROW_CAP: begin
-                    for (int i = 0; i < BLOCK; i++) vals_q[i] <= bank_q[i];
-                    mg_step_q <= 2'd0;
-                    st        <= S_MAG;
+                S_ROW_MAG: begin
+                    if (ser_idx_q == 4'd15) begin
+                        ser_idx_q <= 4'd0;
+                        st        <= S_ENC_START;
+                    end else begin
+                        ser_idx_q <= ser_idx_q + 4'd1;
+                    end
                 end
                 S_COL_ADDR: begin
                     st <= S_COL_CAP;
                 end
                 S_COL_CAP: begin
-                    vals_q[col_row_q] <= bank_q[enc_rec_q];
-                    if (col_row_q == 4'd15) begin
-                        col_row_q <= 4'd0;
-                        mg_step_q <= 2'd0;
-                        st        <= S_MAG;
-                    end else begin
-                        col_row_q <= col_row_q + 4'd1;
-                        st        <= S_COL_ADDR;
-                    end
-                end
-                S_MAG: begin
-                    for (int i = 0; i < BLOCK - 4; i++) enc_mag_q[i] <= enc_mag_q[i + 4];
-                    for (int i = 0; i < 4; i++) enc_mag_q[BLOCK - 4 + i] <= signed'(mag_w[i]);
-                    for (int i = 0; i < BLOCK - 4; i++) enc_sgn_q[i] <= enc_sgn_q[i + 4];
-                    for (int i = 0; i < 4; i++) enc_sgn_q[BLOCK - 4 + i] <= mag_src[i][ACC_W-1];
-                    if (mg_step_q == 2'd3) begin
+                    if (ser_idx_q == 4'd15) begin
+                        ser_idx_q <= 4'd0;
                         mg_step_q <= 2'd0;
                         st        <= S_ENC_START;
                     end else begin
-                        mg_step_q <= mg_step_q + 2'd1;
+                        ser_idx_q <= ser_idx_q + 4'd1;
+                        st        <= S_COL_ADDR;
                     end
                 end
                 S_ENC_START: begin
@@ -427,7 +425,7 @@ module tile_reencode
                             if (both_q && !pass_q) begin
                                 pass_q    <= 1'b1;
                                 enc_rec_q <= 4'd0;
-                                col_row_q <= 4'd0;
+                                ser_idx_q <= 4'd0;
                                 mg_step_q <= 2'd0;
                                 st        <= S_COL_ADDR;
                             end else begin
@@ -437,7 +435,7 @@ module tile_reencode
                             end
                         end else begin
                             enc_rec_q <= enc_rec_q + 4'd1;
-                            col_row_q <= 4'd0;
+                            ser_idx_q <= 4'd0;
                             mg_step_q <= 2'd0;
                             st        <= (both_q ? pass_q : tr_q) ? S_COL_ADDR : S_ROW_ADDR;
                         end
