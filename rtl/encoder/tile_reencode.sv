@@ -25,6 +25,15 @@ module tile_reencode
     input  logic                     up,
     input  logic                     transpose,
 
+    // integer-tile input (rotation / dZ source); mutually exclusive with the forward-record stream
+    input  logic                     int_mode,
+    input  logic                     int_valid,
+    output logic                     int_ready,
+    input  logic [3:0]               int_row,
+    input  logic signed [ACC_W-1:0]  int_v[BLOCK],
+    input  logic                     emit_both,
+    output logic                     out_col,
+
     input  logic                     in_valid,
     output logic                     in_ready,
     input  logic [71:0]              in_rec,
@@ -60,14 +69,14 @@ module tile_reencode
 );
 
     typedef enum logic [3:0] {
-        S_IDLE, S_IN, S_DEC, S_DEC_TAIL, S_FEED, S_WAITMAX,
+        S_IDLE, S_IN, S_DEC, S_DEC_TAIL, S_INT, S_FEED, S_WAITMAX,
         S_ROW_ADDR, S_ROW_CAP, S_COL_ADDR, S_COL_CAP,
         S_MAG, S_ENC_START, S_ENC_WAIT, S_EMIT
     } state_e;
     state_e st;
 
     logic signed [8:0]        p_q;
-    logic                     up_q, tr_q;
+    logic                     up_q, tr_q, int_mode_q, both_q, pass_q;
     logic [4:0]               rec_cnt_q, max_row_q;
     logic [4:0]               dec_row_q;
     logic [3:0]               enc_rec_q, col_row_q;
@@ -170,13 +179,14 @@ module tile_reencode
     // Bank c holds tile[row][c] at address row.  The decoder writes sixteen banks in one clock, one value per
     // column.  A row record reads all sixteen banks at address row.  A column record reads bank c at addresses
     // 0..15 one per two clocks (one address clock, one capture clock).
-    logic [BLOCK-1:0]         bank_we;
     logic [3:0]               rd_addr[BLOCK];
     logic signed [ACC_W-1:0]  bank_q[BLOCK];
+    logic                     dec_we, int_take;
+    assign dec_we   = ((st == S_DEC) || (st == S_DEC_TAIL)) && valid2;
+    assign int_take = (st == S_INT) && int_valid;
 
     always_comb begin
         for (int c = 0; c < BLOCK; c++) begin
-            bank_we[c] = ((st == S_DEC) || (st == S_DEC_TAIL)) && valid2 && (idx_p2 == 4'(c));
             rd_addr[c] = 4'd0;
         end
         if (st == S_ROW_ADDR || st == S_ROW_CAP) begin
@@ -190,7 +200,8 @@ module tile_reencode
         for (genvar c = 0; c < BLOCK; c++) begin : g_bank
             (* ram_style = "distributed" *) logic signed [ACC_W-1:0] mem [0:15];
             always_ff @(posedge clk) begin
-                if (bank_we[c]) mem[dec_row_q[3:0]] <= dec_v0;
+                if (int_take) mem[int_row] <= int_v[c];
+                else if (dec_we && (idx_p2 == 4'(c))) mem[dec_row_q[3:0]] <= dec_v0;
                 bank_q[c] <= mem[rd_addr[c]];
             end
         end
@@ -198,6 +209,7 @@ module tile_reencode
 
     wire in_take = in_valid && in_ready;
     assign in_ready = (st == S_IN) && (rec_cnt_q < 5'd16);
+    assign int_ready = (st == S_INT);
     assign dec_en   = (st == S_DEC) && (idx_q < 5'd16);
 
     // ------------------------------------------------------------------ maximum pass: four decoded values per clock
@@ -245,6 +257,7 @@ module tile_reencode
     assign out_valid = (st == S_EMIT);
     assign out_rec   = rec_buf_q;
     assign out_idx   = enc_rec_q;
+    assign out_col   = both_q ? pass_q : tr_q;
     assign busy      = (st != S_IDLE);
     assign done      = done_q;
     assign tiles     = tiles_q;
@@ -256,6 +269,9 @@ module tile_reencode
             p_q        <= '0;
             up_q       <= 1'b0;
             tr_q       <= 1'b0;
+            int_mode_q <= 1'b0;
+            both_q     <= 1'b0;
+            pass_q     <= 1'b0;
             rec_cnt_q  <= 5'd0;
             rec_q      <= 72'd0;
             idx_q      <= 5'd0;
@@ -289,13 +305,23 @@ module tile_reencode
                         p_q        <= p_exp;
                         up_q       <= up;
                         tr_q       <= transpose;
+                        int_mode_q <= int_mode;
+                        both_q     <= emit_both;
+                        pass_q     <= 1'b0;
                         rec_cnt_q  <= 5'd0;
                         max_row_q  <= 5'd0;
                         dec_row_q  <= 5'd0;
                         enc_rec_q  <= 4'd0;
                         col_row_q  <= 4'd0;
                         mg_step_q  <= 2'd0;
-                        st         <= S_IN;
+                        st         <= int_mode ? S_INT : S_IN;
+                    end
+                end
+                S_INT: begin
+                    if (int_valid) begin
+                        for (int i = 0; i < BLOCK; i++) vals_q[i] <= int_v[i];
+                        mg_step_q <= 2'd0;
+                        st        <= S_FEED;
                     end
                 end
                 S_IN: begin
@@ -331,7 +357,7 @@ module tile_reencode
                             st <= S_WAITMAX;
                         end else begin
                             max_row_q <= max_row_q + 5'd1;
-                            st        <= S_IN;
+                            st        <= int_mode_q ? S_INT : S_IN;
                         end
                     end else begin
                         mg_step_q <= mg_step_q + 2'd1;
@@ -343,7 +369,12 @@ module tile_reencode
                         enc_rec_q  <= 4'd0;
                         col_row_q  <= 4'd0;
                         mg_step_q  <= 2'd0;
-                        st         <= tr_q ? S_COL_ADDR : S_ROW_ADDR;
+                        if (both_q) begin
+                            pass_q <= 1'b0;
+                            st     <= S_ROW_ADDR;
+                        end else begin
+                            st     <= tr_q ? S_COL_ADDR : S_ROW_ADDR;
+                        end
                     end
                 end
                 S_ROW_ADDR: begin
@@ -393,14 +424,22 @@ module tile_reencode
                 S_EMIT: begin
                     if (out_ready) begin
                         if (enc_rec_q == 4'd15) begin
-                            tiles_q <= tiles_q + 32'd1;
-                            done_q  <= 1'b1;
-                            st      <= S_IDLE;
+                            if (both_q && !pass_q) begin
+                                pass_q    <= 1'b1;
+                                enc_rec_q <= 4'd0;
+                                col_row_q <= 4'd0;
+                                mg_step_q <= 2'd0;
+                                st        <= S_COL_ADDR;
+                            end else begin
+                                tiles_q <= tiles_q + 32'd1;
+                                done_q  <= 1'b1;
+                                st      <= S_IDLE;
+                            end
                         end else begin
                             enc_rec_q <= enc_rec_q + 4'd1;
                             col_row_q <= 4'd0;
                             mg_step_q <= 2'd0;
-                            st        <= tr_q ? S_COL_ADDR : S_ROW_ADDR;
+                            st        <= (both_q ? pass_q : tr_q) ? S_COL_ADDR : S_ROW_ADDR;
                         end
                     end
                 end
