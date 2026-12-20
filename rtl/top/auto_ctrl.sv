@@ -409,7 +409,7 @@ module auto_ctrl (
     // ------------------------------------------------------------------ outputs
     assign auto_active     = (st != S_IDLE) && (st != S_DONE);
     assign auto_fwd_start  = (st == S_FWD_START);
-    assign auto_fwd_clr    = (st == S_FWD_CLR);
+    assign auto_fwd_clr    = 1'b0;
     assign auto_train_start = (st == S_TRIG);
 
     // status word

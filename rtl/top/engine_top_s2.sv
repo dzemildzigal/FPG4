@@ -678,6 +678,7 @@ module engine_top_s2
     logic [3:0]  layer_q;
     logic [31:0] train_clocks;
     logic        t_busy, t_done;
+    logic        auto_mode_q;
 
     always_ff @(posedge clk) begin
         if (clr) begin
@@ -691,6 +692,7 @@ module engine_top_s2
             dwr_cnt     <= '0;
             win_cnt     <= '0;
             rec_base_q  <= '0;
+            auto_mode_q <= 1'b0;
             win_addr_q  <= '0;
             win_lo_q    <= '0;
             wn_wr_en_q  <= 1'b0;
@@ -720,6 +722,7 @@ module engine_top_s2
                         opt_b_done_q <= w_data_q[2];
                     end
                     12'h310: rec_base_q  <= w_data_q;
+                    12'h440: auto_mode_q <= w_data_q[0];
                     12'h31C: win_addr_q  <= w_data_q[12:0];
                     12'h320: win_lo_q    <= w_data_q;
                     12'h324: begin
@@ -898,7 +901,7 @@ module engine_top_s2
 
     train_s2 #(.NLAYER(NLAYER), .NLW(NLW), .BLOCK(16), .LANES(LANES), .GW(48), .PW(PW), .RAW(RAW), .TAW(TAW),
                .ACC_DEPTH(ACC_DEPTH_L)) u_train (
-        .clk(clk), .clr(clr), .start(go), .mode(h_mode), .rot_mask(h_rot), .rec_stall(rec_stall),
+        .clk(clk), .clr(clr), .start(go), .mode(h_mode | auto_mode_q), .rot_mask(h_rot), .rec_stall(rec_stall),
         .fwd_start(sh_start), .fwd_kb(sh_kb), .fwd_n(sh_n), .fwd_m(sh_m), .fwd_wstream(sh_wstream),
         .fwd_ac_base((TAW+4)'(sh_ac_base)), .fwd_wc_base((TAW+4)'(sh_wc_base)), .fwd_p(sh_p_exp),
         .wl_start(wload_start), .wl_tiles(wload_tiles), .wl_kb(wload_kb),

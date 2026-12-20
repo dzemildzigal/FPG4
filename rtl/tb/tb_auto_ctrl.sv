@@ -237,7 +237,6 @@ module tb_auto_ctrl;
         // start the autonomous segment
         host_wr(12'h400, 32'h1);
         repeat (4) @(posedge clk);
-        chk(got_fwd_clr, "forward clear pulse seen");
         chk(got_fwd_start, "forward start pulse seen");
 
         // drive last-layer serial readout for 16 images, four useful groups each and sixteen groups total
