@@ -67,26 +67,33 @@ def scale_units(code, fmt, p_exp):
     return (1 << M) + (code & ((1 << M) - 1)), int(shift_of(code, fmt, p_exp))
 
 
+_THRESHOLD_CACHE = {}
+
+
 def threshold_table(fmt, p_exp, target=6):
     """The 255 thresholds of the scale codes, in accumulator units, and the first code whose shift is not
     negative. The entries below that code are set to zero so the array stays sorted; the fallback covers them.
     """
+    key = (fmt, int(p_exp), int(target))
+    cached = _THRESHOLD_CACHE.get(key)
+    if cached is not None:
+        return cached
     M, bias, off = fields(fmt)
-    thr = np.zeros(255, dtype=np.int64)
-    first = 255
-    for c in range(255):
-        N, sh = scale_units(c, fmt, p_exp)
-        if sh < 0:
-            continue
-        if first == 255:
-            first = c
-        if sh > 62:
-            thr[c] = np.iinfo(np.int64).max
-            continue
-        v = target * N << sh
-        thr[c] = np.iinfo(np.int64).max if v > np.iinfo(np.int64).max else v
+    c = np.arange(255, dtype=np.int64)
+    N = (1 << M) + (c & ((1 << M) - 1))
+    sh = (c >> M) + off - bias - M - int(p_exp)
+    valid = sh >= 0
+    if np.any(valid):
+        first = int(np.argmax(valid))
+    else:
+        first = 255
+    imax = np.iinfo(np.int64).max
+    shc = np.clip(sh, 0, 62)
+    fits = valid & (sh <= 62) & ((target * N) <= (imax >> shc))
+    v = (target * N) << shc
+    thr = np.where(fits, v, np.where(valid, imax, 0)).astype(np.int64)
+    _THRESHOLD_CACHE[key] = (thr, first)
     return thr, first
-
 
 def _nearest_index_pair(thr, amax):
     """The lower and upper candidate codes for each amax, over a sorted threshold array."""
