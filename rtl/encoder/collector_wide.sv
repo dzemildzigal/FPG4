@@ -83,7 +83,7 @@ module collector_wide
             logic [1:0]              full_q;
 
             logic [RW-1:0]           wr_row;
-            logic [RW-1:0]           row_rd;
+            logic [RW-1:0]           row_rd_q;
             logic signed [ACC_W-1:0] raw_pick[4];
             logic [ACC_W-1:0]        mag_w[4];
 
@@ -131,9 +131,7 @@ module collector_wide
                 end
             end
 
-            assign row_rd = (st == C_ROT_CAP) ? ((RW'(blk_q) << 2) + RW'(rot_ld_q[3:2]))
-                                              : ((RW'(blk_q) << 2) + RW'(mag_step));
-            wire [RW:0] rd_ptr = {proc_bank_q, row_rd};
+            wire [RW:0] rd_ptr = {proc_bank_q, row_rd_q};
             always_comb begin
                 raw_pick[0] = bank0[int'(rd_ptr)];
                 raw_pick[1] = bank1[int'(rd_ptr)];
@@ -169,6 +167,7 @@ module collector_wide
                     st         <= C_IDLE;
                     blk_q      <= 3'd0;
                     mag_step   <= 3'd0;
+                    row_rd_q   <= '0;
                     amax_ok_q  <= 1'b0;
                     send_q     <= 1'b0;
                     drops_q    <= 8'd0;
@@ -204,6 +203,7 @@ module collector_wide
                                 blk_q     <= 3'd0;
                                 mag_step  <= 3'd0;
                                 rot_ld_q  <= 4'd0;
+                                row_rd_q  <= '0;
                                 st        <= rot ? C_ROT_CAP : C_MAG;
                             end
                         end
@@ -215,10 +215,12 @@ module collector_wide
                                 sgn_shelf[sidx] <= raw_pick[k][ACC_W-1];
                                 pos_shelf[sidx] <= (raw_pick[k] != '0) && !raw_pick[k][ACC_W-1];
                             end
+                            row_rd_q <= row_rd_q + RW'(1);
                             if (mag_step == 3'd3) st <= C_WAITMAX;
                             else                  mag_step <= mag_step + 3'd1;
                         end
                         C_ROT_CAP: begin
+                            if (rot_ld_q[1:0] == 2'd3) row_rd_q <= row_rd_q + RW'(1);
                             if (rot_ld_q == 4'd15) begin
                                 rot_ld_q  <= 4'd0;
                                 rot_sgn_q <= 16'hd4a5;
@@ -307,7 +309,7 @@ module collector_wide
 
             logic [RW:0]             wr_row_full;
             logic [RW-1:0]           wr_row;
-            logic [RW-1:0]           row_rd;
+            logic [RW-1:0]           row_rd_q;
             logic signed [ACC_W-1:0] raw_pick[4];
             logic [ACC_W-1:0]        mag_w[4];
 
@@ -361,6 +363,7 @@ module collector_wide
                     fill_g     <= 3'd0;
                     blk_q      <= 3'd0;
                     mag_step   <= 3'd0;
+                    row_rd_q   <= '0;
                     wr_base_q  <= '0;
                     amax_ok_q  <= 1'b0;
                     send_q     <= 1'b0;

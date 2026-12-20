@@ -365,9 +365,14 @@ module stage2_core
     logic [3:0] had_rd_idx;
     logic signed [ACC_W-1:0] had_rd_y;
     logic signed [ACC_W-1:0] as_rd_sel;
+    // One register stage before the serial Hadamard breaks the state -> lane mux -> sign-negate path.
+    // The last load happens on the launch clock, aligned with the start pulse.
+    logic                    rot_ld_en_q;
+    logic [3:0]              rot_ld_idx_q;
+    logic signed [ACC_W-1:0] rot_ld_x_q;
     hadamard16_ser #(.W(ACC_W), .OW(ACC_W)) u_had (
         .clk(clk), .clr(clr),
-        .load_en(had_load), .load_idx(had_ld_q), .load_x(had_load_x), .in_sign(HAD_SIGN_BITS),
+        .load_en(rot_ld_en_q), .load_idx(rot_ld_idx_q), .load_x(rot_ld_x_q), .in_sign(HAD_SIGN_BITS),
         .start(had_start), .busy(had_busy), .done_o(had_valid_o),
         .rd_idx(had_rd_idx), .rd_y(had_rd_y));
     assign had_load_x = as_rd_sel;
@@ -833,6 +838,7 @@ module stage2_core
             tr_e_ac_blk_q <= '0; tr_e_ac_row_q <= '0; tr_e_w_blk_q <= '0; tr_e_w_col_q <= '0;
             tr_e_ac_grp_q <= '0; tr_e_w_grp_q <= '0; tr_e_p_q <= 9'sd0;
             e_wstream_q <= 1'b0;
+            rot_ld_en_q <= 1'b0; rot_ld_idx_q <= 4'd0; rot_ld_x_q <= '0;
             fwd_busy_seen_q <= 1'b0; tr_busy_seen_q <= 1'b0;
             pa_exp_q <= 6'd0;
         end else begin
@@ -842,6 +848,11 @@ module stage2_core
             eng_start_q <= 1'b0;
             gr_start <= 1'b0;
             tr_wload_start_q <= 1'b0;
+            rot_ld_en_q <= had_load;
+            if (had_load) begin
+                rot_ld_idx_q <= had_ld_q;
+                rot_ld_x_q   <= had_load_x;
+            end
 
             // tile scale capture (first output record of a tile)
             if (tc_out_valid && (tc_out_idx == 4'd0) && !scale_cap_q) begin
