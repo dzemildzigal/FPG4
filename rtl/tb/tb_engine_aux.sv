@@ -98,7 +98,7 @@ module tb_engine_aux
         @(negedge clk);
     endtask
 
-    longint f_mm[N], f_vm[N], f_ve[N], f_g[N], f_wc[N], f_dummy[N];
+    longint f_mm[N], f_vm[N], f_ve[N], f_g[N], f_wc[N], f_dw[N], f_dummy[N];
     int mev_row, wsv_row, meo_row, wso_row;
     longint Pv, egv, ctv, atv;
     int isb_row;
@@ -183,6 +183,18 @@ module tb_engine_aux
                 if (fails <= 12) $display("FAIL: opt row %0d word %0d hi %08x want %08x", r, k, hi, rout[k*64+32 +: 32]);
             end
         end
+        for (int i = 0; i < N; i++) begin
+            logic [63:0] got64;
+            axi_wr(12'h3A8, 32'(i));
+            axi_rd(12'h3AC, lo);
+            axi_rd(12'h3B0, hi);
+            got64 = {hi, lo};
+            checks += 2;
+            if (got64 !== f_dw[i][63:0]) begin
+                fails++;
+                if (fails <= 12) $display("FAIL: opt row %0d step %0d got %016x want %016x", r, i, got64, f_dw[i][63:0]);
+            end
+        end
     endtask
 
     task automatic run_sm_row(input int r, input int shiftv, input int fracv, input int tgtv, input int bsv,
@@ -250,7 +262,7 @@ module tb_engine_aux
                 for (int i = 0; i < N; i++) k = $fscanf(fd, "%h", f_vm_o[i]);
                 for (int i = 0; i < N; i++) k = $fscanf(fd, "%h", f_ve_o[i]);
                 for (int i = 0; i < N; i++) k = $fscanf(fd, "%h", f_wc_o[i]);
-                for (int i = 0; i < N; i++) k = $fscanf(fd, "%h", f_dummy[i]); // dw (not in record)
+                for (int i = 0; i < N; i++) k = $fscanf(fd, "%h", f_dw[i]); // step, read from A_DW
                 for (int i = 0; i < N; i++) k = $fscanf(fd, "%h", f_dummy[i]); // err (not in record)
                 // in the file the dw and err lines are 64-bit hex values; parse them into unused arrays instead
                 run_opt_row(r);

@@ -105,6 +105,18 @@ def opt_test(b):
                 print("AUX_RUN FAIL: opt row %d word %d got %016x want %016x" % (r, k, w, rout[k]))
                 fails += 1
                 if fails > 20: return checks, fails
+        # read the computed optimizer step from A_DW through the new host window:
+        # 0x3A8 selects one of 16 words, 0x3AC/0x3B0 return its low/high 32 bits.
+        for i in range(N):
+            b.wr(0x3A8, i)
+            lo = b.rd(0x3AC); hi = b.rd(0x3B0)
+            w = lo | (hi << 32)
+            checks += 1
+            if w != (row["dw"][i] & ((1 << 64) - 1)):
+                print("AUX_RUN FAIL: opt row %d step %d got %016x want %016x"
+                      % (r, i, w, row["dw"][i] & ((1 << 64) - 1)))
+                fails += 1
+                if fails > 20: return checks, fails
     return checks, fails
 
 def sm_test(b):

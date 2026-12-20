@@ -37,7 +37,7 @@ module aux_engine
     input  logic        enc_done_i
 );
 
-    localparam logic [7:0] REC=8'h60, SM_Z=8'h00, SM_RES=8'h10,
+    localparam logic [7:0] A_DW=8'h30, REC=8'h60, SM_Z=8'h00, SM_RES=8'h10,
         SM_CFG=8'hF0, SM_STAT=8'hF1, SM_SAT=8'hF2, SM_LOSS=8'hF3,
         OPT_STAT=8'hF4, OPT_ST2=8'hF5,
         SP_CTRL=8'hF6, SP_CFG=8'hF7, SP_CT=8'hF8, SP_AT=8'hF9,
@@ -61,6 +61,7 @@ module aux_engine
 
     // wrapper registers
     logic [5:0]  opt_widx, opt_ridx;
+    logic [3:0]  dw_ridx;
     logic [3:0]  sm_widx;
     logic [4:0]  sm_ridx;
     logic [31:0] opt_lo_q, sm_lo_q;
@@ -89,6 +90,7 @@ module aux_engine
         host_b_raddr = 8'd0;
         case (ar_addr_raw)
             12'h340, 12'h344: host_b_raddr = 8'(REC + opt_ridx);
+            12'h3AC, 12'h3B0: host_b_raddr = 8'(A_DW + {4'd0, dw_ridx});
             12'h39C:          host_b_raddr = 8'(SM_RES + {4'd0, sm_ridx[3:0]});
             12'h350:          host_b_raddr = OPT_STAT;
             12'h358:          host_b_raddr = OPT_ST2;
@@ -168,7 +170,7 @@ module aux_engine
     // ------------------------------------------------------------------ host/CPU state
     always_ff @(posedge clk) begin
         if (clr) begin
-            opt_widx <= '0; opt_ridx <= '0; sm_widx <= '0; sm_ridx <= '0;
+            opt_widx <= '0; opt_ridx <= '0; dw_ridx <= '0; sm_widx <= '0; sm_ridx <= '0;
             opt_lo_q <= '0; sm_lo_q <= '0;
             cmd_valid <= 1'b0; cmd_bias <= 1'b0; cmd_kind <= 1'b0;
             reg_P <= '0; reg_PG <= '0; reg_CT <= '0; reg_AT <= '0;
@@ -198,6 +200,7 @@ module aux_engine
                     12'h334: opt_lo_q <= w_data;
                     12'h338: if (opt_widx < 6'd37) opt_widx <= opt_widx + 6'd1;
                     12'h33C: opt_ridx <= w_data[5:0];
+                    12'h3A8: dw_ridx <= w_data[3:0];
                     12'h348: if (w_data[0]) begin
                         cmd_valid <= 1'b1; cmd_bias <= 1'b0; cmd_kind <= 1'b0;
                     end
@@ -266,6 +269,8 @@ module aux_engine
         case (ar_addr)
             12'h340: aux_rdata = host_b_rdata[31:0];
             12'h344: aux_rdata = host_b_rdata[63:32];
+            12'h3AC: aux_rdata = host_b_rdata[31:0];
+            12'h3B0: aux_rdata = host_b_rdata[63:32];
             12'h354: aux_rdata = reg_nblk;
             12'h35C: aux_rdata = {29'd0, reg_phase, reg_layer};
             12'h39C: aux_rdata = sm_ridx[4] ? host_b_rdata[63:32] : host_b_rdata[31:0];
