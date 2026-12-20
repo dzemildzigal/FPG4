@@ -507,6 +507,7 @@ class Opt:
         amax = g.salloc('bf_amax'); absq = g.salloc('bf_absq')
         bl = g.salloc('bf_bl'); s0 = g.salloc('bf_s0'); over = g.salloc('bf_over')
         s1b = g.salloc('bf_s1b'); q = g.salloc('bf_q'); tmp = g.salloc('bf_tmp')
+        p.LDI(0); p.ST(amax)
         loop = g.new_label('bf_max'); p.SETX(0); p.label(loop)
         p.LDX(A_S); p.ABS(); p.ST(absq)
         p.LD(absq); p.LDB(amax); p.CMP(('B',)); p.branch('BLE','bf_maxskip')
