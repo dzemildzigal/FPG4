@@ -126,7 +126,7 @@ module tb_payload_quant
             // the format before believing a debug print.
             if (SR && fails <= 3) $display("  NOTE sft=%0d n_q=%0d cnt=%0d g_lo=%0d span=%0d r_win_q=%0d rem=%0d thr16=%0d lhs=%0d up=%b clp=%b frac16=%h nz=%b draw=%h",
                                            sft, dut.n_q, dut.cnt, dut.g_lo, dut.span, dut.r_win_q,
-                                           dut.r_win_q - dut.g_lo, dut.thr16, dut.lhs23, dut.up, dut.clp_q,
+                                           dut.r_win_q - dut.g_lo, dut.thr_q, dut.lhs_q, dut.up, dut.clp_q,
                                            dut.frac_q, dut.nz_q, dut.draw_q);
           end
           if (clip !== (vclip != 0)) begin

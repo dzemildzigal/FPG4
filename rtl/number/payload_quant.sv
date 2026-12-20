@@ -214,7 +214,6 @@ module payload_quant
         end
     end
 
-    assign out_valid = v2;
 
     // ---------------------------------------------------------------- the count, now from registered compares
     logic [2:0] cnt;
@@ -246,6 +245,7 @@ module payload_quant
     logic [9:0]  n_q;
     logic [15:0] draw_q, frac_q;
     logic        nz_q;
+    logic        en_sr_q;
 
     always_ff @(posedge clk) begin
         if (r_valid) begin
@@ -254,6 +254,7 @@ module payload_quant
             draw_q  <= r_draw;
             frac_q  <= r_frac;
             nz_q    <= r_nz;
+            en_sr_q <= en_sr;
         end
     end
 
@@ -279,9 +280,6 @@ module payload_quant
 
     // THE GRID POINT OF `lo`, and the span above it, both by a case on that index. Code seven has no neighbour,
     // which is the clip point, so the span is zero there and no draw can move it.
-    //
-    // THE PARENTHESES ARE NOT COSMETIC. `a << 2 + b << 3` parses as `a << (2 + b) << 3` in SystemVerilog, because
-    // shift binds looser than addition, so the sum of two shifts has to be written with brackets on every term.
     logic [10:0] g_lo, span;
     always_comb begin
         unique case (lov)
@@ -296,29 +294,69 @@ module payload_quant
         endcase
     end
 
-    // `rem` is the value above the lower grid point, in window units, and `frac_q` carries the part below the shift.
-    logic [26:0] thr16;
-    logic [22:0] lhs23;
-    logic        up;
-    assign thr16 = ({16'd0, (r_win_q - g_lo)} << 16) + {11'd0, frac_q};
-    assign lhs23 = 23'(draw_q) * 23'(span);
-    // THE TOP CODE HAS NO NEIGHBOUR, so there is nothing to move up to and no draw may move it. `up &= span > 0`
-    // is the guard in `fixp.payload_codes_sr` and it has to be here as well: with a span of zero the left side is
-    // zero, and zero is less than any positive remainder, so without this line every value at the top of the grid
-    // would roll over to code zero. Measured: the bench reported `v=9 code=0e p got 0 want 7`.
-    assign up  = (span != 11'd0) && ((27'(lhs23) < thr16) || (27'(lhs23) == thr16 && nz_q));
+    // PIPELINE CUTS FOR THE STOCHASTIC PATH. The grid selection, the multiply and the compare were one path of
+    // 14.7 ns in the full synthesis. Register the grid selection, then the product and threshold, then compare.
+    logic [10:0] span_q, rem_q;
+    logic [2:0]  lov_q, cnt_q;
+    logic [15:0] draw_q2, frac_q2;
+    logic        nz_q2, span_nz_q, en_sr_q2, clp_q2, sign_q2, nan_q2, v3;
+    logic [6:0]  ge_q_dummy;
+    always_ff @(posedge clk) begin
+        if (v2) begin
+            span_q    <= span;
+            rem_q     <= r_win_q - g_lo;
+            span_nz_q <= (span != 11'd0);
+            lov_q     <= lov;
+            cnt_q     <= cnt;
+            draw_q2   <= draw_q;
+            frac_q2   <= frac_q;
+            nz_q2     <= nz_q;
+            en_sr_q2  <= en_sr_q;
+            clp_q2    <= clp_q;
+            sign_q2   <= sign_q;
+            nan_q2    <= nan_q;
+            v3        <= 1'b1;
+        end else begin
+            v3        <= 1'b0;
+        end
+    end
 
+    logic [22:0] lhs_q;
+    logic [26:0] thr_q;
+    logic [2:0]  lov_q2, cnt_q2;
+    logic        nz_q3, span_nz_q2, en_sr_q3, clp_q3, sign_q3, nan_q3, v4;
+    always_ff @(posedge clk) begin
+        if (v3) begin
+            lhs_q       <= 23'(draw_q2) * 23'(span_q);
+            thr_q       <= ({16'd0, rem_q} << 16) + {11'd0, frac_q2};
+            lov_q2      <= lov_q;
+            cnt_q2      <= cnt_q;
+            nz_q3       <= nz_q2;
+            span_nz_q2  <= span_nz_q;
+            en_sr_q3    <= en_sr_q2;
+            clp_q3      <= clp_q2;
+            sign_q3     <= sign_q2;
+            nan_q3      <= nan_q2;
+            v4          <= 1'b1;
+        end else begin
+            v4          <= 1'b0;
+        end
+    end
+
+    logic up;
     logic [2:0] idx;
-    assign idx = up ? 3'(lov + 3'd1) : lov;
+    assign up  = span_nz_q2 && ((lhs_q < thr_q) || ((lhs_q == thr_q) && nz_q3));
+    assign idx = up ? 3'(lov_q2 + 3'd1) : lov_q2;
 
     // ---------------------------------------------------------------- the answers, from the same clock
-    assign nan   = nan_q;
-    assign clip  = ~nan_q & clp_q;
+    assign nan   = nan_q3;
+    assign clip  = ~nan_q3 & clp_q3;
     // WITH STOCHASTIC ROUNDING OFF THE ANSWER IS THE COUNT, bit for bit what this block did before. With it on the
     // answer is the count or one above it, and a clipped value is code seven either way.
     logic [2:0] code_sel;
-    assign code_sel = (STOCH && en_sr) ? idx : cnt;
-    assign p     = nan_q ? payload_t'(4'd0)
-                 : {sign_q, clp_q ? 3'd7 : code_sel};
+    assign code_sel = (STOCH && en_sr_q3) ? idx : cnt_q2;
+    assign p     = nan_q3 ? payload_t'(4'd0)
+                 : {sign_q3, clp_q3 ? 3'd7 : code_sel};
+    assign out_valid = v4;
 
 endmodule

@@ -1,9 +1,10 @@
 `timescale 1ns/1ps
-// hadamard16_ser: serial 16-point Sylvester Hadamard transform.
+// hadamard16_ser: serial 16-point Sylvester Hadamard transform with a distributed-RAM bank.
 //
-// One shared add/subtract unit and one 16-entry register bank replace the 64 parallel adders of the pipelined block.
-// A block takes 4 stages x 8 pairs x 4 clocks = 128 clocks; the training step runs once per image block and the extra
-// clocks are small beside the engine walk. The result is bit-identical to hadamard16 with the same sign order.
+// One shared add/subtract unit and one 16-entry LUTRAM bank replace the 64 parallel adders of the pipelined block.
+// The external controller streams the sixteen inputs one per clock with load_en/load_idx/load_x, pulses start, waits
+// for done_o, then reads the sixteen results one per clock with rd_idx/rd_y. A block takes 16 load + 128 butterfly
+// + 16 read clocks. The result is bit-identical to hadamard16 with the same sign order.
 module hadamard16_ser
   import fpg4_pkg::*;
 #(
@@ -12,27 +13,28 @@ module hadamard16_ser
 )(
     input  logic                 clk,
     input  logic                 clr,
-    input  logic                 start,
-    input  logic signed [W-1:0]  x[16],
+    input  logic                 load_en,
+    input  logic [3:0]           load_idx,
+    input  logic signed [W-1:0]  load_x,
     input  logic [15:0]          in_sign,
-    input  logic                 sign_after,
+    input  logic                 start,
     output logic                 busy,
     output logic                 done_o,
-    output logic signed [OW-1:0] y[16]
+    input  logic [3:0]           rd_idx,
+    output logic signed [OW-1:0] rd_y
 );
 
     localparam int B = 16;
-    logic signed [OW-1:0] arr[0:B-1];
+    // D = distributed LUTRAM: single write port per clock; asynchronous read port. No reset, so synthesis infers memory.
+    (* ram_style = "distributed" *) logic signed [OW-1:0] arr[0:B-1];
     logic signed [OW-1:0] t_a, t_b;
-    logic [15:0] in_sign_q;
-    logic sign_after_q;
     logic [1:0] stage;
     logic [2:0] pair;
     logic active;
     logic done_q;
 
     typedef enum logic [2:0] {
-        S_IDLE = 3'd0, S_RA = 3'd1, S_RB = 3'd2, S_SUM = 3'd3, S_DIF = 3'd4, S_DONE = 3'd5
+        S_IDLE = 3'd0, S_RA = 3'd1, S_RB = 3'd2, S_SUM = 3'd3, S_DIF = 3'd4
     } st_e;
     st_e st;
 
@@ -48,23 +50,51 @@ module hadamard16_ser
         b_idx = a_idx | (4'b0001 << stage);
     end
 
-    logic [3:0] ridx;
-    logic signed [OW-1:0] rd;
-    always_comb begin
-        ridx = (st == S_RB) ? b_idx : a_idx;
-        rd   = arr[ridx];
-    end
-
-    // one shared add/subtract unit; the sum is written in S_SUM and the difference in S_DIF
+    // shared single-port write path: load writes one input; SUM/DIF writes the butterfly result
+    logic [3:0] bf_idx;
+    assign bf_idx = (st == S_DIF) ? b_idx : a_idx;
     logic signed [OW:0] sum_ext, dif_ext;
-    logic signed [OW-1:0] wdata;
+    logic signed [OW-1:0] wdata_bf;
     always_comb begin
         sum_ext = {t_a[OW-1], t_a} + {t_b[OW-1], t_b};
         dif_ext = {t_a[OW-1], t_a} - {t_b[OW-1], t_b};
-        wdata   = (st == S_SUM) ? sum_ext[OW-1:0] : dif_ext[OW-1:0];
+        wdata_bf = (st == S_SUM) ? sum_ext[OW-1:0] : dif_ext[OW-1:0];
     end
-    logic we;
-    assign we = (st == S_SUM) || (st == S_DIF);
+    logic bf_we;
+    assign bf_we = (st == S_SUM) || (st == S_DIF);
+
+    logic signed [OW-1:0] load_ext, load_val;
+    always_comb begin
+        load_ext = OW'(load_x);
+        load_val = in_sign[load_idx] ? -load_ext : load_ext;
+    end
+    logic arr_we;
+    logic [3:0] arr_waddr;
+    logic signed [OW-1:0] arr_wdata;
+    always_comb begin
+        if (load_en) begin
+            arr_we    = 1'b1;
+            arr_waddr = load_idx;
+            arr_wdata = load_val;
+        end else begin
+            arr_we    = bf_we;
+            arr_waddr = bf_idx;
+            arr_wdata = wdata_bf;
+        end
+    end
+    always_ff @(posedge clk) begin
+        if (arr_we) arr[arr_waddr] <= arr_wdata;
+    end
+
+    // single asynchronous read port: external read when idle, butterfly read during RA/RB
+    logic [3:0] raddr;
+    logic signed [OW-1:0] rd;
+    always_comb begin
+        if (st == S_IDLE) raddr = rd_idx;
+        else              raddr = (st == S_RB) ? b_idx : a_idx;
+        rd = arr[raddr];
+    end
+    assign rd_y = rd;
 
     always_ff @(posedge clk) begin
         if (clr) begin
@@ -72,28 +102,15 @@ module hadamard16_ser
             t_a <= '0; t_b <= '0;
             stage <= 2'd0; pair <= 3'd0;
             active <= 1'b0; done_q <= 1'b0;
-            in_sign_q <= 16'd0; sign_after_q <= 1'b0;
-            for (int i = 0; i < B; i++) arr[i] <= '0;
         end else begin
             done_q <= 1'b0;
-            if ((st == S_SUM) || (st == S_DIF)) begin
-                for (int i = 0; i < B; i++)
-                    if ((st == S_SUM) ? (a_idx == 4'(i)) : (b_idx == 4'(i)))
-                        arr[i] <= wdata;
-            end
             case (st)
                 S_IDLE: begin
                     if (start) begin
-                        for (int i = 0; i < B; i++) begin
-                            if (sign_after) arr[i] <= OW'(x[i]);
-                            else            arr[i] <= in_sign[i] ? -OW'(x[i]) : OW'(x[i]);
-                        end
-                        in_sign_q    <= in_sign;
-                        sign_after_q <= sign_after;
-                        stage        <= 2'd0;
-                        pair         <= 3'd0;
-                        active       <= 1'b1;
-                        st           <= S_RA;
+                        stage  <= 2'd0;
+                        pair   <= 3'd0;
+                        active <= 1'b1;
+                        st     <= S_RA;
                     end
                 end
                 S_RA: begin
@@ -104,9 +121,7 @@ module hadamard16_ser
                     t_b <= rd;
                     st  <= S_SUM;
                 end
-                S_SUM: begin
-                    st <= S_DIF;
-                end
+                S_SUM: st <= S_DIF;
                 S_DIF: begin
                     if ((stage == 2'd3) && (pair == 3'd7)) begin
                         active <= 1'b0;
@@ -128,9 +143,5 @@ module hadamard16_ser
 
     assign busy   = active;
     assign done_o = done_q;
-    always_comb begin
-        for (int i = 0; i < B; i++)
-            y[i] = (sign_after_q && in_sign_q[i]) ? -arr[i] : arr[i];
-    end
 
 endmodule

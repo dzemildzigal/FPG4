@@ -349,16 +349,18 @@ module stage2_core
     assign tc_out_ready = 1'b1;
 
     // ------------------------------------------------------------------ hadamard16 for rotation
-    logic had_start, had_busy;
-    logic signed [ACC_W-1:0] had_x[BLOCK];
+    logic had_load, had_start, had_busy;
+    logic [3:0] had_ld_q;
+    logic signed [ACC_W-1:0] had_load_x;
     logic had_valid_o;
-    logic signed [ACC_W+3:0] had_y[BLOCK];
+    logic [3:0] had_rd_idx;
+    logic signed [ACC_W+3:0] had_rd_y;
     hadamard16_ser #(.W(ACC_W), .OW(ACC_W+4)) u_had (
-        .clk(clk), .clr(clr), .start(had_start), .x(had_x), .in_sign(HAD_SIGN_BITS), .sign_after(1'b0),
-        .busy(had_busy), .done_o(had_valid_o), .y(had_y));
-    always_comb begin
-        for (int i = 0; i < BLOCK; i++) had_x[i] = as_rd_data[i];
-    end
+        .clk(clk), .clr(clr),
+        .load_en(had_load), .load_idx(had_ld_q), .load_x(had_load_x), .in_sign(HAD_SIGN_BITS),
+        .start(had_start), .busy(had_busy), .done_o(had_valid_o),
+        .rd_idx(had_rd_idx), .rd_y(had_rd_y));
+    assign had_load_x = as_rd_data[had_ld_q];
 
     // ------------------------------------------------------------------ host dZ buffer (16 images x 16 columns)
     (* ram_style = "block" *) logic signed [39:0] hz_mem [0:255];
@@ -449,12 +451,13 @@ module stage2_core
         S_DW_NEXT, S_DW_FIN, S_DW_FIN_WAIT,
         S_WLOAD_INIT, S_WLOAD_START, S_WLOAD_RUN, S_WLOAD_TILE_DONE, S_WLOAD_DONE,
         S_DA_LOAD_INIT, S_DA_WL_READ, S_DA_WL_CAP, S_DA_LOAD_NEXT, S_DA_ENG_SETUP,
-        S_ROT_INIT, S_ROT_READ, S_ROT_LAUNCH, S_ROT_HAD, S_ROT_SUM, S_ROT_TILE_WAIT,
+        S_ROT_INIT, S_ROT_READ, S_ROT_LOAD, S_ROT_LAUNCH, S_ROT_HAD, S_ROT_SUM, S_ROT_TILE_WAIT,
         S_ROT_BIAS_SEND, S_ROT_BIAS_WAIT, S_ROT_NEXT, S_ROT_FIN,
         S_DONE
     } st_e;
     st_e st;
     assign had_start = (st == S_ROT_LAUNCH);
+    assign had_load  = (st == S_ROT_LOAD);
 
     typedef enum logic [2:0] {TM_NONE, TM_Z, TM_APREP, TM_ADW, TM_WLOAD, TM_ROT} tmode_e;
     tmode_e tc_mode_q;
@@ -665,7 +668,8 @@ module stage2_core
     assign masked_cur  = msk_sel ? as_rd_sel : '0;
     // The backward rotation keeps the 52-bit butterfly result through the mask; it enters the 48-bit
     // encoder/tile path at the low 48 bits, which is exact for every value the 40-bit fit_bits container holds.
-    assign rot_cur     = act_rd_msk[sum_i_q] ? ACC_W'(signed'(had_y[sum_i_q])) : '0;
+    assign had_rd_idx  = sum_i_q;
+    assign rot_cur     = act_rd_msk[sum_i_q] ? ACC_W'(signed'(had_rd_y)) : '0;
     assign cur_val_c   = tr_rot_q[cur_lay] ? rot_cur : masked_cur;
     always_comb begin
         if (gr_src_dw) gr_src_val = GW'(as_rd_sel);
@@ -760,7 +764,7 @@ module stage2_core
         if (st == S_DW_D_READ) begin
             tr_as_rd_en = 1'b1;
             tr_as_rd_addr = AW'(dw_m_q);
-        end else if (st == S_ROT_READ) begin
+        end else if ((st == S_ROT_READ) || (st == S_ROT_LOAD)) begin
             tr_as_rd_en = 1'b1;
             tr_as_rd_addr = AW'(rot_img_q);
         end
@@ -814,7 +818,7 @@ module stage2_core
             dw_b_q <= 6'd0; dw_kb_q <= 6'd0; dw_m_q <= 6'd0;
             w_tile_q <= 6'd0; w_rec_cnt_q <= 6'd0;
             da_b_q <= 6'd0; da_j_q <= 6'd0; da_g_q <= 6'd0; da_tile_idx_q <= '0;
-            rot_g_q <= 6'd0; rot_img_q <= 6'd0; rot_mask_base_q <= '0;
+            rot_g_q <= 6'd0; rot_img_q <= 6'd0; rot_mask_base_q <= '0; had_ld_q <= 4'd0;
             hz_col_q <= 4'd0; hz_img_q <= 4'd0; hz_val_q <= 40'd0;
             sum_i_q <= 4'd0;
             gr_ld_q <= 4'd0;
@@ -1263,7 +1267,12 @@ module stage2_core
                 end
                 S_ROT_READ: begin
                     sum_i_q <= 4'd0;
-                    st <= tr_rot_q[cur_lay] ? S_ROT_LAUNCH : S_ROT_SUM;
+                    had_ld_q <= 4'd0;
+                    st <= tr_rot_q[cur_lay] ? S_ROT_LOAD : S_ROT_SUM;
+                end
+                S_ROT_LOAD: begin
+                    if (had_ld_q == 4'd15) st <= S_ROT_LAUNCH;
+                    else                   had_ld_q <= had_ld_q + 4'd1;
                 end
                 S_ROT_LAUNCH: begin
                     st <= S_ROT_HAD;
