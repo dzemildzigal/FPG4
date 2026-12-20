@@ -187,6 +187,7 @@ module forward_seq
     // Supergroup index shift: one supergroup is 16 outputs when LANES <= 16 and LANES outputs when LANES > 16.
     localparam int unsigned SG_SH  = (LANES > 16) ? LSH : 4;
     logic                  w_stream_q;
+    logic                  tr_stream_q;
     logic [AW-1:0]         wgrp_q;
     logic [AW-1:0]         wg_base_q;
     logic                  wtgl_q;
@@ -267,7 +268,8 @@ module forward_seq
     // The fire follows the read by one clock, and at a boundary it belongs to the element that is FINISHING while the
     // read already belongs to the element that is STARTING. That is why the element travels in `f_*` beside the block.
     // A streamed walk waits at a supergroup boundary until its weight buffer is loaded. Non-streamed runs ignore it.
-    wire sg_ready    = !w_stream_q || (32'(n0 >> SG_SH) < wbuf_loaded);
+    // Training streaming preloads the whole layer into the lane window; it never waits on the forward loader.
+    wire sg_ready    = tr_stream_q || !w_stream_q || (32'(n0 >> SG_SH) < wbuf_loaded);
     wire step        = running && sg_ready;                   // this clock advances the walk and presents a read
     wire fire        = ans_v;                                 // the memory handed this block over last clock
     wire closing     = fire && (kb_q != 8'd0) && (f_kb == (kb_q - 8'd1));  // last block of its element
@@ -301,11 +303,17 @@ module forward_seq
         if (LANES > 16) begin : g_wide_stream_addr
             always_comb begin
                 logic par_w;
-                // The training dW walk reads parity zero (the Z operand); the dA walk reads parity one
-                // (the W operand). Its `w_swap` input is high for dA and low for dW.
-                par_w = st_mode_q ? w_swap_q : ((n0 >> SG_SH) & 8'd1);
-                for (int k = 0; k < LANES; k++)
-                    rd_addr_w[k] = AW'({par_w, QW'(1'b0), KBW'(kb)});
+                if (st_mode_q && w_stream_q) begin
+                    // Training stage 2: the whole layer's weights are preloaded in the lane windows.
+                    // Address = {feature supergroup, reduction block kb}, low seven bits.
+                    for (int k = 0; k < LANES; k++)
+                        rd_addr_w[k] = AW'(((16'(n0) >> LSH) << 3) | (16'(kb) & 16'd7));
+                end else begin
+                    // The legacy host-window fixture reads parity zero (Z) or one (W) by its swap bit.
+                    par_w = st_mode_q ? w_swap_q : ((n0 >> SG_SH) & 8'd1);
+                    for (int k = 0; k < LANES; k++)
+                        rd_addr_w[k] = AW'({par_w, QW'(1'b0), KBW'(kb)});
+                end
             end
         end else begin : g_narrow_addr
             logic [AW-1:0] w_lane_off[LANES];
@@ -313,7 +321,9 @@ module forward_seq
                 w_lane_off[0] = '0;
                 for (int k = 1; k < LANES; k++) w_lane_off[k] = w_lane_off[k-1] + w_nst_q;
                 for (int k = 0; k < LANES; k++) begin
-                    if (st_mode_q) begin
+                    if (st_mode_q && w_stream_q) begin
+                        rd_addr_w[k] = AW'(((16'(n0) >> LSH) << 3) | (16'(kb) & 16'd7));
+                    end else if (st_mode_q) begin
                         rd_addr_w[k] = wc_base_r + w_grp + AW'(n0 & 8'd15) + AW'(k) + w_kb;
                     end else if (w_stream_q) begin
                         logic par_w;
@@ -361,6 +371,7 @@ module forward_seq
             w_nst_q   <= AW'(1);
             w_swap_q  <= 1'b0;
             w_stream_q  <= 1'b0;
+            tr_stream_q <= 1'b0;
             wgrp_q      <= '0;
             wg_base_q   <= '0;
             wtgl_q      <= 1'b0;
@@ -452,7 +463,8 @@ module forward_seq
                     // 1 where the tiled form says 16 — the forward expression, with `st_mode_q` stuck at nought.
                     st_mode_q   <= st_mode;
                     // the batched streamed-weight walk is a 1-D forward mode only; the 2-D training walk never enters it
-                    w_stream_q  <= w_stream && !st_mode;
+                    w_stream_q  <= w_stream;
+                    tr_stream_q <= w_stream && st_mode;
                     wgrp_q      <= AW'(kb_count) << LSH;
                     wg_base_q   <= wc_base;
                     wtgl_q      <= 1'b0;
@@ -500,7 +512,7 @@ module forward_seq
                     kb    <= 8'd0;
                     ac_kb <= '0;
                     w_kb  <= '0;
-                    if (w_stream_q) begin
+                    if (w_stream_q && !st_mode_q) begin
                         // N0 OUTER, M INNER. One output group of four columns stays in its compact buffer while every
                         // image of the batch walks the reduction axis with it; the two buffers alternate by group.
                         if ((m + 8'd1) < m_q) begin
