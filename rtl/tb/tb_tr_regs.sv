@@ -12,6 +12,7 @@ module tb_tr_regs
     logic rd_valid;
     logic [NLW:0] nlayer;
     logic mode;
+    logic [NL-1:0] rot;
     logic signed [8:0] p_a[NL], p_z[NL], p_w[NL], p_g_dw[NL], p_g_da[NL];
     logic [15:0] n_img[NL], n_feat[NL], n_cls[NL], nb_a[NL], ng_a[NL], ng_w[NL];
     logic [15:0] base_a[NL], base_z[NL], base_w[NL];
@@ -24,7 +25,7 @@ module tb_tr_regs
     tr_regs #(.NLAYER(NL), .NLW(NLW), .PW(PW), .RAW(32)) dut (
         .clk(clk), .clr(clr), .wr_en(wr_en), .wr_addr(wr_addr), .wr_data(wr_data),
         .rd_en(rd_en), .rd_addr(rd_addr), .rd_data(rd_data), .rd_valid(rd_valid),
-        .nlayer(nlayer), .mode(mode),
+        .nlayer(nlayer), .mode(mode), .rot(rot),
         .p_a(p_a), .p_z(p_z), .p_w(p_w), .p_g_dw(p_g_dw), .p_g_da(p_g_da),
         .n_img(n_img), .n_feat(n_feat), .n_cls(n_cls), .nb_a(nb_a), .ng_a(ng_a), .ng_w(ng_w),
         .base_a(base_a), .base_z(base_z), .base_w(base_w),
@@ -53,7 +54,7 @@ module tb_tr_regs
             wr(l, 18, 32'(64));              // nrec_w
             wr(l, 28, 32'(-5 - l));          // ct_w, signed
         end
-        wr(0, 0, 32'((1 << 8) | NL));        // layer count and the mode bit in the same word
+        wr(0, 0, 32'((1 << 8) | (2'b10 << 9) | NL)); // layer count, mode bit, and per-layer rotation bits
 
         // the arrays
         for (int l = 0; l < NL; l++) begin
@@ -64,6 +65,7 @@ module tb_tr_regs
         end
         checks++; if (nlayer !== NLW'(NL)) begin fails++; $display("FAIL: layer count is %0d", nlayer); end
         checks++; if (mode !== 1'b1)       begin fails++; $display("FAIL: the mode bit did not survive the same word"); end
+        checks++; if (rot !== NL'(2'b10))  begin fails++; $display("FAIL: rotation mask is %b", rot); end
 
         // read-back through the port
         @(negedge clk); rd_en = 1'b1; rd_addr = (NLW+5)'((1 << 5) | 16);

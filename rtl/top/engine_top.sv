@@ -608,7 +608,7 @@ module engine_top
         .clk(clk), .clr(clr),
         .wr_en(tr_wr_en), .wr_addr(tr_wr_addr), .wr_data(w_data_q),
         .rd_en(1'b1), .rd_addr(tr_rd_addr), .rd_data(tr_rd_data), .rd_valid(),
-        .nlayer(h_nlayer), .mode(h_mode),
+        .nlayer(h_nlayer), .mode(h_mode), .rot(),
         .p_a(d_p_a), .p_z(d_p_z), .p_w(d_p_w), .p_g_dw(d_p_g_dw), .p_g_da(d_p_g_da),
         .n_img(d_n_img), .n_feat(d_n_feat), .n_cls(d_n_cls),
         .nb_a(d_nb_a), .ng_a(d_ng_a), .ng_w(d_ng_w),

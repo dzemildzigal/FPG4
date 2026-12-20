@@ -37,6 +37,7 @@ module tr_regs
 
     output logic [NLW:0]         nlayer,
     output logic                 mode,
+    output logic [NLAYER-1:0]    rot,
 
     output logic signed [8:0]    p_a[NLAYER], p_z[NLAYER], p_w[NLAYER], p_g_dw[NLAYER], p_g_da[NLAYER],
     output logic [15:0]          n_img[NLAYER], n_feat[NLAYER], n_cls[NLAYER],
@@ -82,7 +83,10 @@ module tr_regs
         if (clr) begin
             for (int l = 0; l < NLAYER; l++)
                 for (int f = 0; f < 32; f++) regs[l][f] <= '0;
-            seen <= '0;
+            seen  <= '0;
+            nlayer <= '0;
+            mode   <= 1'b0;
+            rot    <= '0;
         end else if (wr_en && (wr_addr[4:0] != 4'(F_NLAYER)) && (int'(wa_lay) < NLAYER)) begin
             regs[wa_lay][wr_addr[4:0]] <= wr_data;
             rd_mem[widx] <= wr_data;
@@ -90,6 +94,7 @@ module tr_regs
         end else if (wr_en && (wr_addr[4:0] == 4'(F_NLAYER))) begin
             nlayer <= NLW'(wr_data);
             mode   <= wr_data[8];
+            rot    <= wr_data[9 +: NLAYER];
         end
     end
 

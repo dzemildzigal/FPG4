@@ -45,7 +45,7 @@ module tb_stage2_l3;
     logic [14:0] dbg_addr = 0;
 
     logic tr_start = 0;
-    logic tr_rot = 0;
+    logic [NL-1:0] tr_rot = '0;
     logic [NLW:0] tr_nlayer = 3'd3;
     logic signed [8:0] p_z[NL], p_w[NL];
     logic [15:0] n_img[NL], n_feat[NL], n_cls[NL], ng_a[NL];

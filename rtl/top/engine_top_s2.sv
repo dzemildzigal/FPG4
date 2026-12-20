@@ -585,6 +585,7 @@ module engine_top_s2
 
     logic [NLW:0]  h_nlayer;
     logic          h_mode;
+    logic [NLAYER-1:0] h_rot;
 
     logic signed [8:0] d_p_a[NLAYER], d_p_z[NLAYER], d_p_w[NLAYER], d_p_g_dw[NLAYER], d_p_g_da[NLAYER];
     logic [15:0] d_n_img[NLAYER], d_n_feat[NLAYER], d_n_cls[NLAYER];
@@ -610,7 +611,7 @@ module engine_top_s2
         .clk(clk), .clr(clr),
         .wr_en(tr_wr_en), .wr_addr(tr_wr_addr), .wr_data(w_data_q),
         .rd_en(1'b1), .rd_addr(tr_rd_addr), .rd_data(tr_rd_data), .rd_valid(),
-        .nlayer(h_nlayer), .mode(h_mode),
+        .nlayer(h_nlayer), .mode(h_mode), .rot(h_rot),
         .p_a(d_p_a), .p_z(d_p_z), .p_w(d_p_w), .p_g_dw(d_p_g_dw), .p_g_da(d_p_g_da),
         .n_img(d_n_img), .n_feat(d_n_feat), .n_cls(d_n_cls),
         .nb_a(d_nb_a), .ng_a(d_ng_a), .ng_w(d_ng_w),
@@ -870,7 +871,7 @@ module engine_top_s2
 
     train_s2 #(.NLAYER(NLAYER), .NLW(NLW), .BLOCK(16), .LANES(LANES), .GW(48), .PW(PW), .RAW(RAW), .TAW(TAW),
                .ACC_DEPTH(ACC_DEPTH_L)) u_train (
-        .clk(clk), .clr(clr), .start(go), .mode(h_mode), .rec_stall(rec_stall),
+        .clk(clk), .clr(clr), .start(go), .mode(h_mode), .rot_mask(h_rot), .rec_stall(rec_stall),
         .fwd_start(sh_start), .fwd_kb(sh_kb), .fwd_n(sh_n), .fwd_m(sh_m), .fwd_wstream(sh_wstream),
         .fwd_ac_base((TAW+4)'(sh_ac_base)), .fwd_wc_base((TAW+4)'(sh_wc_base)), .fwd_p(sh_p_exp),
         .wl_start(wload_start), .wl_tiles(wload_tiles), .wl_kb(wload_kb),

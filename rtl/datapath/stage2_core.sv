@@ -64,7 +64,7 @@ module stage2_core
 
     // ------------------------------------------------------------------ training side
     input  logic                     tr_start,
-    input  logic                     tr_rot,
+    input  logic [NLAYER-1:0]        tr_rot,
     input  logic [NLW:0]             tr_nlayer,
     input  logic signed [8:0]        p_z[NLAYER], p_w[NLAYER],
     input  logic [15:0]              n_img[NLAYER], n_feat[NLAYER], n_cls[NLAYER], ng_a[NLAYER],
@@ -353,9 +353,13 @@ module stage2_core
     logic signed [ACC_W-1:0] had_x[BLOCK];
     logic had_valid_o;
     logic signed [ACC_W+3:0] had_y[BLOCK];
+    logic signed [ACC_W+3:0] had_q[BLOCK];
     hadamard16 #(.W(ACC_W), .OW(ACC_W+4)) u_had (
         .clk(clk), .clr(clr), .valid(had_valid), .x(had_x), .in_sign(HAD_SIGN_BITS), .sign_after(1'b0),
         .valid_o(had_valid_o), .y(had_y));
+    always_comb begin
+        for (int i = 0; i < BLOCK; i++) had_x[i] = as_rd_data[i];
+    end
 
     // ------------------------------------------------------------------ host dZ buffer (16 images x 16 columns)
     (* ram_style = "block" *) logic signed [39:0] hz_mem [0:255];
@@ -446,11 +450,12 @@ module stage2_core
         S_DW_NEXT, S_DW_FIN, S_DW_FIN_WAIT,
         S_WLOAD_INIT, S_WLOAD_START, S_WLOAD_RUN, S_WLOAD_TILE_DONE, S_WLOAD_DONE,
         S_DA_LOAD_INIT, S_DA_WL_READ, S_DA_WL_CAP, S_DA_LOAD_NEXT, S_DA_ENG_SETUP,
-        S_ROT_INIT, S_ROT_READ, S_ROT_SUM, S_ROT_TILE_WAIT,
+        S_ROT_INIT, S_ROT_READ, S_ROT_LAUNCH, S_ROT_HAD, S_ROT_SUM, S_ROT_TILE_WAIT,
         S_ROT_BIAS_SEND, S_ROT_BIAS_WAIT, S_ROT_NEXT, S_ROT_FIN,
         S_DONE
     } st_e;
     st_e st;
+    assign had_valid = (st == S_ROT_LAUNCH);
 
     typedef enum logic [2:0] {TM_NONE, TM_Z, TM_APREP, TM_ADW, TM_WLOAD, TM_ROT} tmode_e;
     tmode_e tc_mode_q;
@@ -487,7 +492,7 @@ module stage2_core
     logic [31:0] cur_wbase;
     logic [RAW-1:0] cur_recw_base, cur_recb_base;
     logic signed [8:0] cur_pw, cur_pz, cur_pdz, cur_pgdw, cur_pgda;
-    logic tr_rot_q;
+    logic [NLAYER-1:0] tr_rot_q;
 
     // stats tracks
     logic [5:0] a_min_q, a_max_q, z_min_q, z_max_q, w_min_q, w_max_q, nz_min_q, nz_max_q;
@@ -508,6 +513,7 @@ module stage2_core
     logic [5:0] rot_g_q, rot_img_q;
     logic [ACT_AW-1:0] rot_mask_base_q;
     logic signed [ACC_W-1:0] masked_cur;
+    logic signed [ACC_W-1:0] rot_cur, cur_val_c;
     logic signed [ACC_W-1:0] as_rd_sel;
     logic msk_sel;
     logic [3:0] dyn_idx;
@@ -644,11 +650,11 @@ module stage2_core
         tc_int_valid = (st == S_HZ_CAP) || (st == S_ROT_SUM);
         tc_int_row   = (st == S_ROT_SUM) ? rot_img_q[3:0] : hz_img_q;
         tc_int_col   = (st == S_HZ_CAP) ? hz_col_q : sum_i_q;
-        tc_int_d     = (st == S_HZ_CAP) ? ACC_W'(signed'(hz_q)) : masked_cur;
+        tc_int_d     = (st == S_HZ_CAP) ? ACC_W'(signed'(hz_q)) : cur_val_c;
     end
 
     // one shared adder feeds a rotating bias-sum shift register; after 16 steps the order is restored
-    assign sum_addend = (st == S_HZ_CAP) ? ACC_W'(signed'(hz_q)) : masked_cur;
+    assign sum_addend = (st == S_HZ_CAP) ? ACC_W'(signed'(hz_q)) : cur_val_c;
     assign sum_new_c  = bsum_q[0] + 48'(signed'(sum_addend));
     assign bsum_clr   = (st == S_Z_TILE_START) || (st == S_ROT_INIT);
     assign sum_step   = ((st == S_HZ_CAP) || (st == S_ROT_SUM)) && tc_int_ready;
@@ -658,6 +664,10 @@ module stage2_core
     assign as_rd_sel   = as_rd_data[dyn_idx];
     assign msk_sel     = act_rd_msk[dyn_idx];
     assign masked_cur  = msk_sel ? as_rd_sel : '0;
+    // The backward rotation keeps the 52-bit butterfly result through the mask; it enters the 48-bit
+    // encoder/tile path at the low 48 bits, which is exact for every value the 40-bit fit_bits container holds.
+    assign rot_cur     = act_rd_msk[sum_i_q] ? ACC_W'(signed'(had_q[sum_i_q])) : '0;
+    assign cur_val_c   = tr_rot_q[cur_lay] ? rot_cur : masked_cur;
     always_comb begin
         if (gr_src_dw) gr_src_val = GW'(as_rd_sel);
         else           gr_src_val = GW'(bsum_q[0]);
@@ -783,7 +793,7 @@ module stage2_core
             tc_mode_q <= TM_NONE;
             a_purpose_q <= AP_PREP;
             eng_ret_q <= RET_DW;
-            tr_rot_q <= 1'b0;
+            tr_rot_q <= '0;
             z_ready_q <= 1'b0;
             z_bank_q <= 1'b0;
             scale_cap_q <= 1'b0;
@@ -809,6 +819,7 @@ module stage2_core
             hz_col_q <= 4'd0; hz_img_q <= 4'd0; hz_val_q <= 40'd0;
             sum_i_q <= 4'd0;
             gr_ld_q <= 4'd0;
+            for (int i = 0; i < BLOCK; i++) had_q[i] <= '0;
             gr_base_q <= '0; gr_stride_q <= RAW'(32); gr_nrec_q <= 16'd0; gr_goff_q <= 16'd0;
             tr_nrec_w_q <= 32'd0;
             wload_tiles_q <= 32'd0; wload_beats_q <= 32'd0; wload_pbeats_q <= 32'd0;
@@ -963,6 +974,7 @@ module stage2_core
                     if (gr_ready) begin
                         if (gr_ld_q == 4'd15) begin
                             gr_ld_q <= 4'd0;
+            for (int i = 0; i < BLOCK; i++) had_q[i] <= '0;
                             st <= S_Z_BIAS_WAIT;
                         end else begin
                             gr_ld_q <= gr_ld_q + 4'd1;
@@ -1103,6 +1115,7 @@ module stage2_core
                     if (gr_ready) begin
                         if (gr_ld_q == 4'd15) begin
                             gr_ld_q <= 4'd0;
+            for (int i = 0; i < BLOCK; i++) had_q[i] <= '0;
                             if (dw_m_q == 6'd15) begin
                                 st <= S_DW_NEXT;
                             end else begin
@@ -1192,7 +1205,7 @@ module stage2_core
                 end
                 S_WLOAD_DONE: begin
                     cur_pgda <= pt_da_c;
-                    pdz_next_q <= tr_rot_q ? (pt_da_c - 9'sd2) : pt_da_c;
+                    pdz_next_q <= tr_rot_q[cur_lay] ? (pt_da_c - 9'sd2) : pt_da_c;
                     // next layer's bias record writer (bias already written, run in parallel with dA)
                     gr_base_q <= RAW'(rec_stride[cur_lay - 4'd1]);
                     gr_goff_q <= 16'd26; gr_stride_q <= RAW'(32);
@@ -1254,7 +1267,16 @@ module stage2_core
                 end
                 S_ROT_READ: begin
                     sum_i_q <= 4'd0;
-                    st <= S_ROT_SUM;
+                    st <= tr_rot_q[cur_lay] ? S_ROT_LAUNCH : S_ROT_SUM;
+                end
+                S_ROT_LAUNCH: begin
+                    st <= S_ROT_HAD;
+                end
+                S_ROT_HAD: begin
+                    if (had_valid_o) begin
+                        for (int i = 0; i < BLOCK; i++) had_q[i] <= had_y[i];
+                        st <= S_ROT_SUM;
+                    end
                 end
                 S_ROT_SUM: begin
                     if (tc_int_ready) begin
@@ -1278,6 +1300,7 @@ module stage2_core
                     if (gr_ready) begin
                         if (gr_ld_q == 4'd15) begin
                             gr_ld_q <= 4'd0;
+            for (int i = 0; i < BLOCK; i++) had_q[i] <= '0;
                             st <= S_ROT_NEXT;
                         end else begin
                             gr_ld_q <= gr_ld_q + 4'd1;

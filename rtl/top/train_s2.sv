@@ -19,6 +19,7 @@ module train_s2
     input  logic                     clr,
     input  logic                     start,
     input  logic                     mode,
+    input  logic [NLAYER-1:0]        rot_mask,
     input  logic                     rec_stall,
 
     // forward shell engine port
@@ -114,14 +115,14 @@ module train_s2
 );
 
     logic tr_start;
-    logic tr_rot;
+    logic [NLAYER-1:0] tr_rot;
     logic [NLW:0] tr_nlayer;
     logic tr_busy, tr_done;
     logic [3:0] tr_layer;
     logic [31:0] clk_q;
 
     assign tr_start  = start && mode;
-    assign tr_rot    = 1'b0;
+    assign tr_rot    = rot_mask;
     assign tr_nlayer = (NLW+1)'(NLAYER);
 
     stage2_core #(
