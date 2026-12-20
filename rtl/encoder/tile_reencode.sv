@@ -1,17 +1,15 @@
 // tile_reencode.sv
 //
-// Fabric decode-and-reencode of one forward weight tile into one tile-encoded tile (docs/rtl-plan.md 5.191.6).
+// Fabric decode-and-reencode of one 16x16 tile:
+//   input:  16 forward records (row r = 16 values of one 1-D block, each record has its own scale)
+//   output: 16 tile-encoded records with ONE shared tile scale, in row or transposed order.
 //
-// Input: 16 forward records of one 16x16 weight tile, row r = output r's 16 input values in one 1-D block, with
-// its own block scale (the forward weight view from DDR). Output: 16 tile-encoded records with one shared tile
-// scale, either in row order or transposed (dA weight operand), through the shared encoder and maximum ports.
-//
-// The module owns no encoder and no maximum unit. It drives the training-side ports of `enc_share` exactly as
-// `tile_encode` does: decode one record per clock with `decode_at_p`, hold the 256 integers in a tile buffer,
-// measure the tile maximum four values per clock, then encode 16 records with the shared `enc_block`.
-//
-// This first form encodes one record at a time (sequential) and is the proven-function baseline for the stage 2
-// throughput-parameterized version.
+// THE 256-VALUE BUFFER IS SIXTEEN 16-DEEP BANKS OF DISTRIBUTED RAM, NOT A 256x48 REGISTER ARRAY.
+// The old array held one dynamic read per output position and synthesized to 72,621 LUT.  Here bank c holds
+// column c (16 rows).  Reading a row is one read of all sixteen banks at the same address.  Reading a column is
+// sixteen sequential reads of one bank.  The banks cost about 192 LUT of distributed RAM and leave the shared
+// encoder and maximum unit as the only arithmetic.
+
 `timescale 1ns/1ps
 
 module tile_reencode
@@ -61,57 +59,175 @@ module tile_reencode
     input  logic                     amax_done_i
 );
 
-    typedef enum logic [2:0] {S_IDLE, S_IN, S_MAX, S_WAITMAX, S_ENC_START, S_ENC_WAIT, S_EMIT} state_e;
+    typedef enum logic [3:0] {
+        S_IDLE, S_IN, S_DEC, S_DEC_TAIL, S_FEED, S_WAITMAX,
+        S_ROW_ADDR, S_ROW_CAP, S_COL_ADDR, S_COL_CAP,
+        S_MAG, S_ENC_START, S_ENC_WAIT, S_EMIT
+    } state_e;
     state_e st;
 
     logic signed [8:0]        p_q;
     logic                     up_q, tr_q;
-    logic [ACC_W-1:0]         tile [0:255];
-    logic [4:0]               rec_cnt_q;
-    logic [4:0]               row_pipe_q;
+    logic [4:0]               rec_cnt_q, max_row_q;
     logic [4:0]               dec_row_q;
-    logic [8:0]               max_idx_q;
-    logic [ACC_W-1:0]         amax_q;
-    logic [3:0]               enc_rec_q;
+    logic [3:0]               enc_rec_q, col_row_q;
+    logic [1:0]               mg_step_q;
+    logic signed [ACC_W-1:0]  amax_q;
+    logic [63:0]              pay_now;
     logic [71:0]              rec_buf_q;
     logic [31:0]              tiles_q, clips_q;
     logic                     done_q;
+    logic signed [ACC_W-1:0]  vals_q[BLOCK];
+    logic signed [ACC_W-1:0]  enc_mag_q[BLOCK];
+    logic [BLOCK-1:0]         enc_sgn_q;
+    logic [71:0]              rec_q;
+    logic [4:0]               idx_q;
+    logic [3:0]               idx_p1, idx_p2;
+    logic [1:0]               tail_cnt_q;
 
-    // ---- decode one forward record per accepted clock
-    logic        dec_en;
-    logic [3:0] dec_code[BLOCK];
-    logic signed [ACC_W-1:0] dec_v[BLOCK];
-    logic        dec_valid;
+    // ------------------------------------------------------------------ decode input records, one value per clock
+    // THE OLD DECODER USED SIXTEEN 64-BIT SHIFTERS IN ONE CLOCK (10,570 LUT, 24 ns).  This decoder is one
+    // pipeline: stage one multiplies the small magnitude by the scale mantissa and forms the shift; stage two
+    // shifts the small product into 48 bits.  The held record feeds one code per clock.
+    logic                    dec_en;
+    logic [3:0]              code_now;
+    logic [3:0]              mag_lut;
+    logic [2:0]              nscale;
+    logic [9:0]              prod_c;
+    logic signed [8:0]       sh_c;
+    logic [6:0]              m_q;
+    logic signed [8:0]       sh_q;
+    logic                    sgn_q;
+    logic                    valid1, valid2;
+    logic signed [ACC_W-1:0] dec_v0;
+    logic [8:0]              t_rnd;
+    logic [47:0]             sh_res;
+
     always_comb begin
-        for (int i = 0; i < BLOCK; i++) dec_code[i] = 4'(in_rec[i*4 +: 4]);
+        code_now = 4'(rec_q[idx_q[3:0]*4 +: 4]);
+        case (code_now[2:0])
+            3'd0: mag_lut = 4'd0;
+            3'd1: mag_lut = 4'd1;
+            3'd2: mag_lut = 4'd2;
+            3'd3: mag_lut = 4'd3;
+            3'd4: mag_lut = 4'd4;
+            3'd5: mag_lut = 4'd6;
+            3'd6: mag_lut = 4'd8;
+            default: mag_lut = 4'd12;
+        endcase
+        nscale = 3'd4 + {1'b0, rec_q[65:64]};
+        prod_c = 10'(mag_lut) * 10'(nscale);
+        sh_c   = $signed({3'b0, rec_q[71:66]}) + 9'sd34 - p_q;
     end
-    decode_at_p #(.N(BLOCK), .PW(PW), .WW(8), .OW(ACC_W)) u_dec (
-        .clk(clk), .clr(clr), .en(dec_en), .P(PW'(p_q)), .ws(scale_t'(in_rec[71:64])),
-        .code(dec_code), .v(dec_v), .valid(dec_valid));
+
+    always_ff @(posedge clk) begin
+        if (clr) begin
+            valid1 <= 1'b0;
+            valid2 <= 1'b0;
+            m_q    <= 7'd0;
+            sh_q   <= 9'sd0;
+            sgn_q  <= 1'b0;
+            idx_p1 <= 4'd0;
+            idx_p2 <= 4'd0;
+            dec_v0 <= '0;
+        end else begin
+            valid1 <= dec_en;
+            if (dec_en) begin
+                m_q    <= prod_c[6:0];
+                sh_q   <= sh_c;
+                sgn_q  <= code_now[3];
+                idx_p1 <= idx_q[3:0];
+            end
+            valid2 <= valid1;
+            if (valid1) begin
+                dec_v0 <= sgn_q ? -signed'(sh_res) : signed'(sh_res);
+                idx_p2 <= idx_p1;
+            end
+        end
+    end
+
+    always_comb begin
+        t_rnd = 9'd0;
+        if (sh_q >= 9'sd0) begin
+            if (sh_q > 9'sd47) sh_res = 48'd0;
+            else               sh_res = 48'(m_q) << sh_q[5:0];
+        end else begin
+            case (-sh_q)
+                9'd1: t_rnd = (9'(m_q) + 9'd1)  >> 1;
+                9'd2: t_rnd = (9'(m_q) + 9'd2)  >> 2;
+                9'd3: t_rnd = (9'(m_q) + 9'd4)  >> 3;
+                9'd4: t_rnd = (9'(m_q) + 9'd8)  >> 4;
+                9'd5: t_rnd = (9'(m_q) + 9'd16) >> 5;
+                9'd6: t_rnd = (9'(m_q) + 9'd32) >> 6;
+                9'd7: t_rnd = (9'(m_q) + 9'd64) >> 7;
+                default: t_rnd = 9'd0;
+            endcase
+            sh_res = 48'(t_rnd);
+        end
+    end
+
+    // ------------------------------------------------------------------ the 16 column banks
+    // Bank c holds tile[row][c] at address row.  The decoder writes sixteen banks in one clock, one value per
+    // column.  A row record reads all sixteen banks at address row.  A column record reads bank c at addresses
+    // 0..15 one per two clocks (one address clock, one capture clock).
+    logic [BLOCK-1:0]         bank_we;
+    logic [3:0]               rd_addr[BLOCK];
+    logic signed [ACC_W-1:0]  bank_q[BLOCK];
+
+    always_comb begin
+        for (int c = 0; c < BLOCK; c++) begin
+            bank_we[c] = ((st == S_DEC) || (st == S_DEC_TAIL)) && valid2 && (idx_p2 == 4'(c));
+            rd_addr[c] = 4'd0;
+        end
+        if (st == S_ROW_ADDR || st == S_ROW_CAP) begin
+            for (int c = 0; c < BLOCK; c++) rd_addr[c] = enc_rec_q;
+        end else if (st == S_COL_ADDR || st == S_COL_CAP) begin
+            for (int c = 0; c < BLOCK; c++) rd_addr[c] = col_row_q;
+        end
+    end
+
+    generate
+        for (genvar c = 0; c < BLOCK; c++) begin : g_bank
+            (* ram_style = "distributed" *) logic signed [ACC_W-1:0] mem [0:15];
+            always_ff @(posedge clk) begin
+                if (bank_we[c]) mem[dec_row_q[3:0]] <= dec_v0;
+                bank_q[c] <= mem[rd_addr[c]];
+            end
+        end
+    endgenerate
 
     wire in_take = in_valid && in_ready;
     assign in_ready = (st == S_IN) && (rec_cnt_q < 5'd16);
-    assign dec_en   = in_take;
+    assign dec_en   = (st == S_DEC) && (idx_q < 5'd16);
 
-    // ---- maximum pass: four tile values per clock
+    // ------------------------------------------------------------------ maximum pass: four decoded values per clock
+    logic signed [ACC_W-1:0] feed_v[4];
     always_comb begin
-        amax_start_o = (st == S_MAX) && (max_idx_q == 9'd0);
-        amax_valid_o = (st == S_MAX);
-        amax_last_o  = (st == S_MAX) && (max_idx_q == 9'd252);
-        for (int k = 0; k < 4; k++) amax_v_o[k] = ACC_W'(tile[max_idx_q + 9'(k)]);
+        for (int k = 0; k < 4; k++) feed_v[k] = vals_q[4*int'(mg_step_q) + k];
+    end
+    assign amax_start_o = (st == S_FEED) && (mg_step_q == 2'd0) && (max_row_q == 5'd0);
+    assign amax_valid_o = (st == S_FEED);
+    assign amax_last_o  = (st == S_FEED) && (mg_step_q == 2'd3) && (max_row_q == 5'd15);
+    always_comb begin
+        for (int k = 0; k < 4; k++) amax_v_o[k] = feed_v[k];
     end
 
-    // ---- encode pass: oriented row or column at tile scale
-    logic signed [ACC_W-1:0] val_c[BLOCK];
-    logic [ACC_W-1:0]        mag_c[BLOCK];
-    logic                    sgn_c[BLOCK];
+    // ------------------------------------------------------------------ four shared magnitude units
+    logic signed [ACC_W-1:0] mag_src[4];
+    logic [ACC_W-1:0]        mag_w[4];
+    always_comb begin
+        for (int k = 0; k < 4; k++) mag_src[k] = vals_q[4*int'(mg_step_q) + k];
+    end
+    generate
+        for (genvar g = 0; g < 4; g++) begin : g_mag
+            mag48 u_mag (.v(mag_src[g]), .mag(mag_w[g]));
+        end
+    endgenerate
+
     always_comb begin
         for (int k = 0; k < BLOCK; k++) begin
-            int idx;
-            idx = tr_q ? (k * 16 + int'(enc_rec_q)) : (int'(enc_rec_q) * 16 + k);
-            val_c[k] = ACC_W'(tile[idx]);
-            sgn_c[k] = val_c[k][ACC_W-1];
-            mag_c[k] = sgn_c[k] ? ACC_W'(-val_c[k]) : ACC_W'(val_c[k]);
+            enc_v_o[k]  = signed'(enc_mag_q[k]);
+            enc_vs_o[k] = enc_sgn_q[k];
         end
     end
 
@@ -120,14 +236,7 @@ module tile_reencode
     assign enc_up_o      = up_q;
     assign enc_amax_o    = amax_q;
     assign enc_amax_ok_o = 1'b1;
-    always_comb begin
-        for (int k = 0; k < BLOCK; k++) begin
-            enc_v_o[k]  = signed'(mag_c[k]);
-            enc_vs_o[k] = sgn_c[k];
-        end
-    end
 
-    logic [63:0] pay_now;
     always_comb begin
         pay_now = 64'd0;
         for (int k = 0; k < BLOCK; k++) pay_now[k*4 +: 4] = enc_p_i[k];
@@ -148,23 +257,32 @@ module tile_reencode
             up_q       <= 1'b0;
             tr_q       <= 1'b0;
             rec_cnt_q  <= 5'd0;
-            row_pipe_q <= 5'd0;
+            rec_q      <= 72'd0;
+            idx_q      <= 5'd0;
+            tail_cnt_q <= 2'd0;
+            max_row_q  <= 5'd0;
             dec_row_q  <= 5'd0;
-            max_idx_q  <= 9'd0;
-            amax_q     <= '0;
             enc_rec_q  <= 4'd0;
+            col_row_q  <= 4'd0;
+            mg_step_q  <= 2'd0;
+            amax_q     <= '0;
             rec_buf_q  <= 72'd0;
             tiles_q    <= 32'd0;
             clips_q    <= 32'd0;
             done_q     <= 1'b0;
+            enc_sgn_q  <= '0;
+            for (int i = 0; i < BLOCK; i++) begin
+                vals_q[i]    <= '0;
+                enc_mag_q[i] <= '0;
+            end
         end else begin
             done_q <= 1'b0;
-            if (dec_valid) begin
-                for (int i = 0; i < BLOCK; i++) begin
-                    tile[{dec_row_q[3:0], 4'b0000} + i] <= ACC_W'(dec_v[i]);
-                end
-                dec_row_q <= dec_row_q + 5'd1;
+
+            // decode answer: write one bank and hold the value in vals_q
+            if (((st == S_DEC) || (st == S_DEC_TAIL)) && valid2) begin
+                vals_q[idx_p2] <= dec_v0;
             end
+
             case (st)
                 S_IDLE: begin
                     if (start) begin
@@ -172,35 +290,99 @@ module tile_reencode
                         up_q       <= up;
                         tr_q       <= transpose;
                         rec_cnt_q  <= 5'd0;
-                        row_pipe_q <= 5'd0;
+                        max_row_q  <= 5'd0;
                         dec_row_q  <= 5'd0;
-                        max_idx_q  <= 9'd0;
                         enc_rec_q  <= 4'd0;
+                        col_row_q  <= 4'd0;
+                        mg_step_q  <= 2'd0;
                         st         <= S_IN;
                     end
                 end
                 S_IN: begin
                     if (in_take) begin
-                        row_pipe_q <= rec_cnt_q;
-                        rec_cnt_q  <= rec_cnt_q + 5'd1;
-                        if (rec_cnt_q == 5'd15) st <= S_MAX;
+                        rec_q     <= in_rec;
+                        rec_cnt_q <= rec_cnt_q + 5'd1;
+                        idx_q     <= 5'd0;
+                        st        <= S_DEC;
                     end
                 end
-                S_MAX: begin
-                    if (max_idx_q == 9'd252) begin
-                        st <= S_WAITMAX;
+                S_DEC: begin
+                    if (idx_q == 5'd15) begin
+                        idx_q      <= 5'd16;
+                        tail_cnt_q <= 2'd0;
+                        st         <= S_DEC_TAIL;
                     end else begin
-                        max_idx_q <= max_idx_q + 9'd4;
+                        idx_q <= idx_q + 5'd1;
+                    end
+                end
+                S_DEC_TAIL: begin
+                    if (tail_cnt_q == 2'd1) begin
+                        dec_row_q <= dec_row_q + 5'd1;
+                        mg_step_q <= 2'd0;
+                        st        <= S_FEED;
+                    end else begin
+                        tail_cnt_q <= tail_cnt_q + 2'd1;
+                    end
+                end
+                S_FEED: begin
+                    if (mg_step_q == 2'd3) begin
+                        mg_step_q <= 2'd0;
+                        if (max_row_q == 5'd15) begin
+                            st <= S_WAITMAX;
+                        end else begin
+                            max_row_q <= max_row_q + 5'd1;
+                            st        <= S_IN;
+                        end
+                    end else begin
+                        mg_step_q <= mg_step_q + 2'd1;
                     end
                 end
                 S_WAITMAX: begin
                     if (amax_done_i) begin
                         amax_q     <= ACC_W'(amax_mag_i);
                         enc_rec_q  <= 4'd0;
-                        st         <= S_ENC_START;
+                        col_row_q  <= 4'd0;
+                        mg_step_q  <= 2'd0;
+                        st         <= tr_q ? S_COL_ADDR : S_ROW_ADDR;
                     end
                 end
-                S_ENC_START: st <= S_ENC_WAIT;
+                S_ROW_ADDR: begin
+                    st <= S_ROW_CAP;
+                end
+                S_ROW_CAP: begin
+                    for (int i = 0; i < BLOCK; i++) vals_q[i] <= bank_q[i];
+                    mg_step_q <= 2'd0;
+                    st        <= S_MAG;
+                end
+                S_COL_ADDR: begin
+                    st <= S_COL_CAP;
+                end
+                S_COL_CAP: begin
+                    vals_q[col_row_q] <= bank_q[enc_rec_q];
+                    if (col_row_q == 4'd15) begin
+                        col_row_q <= 4'd0;
+                        mg_step_q <= 2'd0;
+                        st        <= S_MAG;
+                    end else begin
+                        col_row_q <= col_row_q + 4'd1;
+                        st        <= S_COL_ADDR;
+                    end
+                end
+                S_MAG: begin
+                    for (int i = 0; i < BLOCK - 4; i++) enc_mag_q[i] <= enc_mag_q[i + 4];
+                    for (int i = 0; i < 4; i++) enc_mag_q[BLOCK - 4 + i] <= signed'(mag_w[i]);
+                    for (int i = 0; i < BLOCK - 4; i++) enc_sgn_q[i] <= enc_sgn_q[i + 4];
+                    for (int i = 0; i < 4; i++) enc_sgn_q[BLOCK - 4 + i] <= mag_src[i][ACC_W-1];
+                    if (mg_step_q == 2'd3) begin
+                        mg_step_q <= 2'd0;
+                        st        <= S_ENC_START;
+                    end else begin
+                        mg_step_q <= mg_step_q + 2'd1;
+                    end
+                end
+                S_ENC_START: begin
+                    st <= S_ENC_WAIT;
+                end
                 S_ENC_WAIT: begin
                     if (enc_done_i) begin
                         rec_buf_q <= {enc_scale_i, pay_now};
@@ -216,7 +398,9 @@ module tile_reencode
                             st      <= S_IDLE;
                         end else begin
                             enc_rec_q <= enc_rec_q + 4'd1;
-                            st        <= S_ENC_START;
+                            col_row_q <= 4'd0;
+                            mg_step_q <= 2'd0;
+                            st        <= tr_q ? S_COL_ADDR : S_ROW_ADDR;
                         end
                     end
                 end
