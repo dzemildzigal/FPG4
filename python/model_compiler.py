@@ -45,6 +45,7 @@ import numpy as np
 
 import block_gemm
 import fixp_train as F
+import fixp_softmax as FS
 
 FMT = "UE6M2"
 SUPPORTED_LANES = (4, 8, 16, 32, 64)
@@ -589,6 +590,246 @@ def compile_model(store: ModelStore, target: Target | None = None) -> CompiledMo
     return CompiledModel(store=store, target=target, layers=layers, weights=bytes(blob),
                          descriptors=descriptors, biases=biases, memory=memory)
 
+
+
+# ============================================================================================================================
+# STAGE-2 TRAINING PLAN
+# ============================================================================================================================
+# The stage-2 core consumes the activations and the top dZ from the host and walks the backward pass from the top layer
+# down.  A compiled training plan gives the host the descriptor fields, the three-port weight stream for every layer that
+# the backward pass reloads (layers 1..L-1), and the DDR record layout.  Layer 0 has no weight reload: the backward pass
+# stops after its dW/db records and never needs its weights to propagate dA to the input.
+#
+# Training widths are padded to a multiple of 16 (the stage-2 tile is 16x16), not to LANES.  The descriptor field IDs are
+# the tr_regs fields used by board/stage2_run.py.
+
+TRAINING_FIELD_IDS = {
+    "p_a": 2, "p_z": 3, "p_w": 4, "p_gdw": 5, "p_gda": 6,
+    "n_img": 7, "n_feat": 8, "n_cls": 9,
+    "n_ba": 10, "n_ga": 11, "n_gw": 12,
+    "base_a": 13, "base_z": 14, "base_w": 15,
+    "rec_base": 16, "rec_stride": 17,
+    "n_rec_w": 18, "n_rec_a": 19,
+}
+TRAINING_RECORD_SLOT_WORDS = 32
+TRAINING_DW_GOFF = 20
+TRAINING_BIAS_GOFF = 26
+TRAINING_REC_ALIGN = 4096       # start every layer's record region on a 4K-word boundary (matches the board fixture)
+
+
+@dataclass(frozen=True)
+class TrainingTarget:
+    batch: int = 16
+    max_layers: int = 3
+    act_depth: int = 2048          # stage-2 activation store depth in blocks
+    rec_align: int = TRAINING_REC_ALIGN
+
+    def validate(self) -> None:
+        if not (1 <= self.batch <= 255):
+            raise CompileError(f"training batch={self.batch} must be 1..255")
+        if not (1 <= self.max_layers <= 8):
+            raise CompileError(f"training max_layers={self.max_layers} is outside 1..8")
+        if self.act_depth <= 0:
+            raise CompileError(f"act_depth={self.act_depth} must be positive")
+        if self.rec_align <= 0:
+            raise CompileError(f"rec_align={self.rec_align} must be positive")
+
+
+@dataclass
+class TrainingLayer:
+    index: int
+    K: int
+    N: int
+    N_train: int
+    kb: int
+    out_blocks: int
+    tiles: int
+    nrec_w: int
+    nrec_b: int
+    ng: int
+    base_a: int
+    weight_base: int
+    weight_bytes: int
+    wc_train: np.ndarray
+    ws_train: np.ndarray
+    p_w: int
+    p_z: int
+    rec_base: int
+    rec_stride: int
+    fields: dict[str, int]
+
+
+@dataclass
+class TrainingPlan:
+    store: ModelStore
+    target: TrainingTarget
+    layers: list[TrainingLayer]
+    weights: bytes
+    record_words: int
+    activation_blocks: int
+    activation_base: int
+
+    def descriptor_fields(self, layer: int, physical_weight_base: int = 0) -> list[tuple[int, int]]:
+        """Return (register field address offset, value) pairs for one layer.
+
+        physical_weight_base is the DDR byte address of the weight blob; the compiler adds the layer's relative
+        weight_base and splits the result into base_z/base_w.
+        """
+        cl = self.layers[layer]
+        f = dict(cl.fields)
+        if layer > 0:
+            waddr = int(physical_weight_base) + cl.weight_base
+        else:
+            waddr = int(physical_weight_base)   # unused by layer 0, kept deterministic
+        if not (0 <= waddr < (1 << 32)):
+            raise CompileError(f"layer {layer}: physical weight address {waddr} does not fit 32 bits")
+        f["base_z"] = waddr & 0xFFFF
+        f["base_w"] = (waddr >> 16) & 0xFFFF
+        return [(TRAINING_FIELD_IDS[name], f[name]) for name in TRAINING_FIELD_IDS]
+
+    def manifest(self) -> dict:
+        return {
+            "target": {
+                "batch": self.target.batch,
+                "max_layers": self.target.max_layers,
+                "act_depth": self.target.act_depth,
+                "rec_align": self.target.rec_align,
+            },
+            "weight_bytes": len(self.weights),
+            "record_words": self.record_words,
+            "activation_blocks": self.activation_blocks,
+            "activation_base": self.activation_base,
+            "layers": [
+                {
+                    "index": l.index, "K": l.K, "N": l.N, "N_train": l.N_train,
+                    "kb": l.kb, "out_blocks": l.out_blocks, "tiles": l.tiles,
+                    "nrec_w": l.nrec_w, "nrec_b": l.nrec_b, "ng": l.ng,
+                    "base_a": l.base_a, "weight_base": l.weight_base, "weight_bytes": l.weight_bytes,
+                    "p_w": l.p_w, "p_z": l.p_z, "rec_base": l.rec_base, "rec_stride": l.rec_stride,
+                    "fields": l.fields,
+                }
+                for l in self.layers
+            ],
+        }
+
+
+def _pack_training_weights(lay: Layer, N_train: int) -> tuple[bytes, np.ndarray, np.ndarray]:
+    cl = CompiledLayer(
+        index=0, layer=lay, N_desc=N_train, N_weight=N_train, kb=lay.K // 16,
+        out_blocks=N_train // 16, tiles=(lay.K // 16) * (N_train // 16), groups=0, port_bytes=0,
+        weight_base=0, weight_bytes=0, ac_base=0, enc_base=0, bias_base=0, stride=0,
+        desc_words=(0, 0, 0, 0), bias_words=[], wc_pad=np.zeros((lay.K, N_train), dtype=np.int64),
+        ws_pad=np.zeros((lay.K // 16, N_train), dtype=np.int64), b_pad=np.zeros(N_train, dtype=np.int64))
+    cl.wc_pad[:, :lay.N] = lay.wc
+    cl.ws_pad[:, :lay.N] = lay.ws
+    if N_train > lay.N:
+        cl.ws_pad[:, lay.N:] = lay.ws[:, -1:]
+    cl.port_bytes = 48 * cl.tiles
+    cl.weight_bytes = 3 * cl.port_bytes
+    return _pack_layer_weights(cl), cl.wc_pad, cl.ws_pad
+
+
+def compile_training_plan(store: ModelStore, target: TrainingTarget | None = None) -> TrainingPlan:
+    """Validate and compile a store into stage-2 training descriptors, weight stream and record map."""
+    target = target or TrainingTarget()
+    target.validate()
+    store.validate()
+    L = len(store.layers)
+    if L > target.max_layers:
+        raise CompileError(f"model has {L} layers but the training build holds max_layers={target.max_layers}")
+    if L < 1:
+        raise CompileError("model has no layers")
+    for i in range(L - 1):
+        if store.layers[i].N != store.layers[i + 1].K:
+            raise CompileError("layer chain mismatch")
+
+    # Activation layout: all images of one layer occupy ng blocks each, image-major, layer by layer.
+    base_a = []
+    act_used = 0
+    for i, lay in enumerate(store.layers):
+        ng = lay.K // 16
+        blocks = target.batch * ng
+        base_a.append(act_used)
+        act_used += blocks
+    if act_used > target.act_depth:
+        raise CompileError(f"training activations need {act_used} blocks, exceeding act_depth={target.act_depth}")
+
+    # Training width padding per layer (16-wide stage-2 tiles).
+    n_train = [((lay.N + 15) // 16) * 16 for lay in store.layers]
+    n_train[-1] = max(16, n_train[-1])
+
+    # Weight stream: layers L-1 down to 1, matching the board fixture order.
+    blob = bytearray()
+    weight_base = [0] * L
+    weight_bytes = [0] * L
+    trained_pads = [None] * L
+    for l in range(L - 1, 0, -1):
+        lay = store.layers[l]
+        wb, wcp, wsp = _pack_training_weights(lay, n_train[l])
+        weight_base[l] = len(blob)
+        weight_bytes[l] = len(wb)
+        blob += wb
+        trained_pads[l] = (wcp, wsp)
+
+    # Record layout: layers L-1 down to 0, dW region then bias region, next layer on a 4K-word boundary.
+    rec_base = [0] * L
+    rec_stride = [0] * L
+    cur = 0
+    for l in range(L - 1, -1, -1):
+        lay = store.layers[l]
+        kb = lay.K // 16
+        outb = n_train[l] // 16
+        tiles = kb * outb
+        nrec_w = tiles * 16
+        nrec_b = outb
+        rec_base[l] = cur
+        cur += nrec_w * TRAINING_RECORD_SLOT_WORDS
+        rec_stride[l] = cur
+        cur += nrec_b * TRAINING_RECORD_SLOT_WORDS
+        if cur > (1 << 31):
+            raise CompileError("record layout exceeds 32-bit word offsets")
+        cur = ((cur + target.rec_align - 1) // target.rec_align) * target.rec_align
+    record_words = cur
+
+    layers: list[TrainingLayer] = []
+    for l, lay in enumerate(store.layers):
+        kb = lay.K // 16
+        outb = n_train[l] // 16
+        tiles = kb * outb
+        nrec_w = tiles * 16
+        nrec_b = outb
+        ng = kb
+        # p_w is the decoded weight point (ADR/contract); p_z is the softmax dZ point and is only read on the top
+        # layer.  The other point fields are fixed zero in the current stage-2 core.
+        p_w = 0 if l == 0 else int(F.decode_point(lay.ws, FMT))
+        p_z = (int(F.fields_of(FMT)[2]) - int(FS.Q)) if l == L - 1 else 0
+        fields = {
+            "p_a": 0, "p_z": p_z, "p_w": p_w, "p_gdw": 0, "p_gda": 0,
+            "n_img": target.batch, "n_feat": lay.K, "n_cls": n_train[l],
+            "n_ba": tiles if l > 0 else 0, "n_ga": ng, "n_gw": ng,
+            "base_a": base_a[l], "base_z": 0, "base_w": 0,
+            "rec_base": rec_base[l], "rec_stride": rec_stride[l],
+            "n_rec_w": nrec_w, "n_rec_a": 0,
+        }
+        # Field width checks from tr_regs / stage2_core.
+        if not (-256 <= p_w <= 255) or not (-256 <= p_z <= 255):
+            raise CompileError(f"layer {l}: training point field does not fit signed 9 bits")
+        if not (0 <= base_a[l] <= 0xFFFF):
+            raise CompileError(f"layer {l}: base_a={base_a[l]} does not fit 16 bits")
+        if not (0 <= tiles <= 0xFFFF) or not (0 <= nrec_w <= 0xFFFF):
+            raise CompileError(f"layer {l}: tile/record count does not fit 16 bits")
+        if not (0 <= lay.K <= 0xFFFF) or not (0 <= n_train[l] <= 0xFFFF):
+            raise CompileError(f"layer {l}: feature/class count does not fit 16 bits")
+        wcp, wsp = trained_pads[l] if l > 0 else (None, None)
+        layers.append(TrainingLayer(
+            index=l, K=lay.K, N=lay.N, N_train=n_train[l], kb=kb, out_blocks=outb, tiles=tiles,
+            nrec_w=nrec_w, nrec_b=nrec_b, ng=ng, base_a=base_a[l], weight_base=weight_base[l],
+            weight_bytes=weight_bytes[l], wc_train=wcp if wcp is not None else np.zeros((0, 0), dtype=np.int64),
+            ws_train=wsp if wsp is not None else np.zeros((0, 0), dtype=np.int64),
+            p_w=p_w, p_z=p_z, rec_base=rec_base[l], rec_stride=rec_stride[l], fields=fields))
+
+    return TrainingPlan(store=store, target=target, layers=layers, weights=bytes(blob),
+                        record_words=record_words, activation_blocks=act_used, activation_base=0)
 
 def compile_store(path: str | pathlib.Path, target: Target | None = None) -> CompiledModel:
     path = pathlib.Path(path)

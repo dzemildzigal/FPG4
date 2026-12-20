@@ -227,6 +227,83 @@ def expect_error(name, fn):
     print(f"FAIL {name}: expected CompileError")
 
 
+
+def fixture_training_store():
+    """Rebuild the random weights of python/stage2_vectors3.py (seed 4321, 784-64-64-16) as a compiler store."""
+    rng = np.random.default_rng(4321)
+    N = 16
+    n_feat = [784, 64, 64]
+    n_cls = [64, 64, 16]
+    _A = [rng.integers(-8, 9, size=(N, n_feat[l]), dtype=np.int64) for l in range(3)]
+    W = [None,
+         rng.integers(-8, 9, size=(n_feat[1], n_cls[1]), dtype=np.int64),
+         rng.integers(-8, 9, size=(n_feat[2], n_cls[2]), dtype=np.int64)]
+    wc1, ws1, _ = F.encode_blocks_t(W[1], 40, "nearest")
+    wc2, ws2, _ = F.encode_blocks_t(W[2], 40, "nearest")
+    wc0 = np.zeros((784, 64), dtype=np.int64)
+    ws0 = np.full((49, 64), 80, dtype=np.int64)
+    layers = [
+        MC.Layer.from_arrays(wc0, ws0, np.zeros(64, dtype=np.int64), 40),
+        MC.Layer.from_arrays(wc1, ws1, np.zeros(64, dtype=np.int64), 40),
+        MC.Layer.from_arrays(wc2, ws2, np.zeros(16, dtype=np.int64), 40),
+    ]
+    return MC.ModelStore(layers=layers)
+
+
+def test_training_plan():
+    store = fixture_training_store()
+    plan = MC.compile_training_plan(store, MC.TrainingTarget(batch=16, max_layers=3))
+    # Fixture tuple bytes from rtl/tb/vec_stage2_3l.txt: tuples are 3-port beat triples, 24 for layer 2 then 96 for layer 1.
+    lines = (ROOT / "rtl/tb/vec_stage2_3l.txt").read_text().splitlines()
+    nt = int(lines[0].split()[0])
+    pos = 1 + 912 + 128
+    tuples = []
+    for _ in range(nt):
+        f = lines[pos].split(); pos += 1
+        tuples.append(tuple(int(x, 16) for x in f))
+
+    def pack_tuples(ts):
+        out = bytearray()
+        for p in range(3):
+            for t in ts:
+                out += int(t[p]).to_bytes(8, "little")
+        return bytes(out)
+
+    expected_w = pack_tuples(tuples[:24]) + pack_tuples(tuples[24:])
+    chk("training weight bytes", plan.weights == expected_w, f"{len(plan.weights)} vs {len(expected_w)}")
+    chk("training geometry", [(l.base_a, l.tiles, l.nrec_w, l.nrec_b, l.weight_base, l.weight_bytes) for l in plan.layers] ==
+        [(0, 196, 3136, 4, 0, 0), (784, 16, 256, 4, 576, 2304), (848, 4, 64, 1, 0, 576)])
+    chk("training points", [l.p_w for l in plan.layers] == [0, 7, 7] and [l.p_z for l in plan.layers] == [0, 0, 38])
+    chk("training record map", [l.rec_base for l in plan.layers] == [16384, 4096, 0] and
+        [l.rec_stride for l in plan.layers] == [116736, 12288, 2048])
+    chk("training record words", plan.record_words == 118784 and plan.activation_blocks == 912)
+    # The field list the board driver writes, with the physical weight base applied.
+    wphys = 0x1585A000
+    f0 = dict(plan.descriptor_fields(0, wphys))
+    f1 = dict(plan.descriptor_fields(1, wphys))
+    f2 = dict(plan.descriptor_fields(2, wphys))
+    chk("training fields layer0", f0[MC.TRAINING_FIELD_IDS["n_feat"]] == 784 and
+        f0[MC.TRAINING_FIELD_IDS["rec_base"]] == 16384 and f0[MC.TRAINING_FIELD_IDS["rec_stride"]] == 116736)
+    chk("training fields layer1", f1[MC.TRAINING_FIELD_IDS["base_a"]] == 784 and
+        f1[MC.TRAINING_FIELD_IDS["n_ba"]] == 16 and
+        (f1[MC.TRAINING_FIELD_IDS["base_z"]] | (f1[MC.TRAINING_FIELD_IDS["base_w"]] << 16)) == wphys + 576)
+    chk("training fields layer2", f2[MC.TRAINING_FIELD_IDS["p_z"]] == 38 and
+        f2[MC.TRAINING_FIELD_IDS["p_w"]] == 7 and
+        f2[MC.TRAINING_FIELD_IDS["rec_stride"]] == 2048 and
+        (f2[MC.TRAINING_FIELD_IDS["base_z"]] | (f2[MC.TRAINING_FIELD_IDS["base_w"]] << 16)) == wphys)
+    chk("training manifest", plan.manifest()["activation_blocks"] == 912 and
+        plan.manifest()["record_words"] == 118784)
+    # The last layer's training width pads its raw width 10 to 16 and copies the edge scale.
+    golden = golden_store()
+    gp = MC.compile_training_plan(MC.ModelStore(layers=golden.layers), MC.TrainingTarget(batch=16))
+    chk("training pad last", gp.layers[-1].N_train == 16 and gp.layers[-1].tiles == 4 and
+        gp.layers[-1].nrec_w == 64)
+    # Limits.
+    expect_error("training layers", lambda: MC.compile_training_plan(store, MC.TrainingTarget(batch=16, max_layers=2)))
+    expect_error("training act depth", lambda: MC.compile_training_plan(store, MC.TrainingTarget(batch=16, act_depth=911)))
+    expect_error("training batch zero", lambda: MC.compile_training_plan(store, MC.TrainingTarget(batch=0)))
+    expect_error("training wbase 32", lambda: plan.descriptor_fields(1, 0xFFFFFFFF))
+
 def test_limits():
     ok = synthetic_store([(32, 16), (16, 16), (16, 5)])
     expect_error("four layers", lambda: MC.compile_model(synthetic_store(
@@ -266,6 +343,7 @@ if __name__ == "__main__":
     test_synthetic()
     test_npz_roundtrip()
     test_flat_roundtrip()
+    test_training_plan()
     test_limits()
     if FAILS == 0:
         print(f"MODEL COMPILER PASS: {CHECKS} checks, 0 failures")
