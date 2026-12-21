@@ -44,6 +44,7 @@
 // the clock enable instead of forty-eight gates on the data) and it is what the reference model does.
 `timescale 1ns/1ps
 
+(* shreg_extract = "no" *)
 module lane
   import fpg4_pkg::*;
 #(
@@ -64,6 +65,7 @@ module lane
     // sequencer to stop firing for six clocks after every output element.
     input  logic                    in_last,
     input  payload_t                ia[BLOCK],  // the sixteen payloads of the block of A
+    input  logic [3:0]              ea[BLOCK],  // shared activation encode for the product pairs
     input  payload_t                iw[BLOCK],  // the sixteen payloads of the block of B
     input  scale_t                  sc_w,       // the block scale code of B
     // Shared activation-scale fields, decoded once in lane_array because every lane sees the same sc_a.
@@ -92,6 +94,7 @@ module lane
     // one load per lane and keeps the table lookup local. The extra stage adds one clock of latency and
     // the valid and the last marker cross it with the data.
     payload_t                 r0_ia[BLOCK];
+    logic [3:0]               r0_ea[BLOCK];
     payload_t                 r0_iw[BLOCK];
     scale_t                   r0_sc_w;
     logic [3:0]               r0_na;
@@ -106,6 +109,7 @@ module lane
                 r0_l <= in_valid & in_last;
                 for (int i = 0; i < BLOCK; i++) begin
                     r0_ia[i] <= ia[i];
+                    r0_ea[i] <= ea[i];
                     r0_iw[i] <= iw[i];
                 end
                 r0_sc_w   <= sc_w;
@@ -122,7 +126,10 @@ module lane
             end
             // lane_array registers the activation block and its shared scale fields once per four lanes.
             always_comb begin
-                for (int i = 0; i < BLOCK; i++) r0_ia[i] = ia[i];
+                for (int i = 0; i < BLOCK; i++) begin
+                    r0_ia[i] = ia[i];
+                    r0_ea[i] = ea[i];
+                end
                 r0_na     = na_i;
                 r0_sa_nan = sa_nan_i;
                 r0_p27_ea = p27_ea;
@@ -135,7 +142,7 @@ module lane
     // count of the negatives is added once at the bottom of the tree instead of sixteen times as a carry.
     logic [7:0]        m0[BLOCK];
     logic [BLOCK-1:0]  rep0;
-    payload_carry16 u_mul (.a(r0_ia), .b(r0_iw), .m(m0), .rep_o(rep0), .negcnt());
+    payload_carry16 u_mul (.a(r0_ia), .b(r0_iw), .ea(r0_ea), .m(m0), .rep_o(rep0), .negcnt());
 
     // A's scale is shared by every lane and already decoded in lane_array. B's exponent, significand and
     // NaN flag stay local because every lane has its own B scale.
@@ -161,9 +168,10 @@ module lane
     // ---------------------------------------------------------------- R1: after the products
     logic [7:0]        r1_m[BLOCK];
     logic [BLOCK-1:0]  r1_rep;
-    logic signed [10:0] r1_sf;
-    logic [3:0] r1_na, r1_nw;
-    logic       r1_nan;
+    (* shreg_extract = "no" *) logic signed [10:0] r1_sf;
+    logic [3:0] r1_na;
+    (* shreg_extract = "no" *) logic [3:0] r1_nw;
+    (* shreg_extract = "no" *) logic r1_nan;
     logic       r1_v = 1'b0;     // a flip flop powers up at zero on the FPGA, a simulation needs it written
     logic       r1_l = 1'b0;     // the marker of the last block of the element, travelling with the data
 
@@ -182,18 +190,20 @@ module lane
     // The complement of a negative product enters the adder as an inverted magnitude and the count of
     // negatives carries the +1. Writing the inversion here, on the adder inputs, lets the LUT that builds
     // the sum absorb the sign XOR instead of paying a second LUT per product bit.
-    function automatic logic signed [10:0] q_ext(input logic [7:0] m, input logic rep);
+    function automatic logic signed [9:0] q_ext(input logic [7:0] m, input logic rep);
         logic signed [8:0] q;
         q = rep ? $signed({1'b1, ~m}) : $signed({1'b0, m});
-        q_ext = {{2{q[8]}}, q};
+        q_ext = {{1{q[8]}}, q};
     endfunction
     logic signed [9:0] s1a[8];
     for (genvar i = 0; i < 8; i++) begin : g_l1
         assign s1a[i] = q_ext(r1_m[2*i],   r1_rep[2*i])
-                      + q_ext(r1_m[2*i+1], r1_rep[2*i+1])
-                      + $signed(10'(r1_rep[2*i]))
-                      + $signed(10'(r1_rep[2*i+1]));
+                      + q_ext(r1_m[2*i+1], r1_rep[2*i+1]);
     end
+    // The +1 of every negated product is collected once here instead of inside each pair adder.
+    // Adding two correction bits in every level-one cell cost extra LUTs in the pair adders.
+    logic [4:0] negc1;
+    assign negc1 = 5'($countones(r1_rep));
 
     // ---------------------------------------------------------------- R1b: the middle of the tree
     // The tree is now two stages, so the lane gains one clock of latency and its block-sum path is halved.
@@ -202,14 +212,17 @@ module lane
     // exponent one cycle early, so the align used the wrong E. The vector gate showed it at the first block
     // whose answer is not zero.
     logic signed [9:0] r1b_s[8] = '{default: '0};
-    logic signed [10:0] r1b_sf = '0;
-    logic [3:0]     r1b_na = '0, r1b_nw = '0;
-    logic           r1b_nan = 1'b0;
+    logic [4:0]     r1b_cnt = '0;
+    (* shreg_extract = "no" *) logic signed [10:0] r1b_sf = '0;
+    logic [3:0]     r1b_na = '0;
+    (* shreg_extract = "no" *) logic [3:0] r1b_nw = '0;
+    (* shreg_extract = "no" *) logic r1b_nan = 1'b0;
     logic           r1b_v = 1'b0;
     logic           r1b_l = 1'b0;
 
     always_ff @(posedge clk) begin : reg1b
         for (int i = 0; i < 8; i++) r1b_s[i] <= s1a[i];
+        r1b_cnt <= negc1;
         r1b_l <= r1_l;
         r1b_sf  <= r1_sf;
         if (!SHARE_CTL) r1b_na <= r1_na;
@@ -224,13 +237,15 @@ module lane
     for (genvar i = 0; i < 8; i++) begin : g_sx
         assign sx[i] = {{3{r1b_s[i][9]}}, r1b_s[i]};
     end
-    assign s1 = sx[0] + sx[1] + sx[2] + sx[3] + sx[4] + sx[5] + sx[6] + sx[7];
+    assign s1 = sx[0] + sx[1] + sx[2] + sx[3] + sx[4] + sx[5] + sx[6] + sx[7]
+              + $signed({8'd0, r1b_cnt});
 
     // ---------------------------------------------------------------- R2: after the block sum
     s_t         r2_s;
-    logic signed [10:0] r2_sf;
-    logic [3:0] r2_na, r2_nw;
-    logic       r2_nan;
+    (* shreg_extract = "no" *) logic signed [10:0] r2_sf;
+    logic [3:0] r2_na;
+    (* shreg_extract = "no" *) logic [3:0] r2_nw;
+    (* shreg_extract = "no" *) logic r2_nan;
     logic       r2_v = 1'b0;
     logic       r2_l = 1'b0;
 
@@ -260,8 +275,8 @@ module lane
     logic signed [T2W-1:0] r3_t;
     logic signed [TERM_W-1:0] r3_t_ext;
     assign r3_t_ext = r3_t;
-    logic signed [10:0]       r3_sf;
-    logic                     r3_nan;
+    (* shreg_extract = "no" *) logic signed [10:0] r3_sf;
+    (* shreg_extract = "no" *) logic r3_nan;
     logic                     r3_v = 1'b0;
     logic                     r3_l = 1'b0;
 
@@ -282,7 +297,7 @@ module lane
     // ---------------------------------------------------------------- R4: after the alignment
     logic signed [ACC_W-1:0] r4_a;
     logic                    r4_ovf;
-    logic                    r4_nan;
+    (* shreg_extract = "no" *) logic r4_nan;
     logic                    r4_v = 1'b0;
     logic                    r4_l = 1'b0;
 

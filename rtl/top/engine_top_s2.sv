@@ -90,6 +90,27 @@ module engine_top_s2
     input  logic        m_axi_rec_bvalid,
     output logic        m_axi_rec_bready,
 
+    // ---- the second record write master: AXI4 write-only to DDR, the second 64-bit HP write port
+    output logic [31:0] m_axi_rec2_awaddr,
+    output logic [7:0]  m_axi_rec2_awlen,
+    output logic [2:0]  m_axi_rec2_awsize,
+    output logic [1:0]  m_axi_rec2_awburst,
+    output logic        m_axi_rec2_awlock,
+    output logic [3:0]  m_axi_rec2_awcache,
+    output logic [2:0]  m_axi_rec2_awprot,
+    output logic [3:0]  m_axi_rec2_awqos,
+    output logic [3:0]  m_axi_rec2_awregion,
+    output logic        m_axi_rec2_awvalid,
+    input  logic        m_axi_rec2_awready,
+    output logic [63:0] m_axi_rec2_wdata,
+    output logic [7:0]  m_axi_rec2_wstrb,
+    output logic        m_axi_rec2_wlast,
+    output logic        m_axi_rec2_wvalid,
+    input  logic        m_axi_rec2_wready,
+    input  logic [1:0]  m_axi_rec2_bresp,
+    input  logic        m_axi_rec2_bvalid,
+    output logic        m_axi_rec2_bready,
+
     // ---- the weight read master: AXI4 read from DDR (docs/rtl-plan.md 5.191.5)
     output logic [31:0] m_axi_w_araddr,
     output logic [7:0]  m_axi_w_arlen,
@@ -173,6 +194,20 @@ module engine_top_s2
     logic        eng_req;
     logic [AW-1:0] eng_addr;
     logic signed [ACC_W-1:0] o_data[LANES];
+    logic signed [ACC_W:0]   o_sum[LANES];
+    logic                    o_relu;
+    logic signed [ACC_W:0]   out_sum_eff[LANES];
+    logic [1:0]              out_block;
+    logic                    out_relu_eff;
+    generate
+        if (LANES == 64) begin : g_out_raw
+            always_comb for (int k = 0; k < LANES; k++) out_sum_eff[k] = o_sum[k];
+            assign out_relu_eff = o_relu;
+        end else begin : g_out_act
+            always_comb for (int k = 0; k < LANES; k++) out_sum_eff[k] = {o_data[k][ACC_W-1], o_data[k]};
+            assign out_relu_eff = 1'b0;
+        end
+    endgenerate
 
     logic        s_ready;
     logic [31:0] words_loaded;
@@ -307,6 +342,9 @@ module engine_top_s2
     scale_t                   sh_enc_scale;
     logic                     sh_max_start, sh_max_valid, sh_max_last, sh_max_clr, sh_amax_done;
     logic signed [ACC_W-1:0]  sh_max_v[4];
+    logic                     x_enc_done_w, x_enc_clip_w;
+    payload_t                 x_enc_p_w[BLOCK];
+    scale_t                   x_enc_scale_w;
     logic                     wload_start;
     logic                     wm_done, wm_tuple;
     logic                     wl_load_active;
@@ -511,12 +549,29 @@ module engine_top_s2
     logic                    sh_ser_valid;
     logic [7:0]              sh_ser_idx;
     logic signed [ACC_W-1:0] sh_ser_data[4];
+    // Register the stream start and its descriptor fields once. The descriptor RAM read is
+    // combinational and the counter update logic behind it was the worst timing path.
+    logic                    ro_start_q;
+    logic [15:0]             ro_img_n_q;
+    logic [AW-1:0]           ro_acc_words_q;
+    logic [AW-1:0]           ro_base_q;
+    logic                    ro_tlast_q;
+    always_ff @(posedge clk) begin
+        if (clr) ro_start_q <= 1'b0;
+        else     ro_start_q <= ro_start;
+        ro_img_n_q     <= model_en_eff ? (e_wstream ? img_n : 16'd1) : img_n;
+        ro_acc_words_q <= e_acc_words;
+        ro_base_q      <= model_en_eff ? eng_base : {AW{1'b0}};
+        ro_tlast_q     <= ro_tlast;
+    end
     out_stream #(.AW(AW), .LANES(LANES)) u_out (
         .clk(clk), .clr(clr),
-        .start(ro_start), .img_n(model_en_eff ? (e_wstream ? img_n : 16'd1) : img_n), .acc_words(e_acc_words), .ends_packet(ro_tlast),
-        .base(model_en_eff ? eng_base : {AW{1'b0}}),
+        .start(ro_start_q), .img_n(ro_img_n_q), .acc_words(ro_acc_words_q), .ends_packet(ro_tlast_q),
+        .base(ro_base_q),
         .stall(enc_hold), .stalls(ro_stalls),
-        .o_req(ro_req), .o_addr(ro_addr), .o_addr_in(ro_addr_in), .o_valid(o_valid), .o_data(o_data),
+        .o_req(ro_req), .o_addr(ro_addr), .o_addr_in(ro_addr_in), .o_valid(o_valid),
+        .o_blk(out_block),
+        .o_sum(out_sum_eff), .o_relu(out_relu_eff),
         .ser_valid(sh_ser_valid), .ser_idx(sh_ser_idx), .ser_data(sh_ser_data),
         .m_valid(out_mvalid), .m_data(m_axis_result_tdata), .m_last(m_axis_result_tlast),
         .m_ready(auto_active ? 1'b1 : m_axis_result_tready),
@@ -547,7 +602,7 @@ module engine_top_s2
         .bw_en(bw_en), .bw_addr(bw_addr), .bw_data(bw_data),
         .bw_lane_we(bw_lane_we), .bw_lane_addr(bw_lane_addr), .bw_lane_idx(bw_lane_idx), .bw_lane_data(bw_lane_data),
         .o_req(eng_req), .o_addr(eng_addr), .o_addr_in(ro_addr_in), .o_valid(o_valid), .o_addr_out(o_addr_out),
-        .o_data(o_data),
+        .o_data(o_data), .o_relu(o_relu), .o_block(out_block), .o_sum(o_sum),
         .o_ser_valid(sh_ser_valid), .o_ser_idx(sh_ser_idx), .o_ser_data(sh_ser_data),
         .words_loaded(words_loaded),
         .fires(fires), .phase(phase), .acc_we_seen(acc_we_seen),
@@ -575,7 +630,10 @@ module engine_top_s2
         .sh_enc_clip(sh_enc_clip), .sh_enc_done(sh_enc_done),
         .sh_max_start(sh_max_start), .sh_max_valid(sh_max_valid), .sh_max_last(sh_max_last),
         .sh_max_v(sh_max_v), .sh_max_clr(sh_max_clr),
-        .sh_amax_mag(sh_amax_mag), .sh_mag_now(max_mag_now), .sh_amax_done(sh_amax_done));
+        .sh_amax_mag(sh_amax_mag), .sh_mag_now(max_mag_now), .sh_amax_done(sh_amax_done),
+        .x_enc_start(tenc_start), .x_enc_p_exp(tenc_p_exp), .x_enc_up(tenc_up),
+        .x_enc_v(tenc_v), .x_enc_vs(tenc_vs), .x_enc_amax(tenc_amax),
+        .x_enc_done(x_enc_done_w), .x_enc_p(x_enc_p_w), .x_enc_scale(x_enc_scale_w), .x_enc_clip(x_enc_clip_w));
 
     // ============================================================================================================================
     // THE TRAINING WINDOW (addresses 0x100 and above) AND THE ONE ENGINE
@@ -752,18 +810,30 @@ module engine_top_s2
     // ---- THE RECORD WRITER TO DDR: one write-only AXI4 master, one burst per twelve-word record
     assign go_trig = tw_we && (aw_addr_q == DESC_BASE) && w_data_q[8];
 
-    rec_axi_wr #(.AW(RAW), .NWORD(12), .AXI_AW(32)) u_recwr (
+    rec_wr_dual #(.AW(RAW), .NWORD(12), .AXI_AW(32)) u_recwr (
         .clk(clk), .clr(clr),
-        .start(go_trig || auto_train_start), .base_addr(rec_base_q),
-        .wr_en(dwr_en), .wr_addr(dwr_addr), .wr_data(dwr_data),
-        .m_axi_awaddr(m_axi_rec_awaddr), .m_axi_awlen(m_axi_rec_awlen), .m_axi_awsize(m_axi_rec_awsize),
-        .m_axi_awburst(m_axi_rec_awburst), .m_axi_awlock(m_axi_rec_awlock), .m_axi_awcache(m_axi_rec_awcache),
-        .m_axi_awprot(m_axi_rec_awprot), .m_axi_awqos(m_axi_rec_awqos), .m_axi_awregion(m_axi_rec_awregion),
-        .m_axi_awvalid(m_axi_rec_awvalid), .m_axi_awready(m_axi_rec_awready),
-        .m_axi_wdata(m_axi_rec_wdata), .m_axi_wstrb(m_axi_rec_wstrb), .m_axi_wlast(m_axi_rec_wlast),
-        .m_axi_wvalid(m_axi_rec_wvalid), .m_axi_wready(m_axi_rec_wready),
-        .m_axi_bresp(m_axi_rec_bresp), .m_axi_bvalid(m_axi_rec_bvalid), .m_axi_bready(m_axi_rec_bready),
-        .busy(rec_busy), .wr_stall(rec_stall), .words(rec_words), .bursts(rec_bursts),
+        .start0(go_trig || auto_train_start), .base_addr0(rec_base_q),
+        .wr_en0(dwr_en), .wr_addr0(dwr_addr), .wr_data0(dwr_data),
+        .start1(1'b0), .base_addr1(32'd0),
+        .wr_en1(1'b0), .wr_addr1('0), .wr_data1(64'd0),
+        .m_axi_awaddr0(m_axi_rec_awaddr), .m_axi_awlen0(m_axi_rec_awlen), .m_axi_awsize0(m_axi_rec_awsize),
+        .m_axi_awburst0(m_axi_rec_awburst), .m_axi_awlock0(m_axi_rec_awlock), .m_axi_awcache0(m_axi_rec_awcache),
+        .m_axi_awprot0(m_axi_rec_awprot), .m_axi_awqos0(m_axi_rec_awqos), .m_axi_awregion0(m_axi_rec_awregion),
+        .m_axi_awvalid0(m_axi_rec_awvalid), .m_axi_awready0(m_axi_rec_awready),
+        .m_axi_wdata0(m_axi_rec_wdata), .m_axi_wstrb0(m_axi_rec_wstrb), .m_axi_wlast0(m_axi_rec_wlast),
+        .m_axi_wvalid0(m_axi_rec_wvalid), .m_axi_wready0(m_axi_rec_wready),
+        .m_axi_bresp0(m_axi_rec_bresp), .m_axi_bvalid0(m_axi_rec_bvalid), .m_axi_bready0(m_axi_rec_bready),
+        .m_axi_awaddr1(m_axi_rec2_awaddr), .m_axi_awlen1(m_axi_rec2_awlen), .m_axi_awsize1(m_axi_rec2_awsize),
+        .m_axi_awburst1(m_axi_rec2_awburst), .m_axi_awlock1(m_axi_rec2_awlock), .m_axi_awcache1(m_axi_rec2_awcache),
+        .m_axi_awprot1(m_axi_rec2_awprot), .m_axi_awqos1(m_axi_rec2_awqos), .m_axi_awregion1(m_axi_rec2_awregion),
+        .m_axi_awvalid1(m_axi_rec2_awvalid), .m_axi_awready1(m_axi_rec2_awready),
+        .m_axi_wdata1(m_axi_rec2_wdata), .m_axi_wstrb1(m_axi_rec2_wstrb), .m_axi_wlast1(m_axi_rec2_wlast),
+        .m_axi_wvalid1(m_axi_rec2_wvalid), .m_axi_wready1(m_axi_rec2_wready),
+        .m_axi_bresp1(m_axi_rec2_bresp), .m_axi_bvalid1(m_axi_rec2_bvalid), .m_axi_bready1(m_axi_rec2_bready),
+        .busy0(), .busy1(), .wr_stall0(rec_stall), .wr_stall1(),
+        .words0(), .words1(), .bursts0(), .bursts1(),
+        .ovf0(), .ovf1(), .berr0(), .berr1(),
+        .busy(rec_busy), .words(rec_words), .bursts(rec_bursts),
         .ovf(rec_ovf), .berr(rec_berr));
 
     // ------------------------------------------------------------------ the three parallel weight read masters (5.191.5a)
@@ -780,7 +850,7 @@ module engine_top_s2
     assign w_base_top   = t_busy ? tr_wload_base   : wload_base;
     assign w_pbeats_top = t_busy ? tr_wload_pbeats : wload_pbeats;
     assign w_poff_top   = t_busy ? tr_wload_poff   : wload_poff;
-    weight_axi_rd #(.AXI_AW(32), .MAX_BURST(16), .OUTSTANDING(16)) u_wread0 (
+    weight_axi_rd #(.AXI_AW(32), .MAX_BURST(64), .OUTSTANDING(16)) u_wread0 (
         .clk(clk), .clr(clr), .start(w_start_top), .base_addr(w_base_top), .n_beats(w_pbeats_top),
         .beat_valid(wm_in_valid[0]), .beat_ready(wm_in_ready[0]), .beat_data(wm_in_data[0]), .beat_last(),
         .busy(), .done(), .beats(), .bursts(), .err(),
@@ -791,7 +861,7 @@ module engine_top_s2
         .m_axi_rdata(m_axi_w_rdata), .m_axi_rresp(m_axi_w_rresp), .m_axi_rlast(m_axi_w_rlast),
         .m_axi_rvalid(m_axi_w_rvalid), .m_axi_rready(m_axi_w_rready));
 
-    weight_axi_rd #(.AXI_AW(32), .MAX_BURST(16), .OUTSTANDING(16)) u_wread1 (
+    weight_axi_rd #(.AXI_AW(32), .MAX_BURST(64), .OUTSTANDING(16)) u_wread1 (
         .clk(clk), .clr(clr), .start(w_start_top), .base_addr(w_base_top + w_poff_top), .n_beats(w_pbeats_top),
         .beat_valid(wm_in_valid[1]), .beat_ready(wm_in_ready[1]), .beat_data(wm_in_data[1]), .beat_last(),
         .busy(), .done(), .beats(), .bursts(), .err(),
@@ -802,7 +872,7 @@ module engine_top_s2
         .m_axi_rdata(m_axi_w1_rdata), .m_axi_rresp(m_axi_w1_rresp), .m_axi_rlast(m_axi_w1_rlast),
         .m_axi_rvalid(m_axi_w1_rvalid), .m_axi_rready(m_axi_w1_rready));
 
-    weight_axi_rd #(.AXI_AW(32), .MAX_BURST(16), .OUTSTANDING(16)) u_wread2 (
+    weight_axi_rd #(.AXI_AW(32), .MAX_BURST(64), .OUTSTANDING(16)) u_wread2 (
         .clk(clk), .clr(clr), .start(w_start_top),
         .base_addr(w_base_top + w_poff_top + w_poff_top), .n_beats(w_pbeats_top),
         .beat_valid(wm_in_valid[2]), .beat_ready(wm_in_ready[2]), .beat_data(wm_in_data[2]), .beat_last(),
@@ -829,14 +899,9 @@ module engine_top_s2
         .out_valid(wm_out_valid), .out_ready(wm_out_ready), .out_data(wm_out_data), .out_last(),
         .busy(), .done(wm_done), .tuples_done());
 
-    // ---- host staging + microcoded optimizer/softmax engine (addresses 0x330..0x3BF)
+    // ---- compact hardwired masked-softmax engine (softmax register window 0x37C..0x3A4)
     logic [31:0] aux_rdata;
     logic        aux_sel;
-    logic        aux_enc_start, aux_enc_active;
-    logic [8:0]  aux_enc_p_exp;
-    logic signed [ACC_W-1:0] aux_enc_v[BLOCK], aux_enc_amax;
-    logic        aux_enc_vs[BLOCK];
-    logic [15:0] seed_back_w, seed_store_w;
 
     logic        aux_tw_we_eff;
     logic [11:0] aux_waddr_eff, aux_raddr_eff;
@@ -845,19 +910,10 @@ module engine_top_s2
     assign aux_waddr_eff = auto_aux_active ? auto_aux_waddr : aw_addr_q;
     assign aux_wdata_eff = auto_aux_active ? auto_aux_wdata : w_data_q;
     assign aux_raddr_eff = auto_aux_active ? auto_aux_raddr : ar_addr_q;
-    aux_engine u_aux (
+    softmax_compact u_sm (
         .clk(clk), .clr(clr),
         .tw_we(aux_tw_we_eff), .aw_addr(aux_waddr_eff), .w_data(aux_wdata_eff),
-        .ar_addr(aux_raddr_eff), .ar_addr_raw(auto_aux_active ? auto_aux_raddr : s_axil_araddr),
-        .aux_rdata(aux_rdata), .aux_sel(aux_sel),
-        .opt_w_start(opt_w_start), .opt_b_start(opt_b_start),
-        .opt_nblk(opt_nblk), .opt_P(opt_P), .opt_pg(opt_pg), .opt_ct(opt_ct), .opt_at(opt_at),
-        .opt_layer(opt_layer), .opt_phase(opt_phase),
-        .enc_start(aux_enc_start), .enc_p_exp(aux_enc_p_exp),
-        .enc_v(aux_enc_v), .enc_vs(aux_enc_vs), .enc_amax(aux_enc_amax), .enc_active(aux_enc_active),
-        .seed_back(seed_back_w), .seed_store(seed_store_w),
-        .enc_p_i(tenc_p), .enc_scale_i(tenc_scale), .enc_clip_i(tenc_clip),
-        .enc_done_i(aux_enc_active && tenc_done));
+        .ar_addr(aux_raddr_eff), .aux_rdata(aux_rdata), .aux_sel(aux_sel));
 
     // ---- the read data of the training window, combinational from the accepted address
     always_comb begin
@@ -932,49 +988,82 @@ module engine_top_s2
         .tmax_start(tmax_start), .tmax_valid(tmax_valid), .tmax_last(tmax_last), .tmax_v(tmax_v),
         .tmax_mag(tmax_mag), .tmax_done(tmax_done));
 
-    // ------------------------------------------------------------------ one encoder, one maximum unit
-    // THE TWO PATHS NEVER RUN IN THE SAME CLOCK: the training step's `busy` selects its side, and while it is low the
-    // streaming read-out path owns the encoder. The aux engine borrows the training side while it runs its one block.
-    logic signed [8:0] tenc_p_exp_m;
-    logic             tenc_start_m, tenc_up_m, tenc_amax_ok_m;
-    always_comb begin
-        if (aux_enc_active) begin
-            tenc_p_exp_m = aux_enc_p_exp;
-            tenc_start_m = aux_enc_start;
-            tenc_up_m = 1'b0;
-            tenc_amax_ok_m = 1'b1;
-        end else begin
-            tenc_p_exp_m = tenc_p_exp;
-            tenc_start_m = tenc_start;
-            tenc_up_m = tenc_up;
-            tenc_amax_ok_m = tenc_amax_ok;
+    // ------------------------------------------------------------------ the training maximum unit
+    // The encoder itself is the 64-lane collector's encoder inside `fwd_shell`; the training
+    // maximum handshake keeps its own small maximum unit.
+    logic [ACC_W-1:0] tmax_mag_u;
+    logic [ACC_W-1:0] tmax_mag_now_u[4];
+    amax16p #(.UNITS(4)) u_tmax (
+        .clk(clk), .clr(clr),
+        .start(tmax_start), .in_valid(tmax_valid), .in_last(tmax_last),
+        .v(tmax_v), .mag_now_o(tmax_mag_now_u), .mag(tmax_mag_u), .done(tmax_done));
+    assign tmax_mag = $signed(tmax_mag_u);
+
+    // ------------------------------------------------------------------ encoder selection
+    // On the 64-lane path the collector inside `fwd_shell` holds the encoder, so training uses the
+    // external request port there and no second encoder exists. On the small and intermediate lane
+    // paths `fwd_shell` has no encoder of its own; one `enc_share` serves the forward collector and
+    // the training stage through its two sides.
+    generate
+        if (LANES == 64) begin : g_wide_enc
+            assign tenc_done = x_enc_done_w;
+            always_comb for (int k = 0; k < BLOCK; k++) tenc_p[k] = x_enc_p_w[k];
+            assign tenc_scale = x_enc_scale_w;
+            assign tenc_clip  = x_enc_clip_w;
+            always_comb for (int k = 0; k < 4; k++) max_mag_now[k] = $signed(tmax_mag_now_u[k]);
+        end else begin : g_ext_enc
+            logic signed [ACC_W-1:0] enc_a_v[BLOCK];
+            logic                     enc_a_vs[BLOCK];
+            logic signed [ACC_W-1:0]  enc_a_amax;
+            logic signed [ACC_W-1:0]  enc_max_v[4];
+            logic signed [ACC_W-1:0]  enc_t_amax_mag;
+            logic                     enc_t_amax_done;
+            always_comb begin
+                for (int k = 0; k < BLOCK; k++) begin
+                    enc_a_v[k] = '0;
+                    enc_a_vs[k] = 1'b0;
+                end
+                enc_a_amax = '0;
+                for (int k = 0; k < 4; k++) enc_max_v[k] = '0;
+            end
+            enc_share #(.FMT(SCALE_UE6M2), .LANES(BLOCK), .QUNITS(1), .UNITS(4), .STOCH(1'b0), .HAS_AUX(1'b1)) u_enc (
+                .clk(clk), .clr(clr), .s_clr(eng_clr | auto_fwd_clr), .s_max_clr(sh_max_clr),
+                .sel_train(t_busy),
+                .seed_back(16'd0), .seed_store(16'd0), .seed_load(1'b0), .store_sel(1'b0),
+                .s_p_exp(sh_enc_p_exp), .s_start(sh_enc_start), .s_up(sh_enc_up),
+                .s_v(sh_enc_v), .s_vs(sh_enc_vs), .s_amax(sh_enc_amax), .s_amax_ok(sh_enc_amax_ok),
+                .s_amax_take(sh_enc_amax_take), .s_p(sh_enc_p), .s_scale(sh_enc_scale),
+                .s_clip(sh_enc_clip), .s_done(sh_enc_done),
+                .s_max_start(sh_max_start), .s_max_valid(sh_max_valid), .s_max_last(sh_max_last),
+                .s_max_v(sh_max_v), .s_amax_mag(sh_amax_mag), .s_amax_done(sh_amax_done),
+                .t_p_exp(tenc_p_exp), .t_start(tenc_start), .t_up(tenc_up),
+                .t_v(tenc_v), .t_vs(tenc_vs),
+                .a_v(enc_a_v), .a_vs(enc_a_vs), .sel_aux(1'b0), .a_amax(enc_a_amax),
+                .t_amax(tenc_amax), .t_amax_ok(tenc_amax_ok),
+                .t_p(tenc_p), .t_scale(tenc_scale), .t_clip(tenc_clip), .t_done(tenc_done),
+                .t_max_start(1'b0), .t_max_valid(1'b0), .t_max_last(1'b0), .t_max_v(enc_max_v),
+                .t_amax_mag(enc_t_amax_mag), .t_amax_done(enc_t_amax_done),
+                .max_mag_now(max_mag_now));
         end
-    end
-    enc_share #(.FMT(SCALE_UE6M2), .LANES(BLOCK), .QUNITS(1), .UNITS(4), .STOCH(1'b0), .HAS_AUX(1'b1)) u_enc (
-        .clk(clk), .clr(clr), .s_clr(eng_clr | auto_fwd_clr), .s_max_clr(sh_max_clr), .sel_train(t_busy | aux_enc_active),
-        .s_p_exp(sh_enc_p_exp), .s_start(sh_enc_start), .s_up(sh_enc_up),
-        .s_v(sh_enc_v), .s_vs(sh_enc_vs), .s_amax(sh_enc_amax), .s_amax_ok(sh_enc_amax_ok),
-        .s_amax_take(sh_enc_amax_take), .s_p(sh_enc_p), .s_scale(sh_enc_scale),
-        .s_clip(sh_enc_clip), .s_done(sh_enc_done),
-        .s_max_start(sh_max_start), .s_max_valid(sh_max_valid), .s_max_last(sh_max_last),
-        .s_max_v(sh_max_v), .s_amax_mag(sh_amax_mag), .s_amax_done(sh_amax_done),
-        .t_p_exp(tenc_p_exp_m), .t_start(tenc_start_m), .t_up(tenc_up_m),
-        .t_v(tenc_v), .t_vs(tenc_vs),
-        .a_v(aux_enc_v), .a_vs(aux_enc_vs), .sel_aux(aux_enc_active), .a_amax(aux_enc_amax),
-        .t_amax(tenc_amax), .t_amax_ok(tenc_amax_ok_m),
-        .t_p(tenc_p), .t_scale(tenc_scale), .t_clip(tenc_clip), .t_done(tenc_done),
-        .t_max_start(tmax_start), .t_max_valid(tmax_valid), .t_max_last(tmax_last),
-        .t_max_v(tmax_v), .t_amax_mag(tmax_mag), .t_amax_done(tmax_done),
-        .max_mag_now(max_mag_now),
-        .seed_back(seed_back_w), .seed_store(seed_store_w),
-        .seed_load(go_trig), .store_sel(aux_enc_active));
+    endgenerate
 
     // ------------------------------------------------------------------ the autonomous controller
-    logic signed [47:0] auto_row[16];
+    // The wide path hands raw 49-bit sums to the controller. The controller activates four values per
+    // capture-write clock, which costs four activation units instead of sixteen in parallel here.
+    logic signed [ACC_W:0] auto_row[16];
+    logic                  auto_relu;
     generate
-        for (genvar a = 0; a < 16; a++) begin : g_auto_row
-            if (a < LANES) assign auto_row[a] = 48'(o_data[a]);
-            else           assign auto_row[a] = 48'sd0;
+        if (LANES == 64) begin : g_auto_raw
+            for (genvar a = 0; a < 16; a++) begin : g_row
+                assign auto_row[a] = o_sum[a];
+            end
+            assign auto_relu = o_relu;
+        end else begin : g_auto_act
+            for (genvar a = 0; a < 16; a++) begin : g_row
+                if (a < LANES) assign auto_row[a] = {o_data[a][ACC_W-1], o_data[a]};
+                else           assign auto_row[a] = '0;
+            end
+            assign auto_relu = 1'b0;
         end
     endgenerate
     auto_ctrl u_auto (
@@ -982,7 +1071,7 @@ module engine_top_s2
         .tw_we(tw_we), .aw_addr(aw_addr_q), .w_data(w_data_q),
         .auto_active(auto_active), .auto_fwd_start(auto_fwd_start), .auto_fwd_clr(auto_fwd_clr),
         .fwd_done(done), .eng_last(eng_last),
-        .row_valid(o_valid), .row_d(auto_row),
+        .row_valid(o_valid && (out_block == 2'd0)), .row_relu(auto_relu), .row_d(auto_row),
         .train_done(t_done && !rec_busy), .auto_train_start(auto_train_start),
         .auto_aux_active(auto_aux_active), .auto_aux_we(auto_aux_we),
         .auto_aux_waddr(auto_aux_waddr), .auto_aux_wdata(auto_aux_wdata),

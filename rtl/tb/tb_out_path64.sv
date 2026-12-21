@@ -1,10 +1,13 @@
 `timescale 1ns/1ps
 
-// tb_out_path64: two-cycle latency, one full 64-lane result row every clock, arithmetic exact.
+// tb_out_path64: two-cycle latency, one full 64-lane raw sum row every clock, arithmetic exact.
+// The block now returns the 49-bit bias-plus-accumulator sum and the ReLU bit; this bench also
+// proves the package activation rules used by its consumers.
 module tb_out_path64;
   import fpg4_pkg::*;
   localparam int unsigned AW = 8;
   localparam int unsigned LANES = 64;
+  localparam int unsigned BLOCK = 16;
 
   logic clk = 1'b0;
   always #5 clk = ~clk;
@@ -16,45 +19,67 @@ module tb_out_path64;
   logic signed [ACC_W-1:0] bias[LANES];
   logic signed [ACC_W-1:0] acc[LANES];
   logic o_valid;
+  logic [1:0] o_block;
   logic [AW-1:0] o_addr;
-  logic signed [ACC_W-1:0] o_data[LANES];
+  logic o_relu;
+  logic signed [ACC_W:0] o_sum[BLOCK];
 
-  out_path64 #(.AW(AW), .LANES(LANES)) dut (
+  out_path64 #(.AW(AW), .LANES(LANES), .BLOCK(BLOCK)) dut (
     .clk(clk), .clr(clr), .relu_en(relu_en), .req(req), .req_addr(req_addr),
-    .bias(bias), .acc(acc), .o_valid(o_valid), .o_addr(o_addr), .o_data(o_data));
+    .bias(bias), .acc(acc), .o_valid(o_valid), .o_block(o_block), .o_addr(o_addr),
+    .o_relu(o_relu), .o_sum(o_sum));
 
-  function automatic logic signed [ACC_W-1:0] do_lane(
+  function automatic logic signed [ACC_W:0] want_sum(
     input logic signed [ACC_W-1:0] a,
-    input logic signed [ACC_W-1:0] b,
+    input logic signed [ACC_W-1:0] b
+  );
+    want_sum = {a[ACC_W-1], a} + {b[ACC_W-1], b};
+  endfunction
+
+  function automatic logic signed [ACC_W-1:0] want_act(
+    input logic signed [ACC_W:0] sum,
     input logic relu
   );
-    logic signed [ACC_W:0] sum;
     logic signed [ACC_W-1:0] sat;
     logic neg, ovf;
-    sum = {a[ACC_W-1], a} + {b[ACC_W-1], b};
     ovf = sum[ACC_W] ^ sum[ACC_W-1];
     if (ovf) sat = {sum[ACC_W], {(ACC_W-1){~sum[ACC_W]}}};
     else     sat = sum[ACC_W-1:0];
     neg = relu && sat[ACC_W-1];
-    do_lane = sat & {ACC_W{~neg}};
+    want_act = sat & {ACC_W{~neg}};
   endfunction
 
   int checks = 0, fails = 0, outputs = 0, inputs = 0;
-  logic signed [ACC_W-1:0] exp_data[0:63][LANES];
+  logic signed [ACC_W:0] exp_sum[0:63][LANES];
+  logic exp_relu[0:63];
   logic [AW-1:0] exp_addr[0:63];
 
   always @(posedge clk) begin
     if (!clr && o_valid) begin
+      int row, blk;
+      row = outputs / 4;
+      blk = outputs % 4;
       checks++;
-      if (o_addr !== exp_addr[outputs]) begin
+      if (o_block !== 2'(blk)) begin
         fails++;
-        if (fails < 10) $display("FAIL: addr got %0d want %0d", o_addr, exp_addr[outputs]);
+        if (fails < 10) $display("FAIL: block got %0d want %0d", o_block, blk);
       end
-      for (int k = 0; k < LANES; k++) begin
+      checks++;
+      if (o_addr !== exp_addr[row]) begin
+        fails++;
+        if (fails < 10) $display("FAIL: addr got %0d want %0d", o_addr, exp_addr[row]);
+      end
+      checks++;
+      if (o_relu !== exp_relu[row]) begin
+        fails++;
+        if (fails < 10) $display("FAIL: relu got %0b want %0b", o_relu, exp_relu[row]);
+      end
+      for (int k = 0; k < BLOCK; k++) begin
         checks++;
-        if (o_data[k] !== exp_data[outputs][k]) begin
+        if (o_sum[k] !== exp_sum[row][blk*BLOCK + k]) begin
           fails++;
-          if (fails < 10) $display("FAIL: row %0d lane %0d got %0d want %0d", outputs, k, o_data[k], exp_data[outputs][k]);
+          if (fails < 10) $display("FAIL: row %0d block %0d lane %0d got %0d want %0d",
+                                   row, blk, k, o_sum[k], exp_sum[row][blk*BLOCK + k]);
         end
       end
       outputs++;
@@ -67,8 +92,9 @@ module tb_out_path64;
     @(negedge clk);
     clr = 1'b0;
 
-    // Back-to-back requests, one every clock, with mixed saturation, sign and ReLU.
-    for (int c = 0; c < 32; c++) begin
+    // One request every eight clocks, mixed saturation, sign and ReLU. Each request
+    // streams four blocks on four consecutive clocks.
+    for (int c = 0; c < 24; c++) begin
       logic [AW-1:0] addr;
       addr = AW'((c * 37 + 11) & 8'hFF);
       req_addr = addr;
@@ -89,21 +115,58 @@ module tb_out_path64;
         endcase
       end
       req = 1'b1;
-      // Capture the expected row at the request index. Outputs leave in the same order.
       exp_addr[inputs] = addr;
-      for (int k = 0; k < LANES; k++) exp_data[inputs][k] = do_lane(acc[k], bias[k], relu_en);
+      exp_relu[inputs] = c[0];
+      for (int k = 0; k < LANES; k++) exp_sum[inputs][k] = want_sum(acc[k], bias[k]);
       inputs++;
       @(posedge clk);
       @(negedge clk);
+      req = 1'b0;
+      repeat (7) @(negedge clk);
     end
     req = 1'b0;
     repeat (8) @(negedge clk);
 
-    if (outputs != inputs) begin
+    if (outputs != inputs * 4) begin
       fails++;
-      $display("FAIL: outputs %0d inputs %0d", outputs, inputs);
+      $display("FAIL: block outputs %0d rows %0d", outputs, inputs);
     end
-    if (fails == 0) $display(" PASS: OUT_PATH64, %0d rows at one per clock, %0d checks, 0 failures", outputs, checks);
+
+    // The activation rules moved to the package. Check the full rule and the low-32-bit shortcut
+    // against the same formula on boundary and pseudo-random sums.
+    for (int i = 0; i < 600; i++) begin
+      logic signed [ACC_W:0] ss;
+      logic [ACC_W:0] rv;
+      logic rl;
+      logic signed [ACC_W-1:0] gfull, wfull;
+      logic [31:0] glow, wlow;
+      if (i == 0)      ss = 49'sh0;
+      else if (i == 1) ss = 49'sh0_ffff_ffff_ffff;
+      else if (i == 2) ss = 49'sh1_0000_0000_0000;
+      else if (i == 3) ss = 49'sh1_7fff_ffff_ffff;
+      else if (i == 4) ss = 49'sh1_8000_0000_0000;
+      else begin
+        rv = {($urandom), ($urandom)};
+        ss = $signed(rv);
+      end
+      rl = i[0];
+      gfull = act_sat(ss, rl);
+      wfull = want_act(ss, rl);
+      checks++;
+      if (gfull !== wfull) begin
+        fails++;
+        if (fails < 12) $display("FAIL: act_sat sum %0d relu %0b got %0d want %0d", ss, rl, gfull, wfull);
+      end
+      glow = act_low32(ss[ACC_W], ss[ACC_W-1], ss[31:0], rl);
+      wlow = wfull[31:0];
+      checks++;
+      if (glow !== wlow) begin
+        fails++;
+        if (fails < 12) $display("FAIL: act_low32 sum %0d relu %0b got %0h want %0h", ss, rl, glow, wlow);
+      end
+    end
+
+    if (fails == 0) $display(" PASS: OUT_PATH64, %0d rows in four-block streams, %0d checks, 0 failures", inputs, checks);
     else            $display("FAIL: OUT_PATH64 %0d failures of %0d", fails, checks);
     $finish;
   end

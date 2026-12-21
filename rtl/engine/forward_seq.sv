@@ -597,7 +597,7 @@ module forward_seq
     // THE IMAGE OFFSET IS ADDED HERE, so a run leaves its answers where the previous one left its own. Without it every
     // image overwrote the last, which is why only the final image of a stream could ever be checked.
     logic [AW:0]   addr_c;
-    logic [AW:0]   addr_pipe[LAST_DLY];
+    (* shreg_extract = "no" *) logic [AW:0] addr_pipe[LAST_DLY];
 
     // THE ELEMENT INDEX, THEN THE WORD IT LANDS IN. `f_n0` is the lane column offset of the element the answer belongs
     // to and `f_off` is that element's whole index, so the two are sampled together at the read and cannot drift apart at

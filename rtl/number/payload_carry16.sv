@@ -22,6 +22,7 @@ module payload_carry16
 (
     input  payload_t a[BLOCK],
     input  payload_t b[BLOCK],
+    input  logic [3:0] ea[BLOCK],         // shared activation encoding for the paired product bits
     output logic [7:0]        m[BLOCK],   // the unsigned product magnitude, 0 to 144
     output logic [BLOCK-1:0]  rep_o,      // one bit per element: 1 means the product is negative
     output logic [4:0]        negcnt      // how many of the sixteen products are negative
@@ -42,9 +43,53 @@ module payload_carry16
 
     logic [BLOCK-1:0] rep;               // one bit per element: 1 means the product is negative
 
+    // Two output pairs share a LUT6_2.  `ea` holds the activation class computed once per activation
+    // block.  The remaining four magnitude bits stay a plain six-input table lookup.
+    localparam logic [63:0] INIT01 = 64'h260A2C000A000A00;
+    localparam logic [63:0] INIT67 = 64'h8000000060C08000;
+    localparam logic [63:0] INITRP = 64'h0FF00FF066666666;
+
+    function automatic logic [1:0] lut_pair01(input logic [2:0] b, input logic [1:0] c);
+        logic [4:0] idx;
+        idx = {c[1], c[0], b[2], b[1], b[0]};
+        lut_pair01 = {INIT01[32 + idx], INIT01[idx]};
+    endfunction
+    function automatic logic [1:0] lut_pair67(input logic [2:0] b, input logic [1:0] c);
+        logic [4:0] idx;
+        idx = {c[1], c[0], b[2], b[1], b[0]};
+        lut_pair67 = {INIT67[32 + idx], INIT67[idx]};
+    endfunction
+    function automatic logic [1:0] rep_pair(input logic a0, input logic b0, input logic a1, input logic b1);
+        rep_pair = {a1 ^ b1, a0 ^ b0};
+    endfunction
+
     for (genvar i = 0; i < BLOCK; i++) begin : g_mul
-        assign rep[i] = a[i][PAYLOAD_W-1] ^ b[i][PAYLOAD_W-1];
-        assign m[i]   = MP[{a[i][PAYLOAD_MAG_W-1:0], b[i][PAYLOAD_MAG_W-1:0]}];
+        assign m[i][5:2] = MP[{a[i][PAYLOAD_MAG_W-1:0], b[i][PAYLOAD_MAG_W-1:0]}][5:2];
+`ifdef SYNTHESIS
+        LUT6_2 #(.INIT(INIT01)) u_p01 (
+            .O5(m[i][0]), .O6(m[i][1]),
+            .I0(b[i][0]), .I1(b[i][1]), .I2(b[i][2]),
+            .I3(ea[i][0]), .I4(ea[i][1]), .I5(1'b1));
+        LUT6_2 #(.INIT(INIT67)) u_p67 (
+            .O5(m[i][6]), .O6(m[i][7]),
+            .I0(b[i][0]), .I1(b[i][1]), .I2(b[i][2]),
+            .I3(ea[i][2]), .I4(ea[i][3]), .I5(1'b1));
+`else
+        assign {m[i][1], m[i][0]} = lut_pair01(b[i][PAYLOAD_MAG_W-1:0], ea[i][1:0]);
+        assign {m[i][7], m[i][6]} = lut_pair67(b[i][PAYLOAD_MAG_W-1:0], ea[i][3:2]);
+`endif
+    end
+    for (genvar p = 0; p < BLOCK/2; p++) begin : g_rep_pair
+`ifdef SYNTHESIS
+        LUT6_2 #(.INIT(INITRP)) u_rep (
+            .O5(rep[2*p]), .O6(rep[2*p+1]),
+            .I0(a[2*p][PAYLOAD_W-1]), .I1(b[2*p][PAYLOAD_W-1]),
+            .I2(a[2*p+1][PAYLOAD_W-1]), .I3(b[2*p+1][PAYLOAD_W-1]),
+            .I4(1'b0), .I5(1'b1));
+`else
+        assign rep[2*p +: 2] = rep_pair(a[2*p][PAYLOAD_W-1], b[2*p][PAYLOAD_W-1],
+                                        a[2*p+1][PAYLOAD_W-1], b[2*p+1][PAYLOAD_W-1]);
+`endif
     end
     assign rep_o  = rep;
     assign negcnt = 5'($countones(rep));

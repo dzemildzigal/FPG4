@@ -63,7 +63,8 @@ module tb_payload_quant
   logic [15:0] draw = 16'd0;
 
   payload_quant #(.FMT(FMT), .STOCH(SR)) dut (.clk(clk), .in_valid(in_valid), .en_sr(SR), .sft(sft), .mag(mag), .sign(sign),
-                                                  .code(code), .draw(draw),
+                                                  .code(code), .thr_pack('0), .draw(draw),
+                                                  .nw_left(1'b0), .nw_d(6'd0), .nw_dl(6'd0), .nw_big(1'b0),
                                                   .p(p), .clip(clip), .nan(nan), .out_valid(out_valid));
 
   always #5 clk = ~clk;

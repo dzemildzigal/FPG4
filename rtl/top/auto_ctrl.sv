@@ -10,7 +10,9 @@
 //
 // The controller adds no arithmetic of its own. The softmax is the aux engine's masked microcode, the forward
 // pass is `fwd_shell`, and the backward pass is `train_s2`. It only sequences them.
-module auto_ctrl (
+module auto_ctrl
+  import fpg4_pkg::*;
+(
     input  logic        clk,
     input  logic        clr,
 
@@ -26,7 +28,8 @@ module auto_ctrl (
     input  logic        fwd_done,
     input  logic        eng_last,
     input  logic        row_valid,
-    input  logic signed [47:0] row_d[16],
+    input  logic        row_relu,
+    input  logic signed [48:0] row_d[16],
 
     // stage-2 completion and start pulse
     input  logic        train_done,
@@ -106,9 +109,10 @@ module auto_ctrl (
     logic [31:0] lossmem [0:15];
     logic [47:0] zb0_q, zb1_q, zb2_q, zb3_q;
     logic [31:0] dz_q;
-    logic signed [47:0] row_q[0:15];
+    logic signed [48:0] row_q[0:15];
+    logic               row_relu_q;
     logic        cap_wr_active;
-    logic [1:0]  cap_wr_grp;
+    logic [3:0]  cap_idx;
 
     logic [3:0]  cap_img;
     logic        cap_done;
@@ -138,12 +142,19 @@ module auto_ctrl (
                                 : {img_idx, step_grp[1:0]};
     end
 
+    // The capture stores the raw sums and the rectifier choice. One activator walks the sixteen
+    // logits over sixteen clocks, so one bank is written per clock in its lane order. The readout
+    // rows arrive at least thirty clocks apart, so the extra capture time never blocks a row.
+    logic signed [47:0] cap_act;
+    always_comb cap_act = act_sat(row_q[cap_idx], row_relu_q);
     always_ff @(posedge clk) begin
         if (cap_wr_active) begin
-            zb0[{cap_img, cap_wr_grp}] <= row_q[4*int'(cap_wr_grp) + 0];
-            zb1[{cap_img, cap_wr_grp}] <= row_q[4*int'(cap_wr_grp) + 1];
-            zb2[{cap_img, cap_wr_grp}] <= row_q[4*int'(cap_wr_grp) + 2];
-            zb3[{cap_img, cap_wr_grp}] <= row_q[4*int'(cap_wr_grp) + 3];
+            case (cap_idx[1:0])
+                2'd0: zb0[{cap_img, cap_idx[3:2]}] <= cap_act;
+                2'd1: zb1[{cap_img, cap_idx[3:2]}] <= cap_act;
+                2'd2: zb2[{cap_img, cap_idx[3:2]}] <= cap_act;
+                default: zb3[{cap_img, cap_idx[3:2]}] <= cap_act;
+            endcase
         end
         zb0_q <= zb0[zb_raddr];
         zb1_q <= zb1[zb_raddr];
@@ -183,59 +194,83 @@ module auto_ctrl (
     end
 
     // ------------------------------------------------------------------ combinational aux bus and dZ write
+    // The aux bus outputs are registered. In the unplaced netlist the combinational state decode
+    // through the aux port mux into the block-RAM address pin measured 7.547 ns. Every S_SM state
+    // dwells at least three clocks, so a one-clock output register keeps the read/write sequence
+    // aligned (the registered active also holds the mux for the last delayed write).
+    logic auto_aux_active_c, auto_aux_we_c;
+    logic [11:0] auto_aux_waddr_c, auto_aux_raddr_c;
+    logic [31:0] auto_aux_wdata_c;
+    logic [31:0] aux_rdata_q;
+    always_ff @(posedge clk) aux_rdata_q <= aux_rdata;
     always_comb begin
-        auto_aux_active = (st == S_SM_MASK) || (st == S_SM_CFG) || (st == S_SM_LOAD) ||
-                          (st == S_SM_POLL) || (st == S_SM_LOSS) || (st == S_SM_DZ_WR) ||
-                          (st == S_SM_DZ_RD) || (st == S_SM_NEXT);
-        auto_aux_we    = 1'b0;
-        auto_aux_waddr = 12'd0;
-        auto_aux_wdata = 32'd0;
-        auto_aux_raddr = 12'd0;
+        auto_aux_active_c = (st == S_SM_MASK) || (st == S_SM_CFG) || (st == S_SM_LOAD) ||
+                            (st == S_SM_POLL) || (st == S_SM_LOSS) || (st == S_SM_DZ_WR) ||
+                            (st == S_SM_DZ_RD) || (st == S_SM_NEXT);
+        auto_aux_we_c    = 1'b0;
+        auto_aux_waddr_c = 12'd0;
+        auto_aux_wdata_c = 32'd0;
+        auto_aux_raddr_c = 12'd0;
         auto_wn_en     = 1'b0;
         auto_wn_img    = img_idx;
         auto_wn_pos    = {2'd0, dz_k};
-        auto_wn_val    = $signed({{8{aux_rdata[31]}}, aux_rdata});
+        auto_wn_val    = $signed({{8{aux_rdata_q[31]}}, aux_rdata_q});
 
         case (st)
             S_SM_MASK: begin
-                auto_aux_we    = 1'b1;
-                auto_aux_waddr = 12'h37C;
-                auto_aux_wdata = {16'd0, cfg_valid};
+                auto_aux_we_c    = 1'b1;
+                auto_aux_waddr_c = 12'h37C;
+                auto_aux_wdata_c = {16'd0, cfg_valid};
             end
             S_SM_CFG: begin
-                auto_aux_we    = 1'b1;
-                auto_aux_waddr = 12'h380;
-                auto_aux_wdata = {cfg_batch, target_byte, cfg_frac, cfg_shift};
+                auto_aux_we_c    = 1'b1;
+                auto_aux_waddr_c = 12'h380;
+                auto_aux_wdata_c = {cfg_batch, target_byte, cfg_frac, cfg_shift};
             end
             S_SM_LOAD: begin
-                auto_aux_we    = 1'b1;
+                auto_aux_we_c    = 1'b1;
                 if (step_q == 6'd0) begin
-                    auto_aux_waddr = 12'h384;
-                    auto_aux_wdata = 32'd0;
+                    auto_aux_waddr_c = 12'h384;
+                    auto_aux_wdata_c = 32'd0;
                 end else if (step_q >= 6'd33) begin
-                    auto_aux_waddr = 12'h390;
-                    auto_aux_wdata = 32'd1;
+                    auto_aux_waddr_c = 12'h390;
+                    auto_aux_wdata_c = 32'd1;
                 end else if (step_q[0]) begin
-                    auto_aux_waddr = 12'h388;
-                    auto_aux_wdata = logit_v[31:0];
+                    auto_aux_waddr_c = 12'h388;
+                    auto_aux_wdata_c = logit_v[31:0];
                 end else begin
-                    auto_aux_waddr = 12'h38C;
-                    auto_aux_wdata = {16'd0, logit_v[47:32]};
+                    auto_aux_waddr_c = 12'h38C;
+                    auto_aux_wdata_c = {16'd0, logit_v[47:32]};
                 end
             end
-            S_SM_POLL: auto_aux_raddr = 12'h394;
-            S_SM_LOSS: auto_aux_raddr = 12'h3A4;
+            S_SM_POLL: auto_aux_raddr_c = 12'h394;
+            S_SM_LOSS: auto_aux_raddr_c = 12'h3A4;
             S_SM_DZ_WR: begin
-                auto_aux_we    = 1'b1;
-                auto_aux_waddr = 12'h398;
-                auto_aux_wdata = {27'd0, 1'b1, dz_k};
+                auto_aux_we_c    = 1'b1;
+                auto_aux_waddr_c = 12'h398;
+                auto_aux_wdata_c = {27'd0, 1'b1, dz_k};
             end
             S_SM_DZ_RD: begin
-                auto_aux_raddr = 12'h39C;
-                if (wait_q == 8'd2) auto_wn_en = 1'b1;
+                auto_aux_raddr_c = 12'h39C;
+                if (wait_q == 8'd3) auto_wn_en = 1'b1;
             end
             default: ;
         endcase
+    end
+    always_ff @(posedge clk) begin
+        if (clr) begin
+            auto_aux_active <= 1'b0;
+            auto_aux_we     <= 1'b0;
+            auto_aux_waddr  <= 12'd0;
+            auto_aux_wdata  <= 32'd0;
+            auto_aux_raddr  <= 12'd0;
+        end else begin
+            auto_aux_active <= auto_aux_active_c;
+            auto_aux_we     <= auto_aux_we_c;
+            auto_aux_waddr  <= auto_aux_waddr_c;
+            auto_aux_wdata  <= auto_aux_wdata_c;
+            auto_aux_raddr  <= auto_aux_raddr_c;
+        end
     end
 
     // ------------------------------------------------------------------ main state machine
@@ -262,8 +297,9 @@ module auto_ctrl (
             cap_img <= 4'd0;
             cap_done <= 1'b0;
             cap_wr_active <= 1'b0;
-            cap_wr_grp <= 2'd0;
-            for (int i = 0; i < 16; i++) row_q[i] <= 48'sd0;
+            cap_idx <= 4'd0;
+            for (int i = 0; i < 16; i++) row_q[i] <= '0;
+            row_relu_q <= 1'b0;
             img_idx <= 4'd0;
             step_q <= 6'd0;
             dz_k <= 4'd0;
@@ -293,16 +329,17 @@ module auto_ctrl (
             // capture a full 16-lane row, then write its four groups into the banks
             if ((st == S_FWD_WAIT) && row_valid && eng_last && !cap_wr_active && !cap_done) begin
                 for (int i = 0; i < 16; i++) row_q[i] <= row_d[i];
+                row_relu_q <= row_relu;
                 cap_wr_active <= 1'b1;
-                cap_wr_grp    <= 2'd0;
+                cap_idx       <= 4'd0;
             end else if (cap_wr_active) begin
-                if (cap_wr_grp == 2'd3) begin
+                if (cap_idx == 4'd15) begin
                     cap_wr_active <= 1'b0;
-                    cap_wr_grp    <= 2'd0;
+                    cap_idx       <= 4'd0;
                     if (cap_img == 4'd15) cap_done <= 1'b1;
                     else                  cap_img  <= cap_img + 4'd1;
                 end else begin
-                    cap_wr_grp <= cap_wr_grp + 2'd1;
+                    cap_idx <= cap_idx + 4'd1;
                 end
             end
 
@@ -322,7 +359,7 @@ module auto_ctrl (
                         cap_img <= 4'd0;
                         cap_done <= 1'b0;
                         cap_wr_active <= 1'b0;
-                        cap_wr_grp <= 2'd0;
+                        cap_idx <= 4'd0;
                         img_idx <= 4'd0;
                         step_q <= 6'd0;
                         dz_k <= 4'd0;
@@ -371,16 +408,16 @@ module auto_ctrl (
                     if (to_cnt == 24'hFFFFFF) begin
                         err_q <= 1'b1;
                         st <= S_DONE;
-                    end else if ((wait_q == 8'd2) && aux_rdata[1] && !aux_rdata[0]) begin
+                    end else if ((wait_q == 8'd3) && aux_rdata_q[1] && !aux_rdata_q[0]) begin
                         st <= S_SM_LOSS;
                         wait_q <= 8'd0;
-                    end else if (wait_q < 8'd2) begin
+                    end else if (wait_q < 8'd3) begin
                         wait_q <= wait_q + 8'd1;
                     end
                 end
                 S_SM_LOSS: begin
-                    if (wait_q == 8'd2) begin
-                        lossmem[img_idx] <= aux_rdata;
+                    if (wait_q == 8'd3) begin
+                        lossmem[img_idx] <= aux_rdata_q;
                         dz_k <= 4'd0;
                         st <= S_SM_DZ_WR;
                     end else begin
@@ -392,7 +429,7 @@ module auto_ctrl (
                     wait_q <= 8'd0;
                 end
                 S_SM_DZ_RD: begin
-                    if (wait_q == 8'd2) begin
+                    if (wait_q == 8'd3) begin
                         st <= S_SM_NEXT;
                     end else begin
                         wait_q <= wait_q + 8'd1;
@@ -446,7 +483,7 @@ module auto_ctrl (
                         cap_img <= 4'd0;
                         cap_done <= 1'b0;
                         cap_wr_active <= 1'b0;
-                        cap_wr_grp <= 2'd0;
+                        cap_idx <= 4'd0;
                         img_idx <= 4'd0;
                         step_q <= 6'd0;
                         dz_k <= 4'd0;
@@ -479,8 +516,8 @@ module auto_ctrl (
 
     // dZ write port for the block RAM and its synchronous host read output
     always_ff @(posedge clk) begin
-        if ((st == S_SM_DZ_RD) && (wait_q == 8'd2))
-            dzmem[{img_idx, dz_k}] <= aux_rdata;
+        if ((st == S_SM_DZ_RD) && (wait_q == 8'd3))
+            dzmem[{img_idx, dz_k}] <= aux_rdata_q;
         dz_q <= dzmem[rd_idx_q];
     end
 

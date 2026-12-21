@@ -24,7 +24,9 @@ module collector_pipe64
     input  logic                    clk,
     input  logic                    clr,
     input  logic                    in_valid,
-    input  logic signed [ACC_W-1:0] in_data[LANES],
+    input  logic [1:0]              in_block,         // block index of this 16-value slice
+    input  logic signed [ACC_W:0]   in_sum[BLOCK],    // raw bias-plus-accumulator sums of this block
+    input  logic                    in_relu,
     input  logic signed [8:0]       p_exp,
     input  logic                    up,
     // requantisation applied to the sixteen values of the selected block
@@ -35,7 +37,19 @@ module collector_pipe64
     output payload_t                out_p[BLOCK],
     output scale_t                  out_scale,
     output logic                    out_clip,
-    output logic [31:0]             overflow
+    output logic [31:0]             overflow,
+    // external block encode path: the training target tile and the aux engine borrow the
+    // same encoder pipeline while the forward read-out is idle
+    input  logic                    ext_start,
+    input  logic signed [8:0]       ext_p_exp,
+    input  logic                    ext_up,
+    input  logic signed [ACC_W-1:0] ext_v[BLOCK],
+    input  logic                    ext_vs[BLOCK],
+    input  logic [ACC_W-1:0]        ext_amax,
+    output logic                    ext_out_valid,
+    output payload_t                ext_out_p[BLOCK],
+    output scale_t                  ext_out_scale,
+    output logic                    ext_out_clip
 );
 
     localparam int unsigned NBLK = LANES / BLOCK;
@@ -72,21 +86,16 @@ module collector_pipe64
         mag_rq = vx + {{(ACC_W-1){1'b0}}, sm};
     endfunction
 
-    // ------------------------------------------------------------------ direct row drain (no row store)
-    // The row stays on in_data until the next row arrives (out_path holds its output registers), so the
-    // scheduler reads the four blocks directly and emits one block per clock. A row that arrives while a
-    // previous row is still draining is counted as an overflow.
+    // ------------------------------------------------------------------ block stream input
+    // out_path64 now presents one 16-value block per clock with its block number. A block that arrives
+    // while the last one is still in the pipeline is accepted in order; overflow is zero because the
+    // upstream rows are paced and each row is four consecutive block beats.
     logic [31:0]             ovf_q;
-    logic                    active;
-    logic [1:0]              cur_blk;
-    logic signed [8:0]       act_pe;
-    logic                    act_up;
-    logic [1:0]              act_rq_mode;
-    logic [ACC_W-1:0]        act_rq_mask;
 
     // ------------------------------------------------------------------ block pipeline
     logic                    v0;
-    logic signed [ACC_W-1:0] s0_val[BLOCK];
+    logic signed [ACC_W:0]   s0_raw[BLOCK];
+    logic                    s0_relu;
     logic [1:0]              s0_blk;
     logic                    s0_last;
     logic signed [8:0]       s0_pe;
@@ -118,82 +127,161 @@ module collector_pipe64
     logic [ACC_W-1:0]        m4_c[2];
     logic [ACC_W-1:0]        max_c;
 
-    // magnitude units on the registered block, with requantisation folded in
+    // activation and requantisation on the registered raw block
+    logic signed [ACC_W-1:0] s_act[BLOCK];
     logic [ACC_W-1:0] mag_w[BLOCK];
+    logic             sgn_w[BLOCK];
     always_comb begin
-        for (int i = 0; i < BLOCK; i++) mag_w[i] = mag_rq(s0_val[i], s0_rq_mode, s0_rq_mask);
+        for (int i = 0; i < BLOCK; i++) begin
+            s_act[i] = act_sat(s0_raw[i], s0_relu);
+            mag_w[i] = mag_rq(s_act[i], s0_rq_mode, s0_rq_mask);
+            sgn_w[i] = sgn_rq(s_act[i], s0_rq_mode, s0_rq_mask);
+        end
     end
 
-    // max tree: one comparator level per pipeline stage
-    always_comb begin
-        for (int i = 0; i < 8; i++) m2_c[i] = (s1_mag[2*i+1] > s1_mag[2*i]) ? s1_mag[2*i+1] : s1_mag[2*i];
-        for (int i = 0; i < 4; i++) m3_c[i] = (m2_q[2*i+1] > m2_q[2*i]) ? m2_q[2*i+1] : m2_q[2*i];
-        for (int i = 0; i < 2; i++) m4_c[i] = (m3_q[2*i+1] > m3_q[2*i]) ? m3_q[2*i+1] : m3_q[2*i];
-        max_c = (m4_q[1] > m4_q[0]) ? m4_q[1] : m4_q[0];
+    // max tree: one comparator level per pipeline stage. The data select of each pair is a
+    // 2:1 mux whose bits share the comparator decision; pack two mux bits per LUT6_2.
+    logic gt2[8], gt3[4], gt4[2], gt5;
+    for (genvar i = 0; i < 8; i++) begin : g_m2
+        assign gt2[i] = (s1_mag[2*i+1] > s1_mag[2*i]);
+        for (genvar p = 0; p < ACC_W/2; p++) begin : g_p
+            mux2_pair u_m (.sel(gt2[i]),
+                .a0(s1_mag[2*i][2*p]),   .a1(s1_mag[2*i][2*p+1]),
+                .b0(s1_mag[2*i+1][2*p]), .b1(s1_mag[2*i+1][2*p+1]),
+                .y0(m2_c[i][2*p]),       .y1(m2_c[i][2*p+1]));
+        end
+    end
+    for (genvar i = 0; i < 4; i++) begin : g_m3
+        assign gt3[i] = (m2_q[2*i+1] > m2_q[2*i]);
+        for (genvar p = 0; p < ACC_W/2; p++) begin : g_p
+            mux2_pair u_m (.sel(gt3[i]),
+                .a0(m2_q[2*i][2*p]),   .a1(m2_q[2*i][2*p+1]),
+                .b0(m2_q[2*i+1][2*p]), .b1(m2_q[2*i+1][2*p+1]),
+                .y0(m3_c[i][2*p]),     .y1(m3_c[i][2*p+1]));
+        end
+    end
+    for (genvar i = 0; i < 2; i++) begin : g_m4
+        assign gt4[i] = (m3_q[2*i+1] > m3_q[2*i]);
+        for (genvar p = 0; p < ACC_W/2; p++) begin : g_p
+            mux2_pair u_m (.sel(gt4[i]),
+                .a0(m3_q[2*i][2*p]),   .a1(m3_q[2*i][2*p+1]),
+                .b0(m3_q[2*i+1][2*p]), .b1(m3_q[2*i+1][2*p+1]),
+                .y0(m4_c[i][2*p]),     .y1(m4_c[i][2*p+1]));
+        end
+    end
+    assign gt5 = (m4_q[1] > m4_q[0]);
+    for (genvar p = 0; p < ACC_W/2; p++) begin : g_m5
+        mux2_pair u_m (.sel(gt5),
+            .a0(m4_q[0][2*p]),   .a1(m4_q[0][2*p+1]),
+            .b0(m4_q[1][2*p]),   .b1(m4_q[1][2*p+1]),
+            .y0(max_c[2*p]),     .y1(max_c[2*p+1]));
     end
 
-    // feed encoder with s5
+    // feed encoder with s5, or an external block when ext_start pulses
     logic                enc_valid;
     logic [1:0]          enc_blk;
     payload_t            enc_p[BLOCK];
     scale_t              enc_scale;
     logic                enc_clip;
+    localparam int unsigned ENC_LAT = 9;
 
-    logic signed [ACC_W-1:0] enc_v[BLOCK];
-    always_comb for (int i = 0; i < BLOCK; i++) enc_v[i] = signed'(s5_mag[i]);
+    logic                    enc_in_valid;
+    logic signed [8:0]       enc_in_pe;
+    logic                    enc_in_up;
+    logic [ACC_W-1:0]        enc_in_amax;
+    logic signed [ACC_W-1:0] enc_in_mag[BLOCK];
+    logic                    enc_in_sgn[BLOCK];
+    assign enc_in_valid = ext_start ? 1'b1 : v5;
+    // Two wide source buses share the encoder. Pack the two-bit select into LUT6_2 pairs:
+    // measured on the device, 832 bits of 2:1 mux cost 416 LUTs with explicit pairs.
+    for (genvar p = 0; p < ACC_W/2; p++) begin : g_amax_mux
+        mux2_pair u_m (.sel(ext_start),
+            .a0(s5_amax[2*p]), .b0(ext_amax[2*p]),
+            .a1(s5_amax[2*p+1]), .b1(ext_amax[2*p+1]),
+            .y0(enc_in_amax[2*p]), .y1(enc_in_amax[2*p+1]));
+    end
+    for (genvar p = 0; p < 4; p++) begin : g_pe_mux
+        mux2_pair u_m (.sel(ext_start),
+            .a0(s5_pe[2*p]), .b0(ext_p_exp[2*p]),
+            .a1(s5_pe[2*p+1]), .b1(ext_p_exp[2*p+1]),
+            .y0(enc_in_pe[2*p]), .y1(enc_in_pe[2*p+1]));
+    end
+    mux2_pair u_peup_mux (.sel(ext_start),
+        .a0(s5_pe[8]), .b0(ext_p_exp[8]),
+        .a1(s5_up),    .b1(ext_up),
+        .y0(enc_in_pe[8]), .y1(enc_in_up));
+    for (genvar i = 0; i < BLOCK; i++) begin : g_block_mux
+        for (genvar p = 0; p < ACC_W/2; p++) begin : g_mag_mux
+            mux2_pair u_m (.sel(ext_start),
+                .a0(s5_mag[i][2*p]),   .b0(ext_v[i][2*p]),
+                .a1(s5_mag[i][2*p+1]), .b1(ext_v[i][2*p+1]),
+                .y0(enc_in_mag[i][2*p]), .y1(enc_in_mag[i][2*p+1]));
+        end
+    end
+    for (genvar p = 0; p < BLOCK/2; p++) begin : g_sgn_mux
+        mux2_pair u_m (.sel(ext_start),
+            .a0(s5_sgn[2*p]), .b0(ext_vs[2*p]),
+            .a1(s5_sgn[2*p+1]), .b1(ext_vs[2*p+1]),
+            .y0(enc_in_sgn[2*p]), .y1(enc_in_sgn[2*p+1]));
+    end
 
     enc_block_pipe #(.FMT(FMT), .LANES(BLOCK)) u_enc (
-        .clk(clk), .clr(clr), .in_valid(v5), .p_exp(s5_pe), .up(s5_up),
-        .v(enc_v), .vs(s5_sgn), .amax(s5_amax),
+        .clk(clk), .clr(clr), .in_valid(enc_in_valid), .p_exp(enc_in_pe), .up(enc_in_up),
+        .v(enc_in_mag), .vs(enc_in_sgn), .amax(enc_in_amax),
         .out_valid(enc_valid), .p(enc_p), .scale(enc_scale), .clip(enc_clip));
 
     // block metadata must arrive with the encoded block. The encoder is eight pipeline clocks from input to output.
-    localparam int unsigned ENC_LAT = 9;
-    logic [1:0] blk_d[0:ENC_LAT-1];
+    (* shreg_extract = "no" *) logic [1:0] blk_d[0:ENC_LAT-1];
     logic       last_d[0:ENC_LAT-1];
 
+    (* shreg_extract = "no" *) logic [ENC_LAT-1:0] ext_d;
     always_ff @(posedge clk) begin
         if (clr) begin
             for (int d = 0; d < ENC_LAT; d++) begin
                 blk_d[d] <= '0;
                 last_d[d] <= 1'b0;
             end
+            ext_d <= '0;
         end else begin
             blk_d[0] <= s5_blk;
             last_d[0] <= s5_last;
+            ext_d[0] <= ext_start;
             for (int d = 1; d < ENC_LAT; d++) begin
                 blk_d[d] <= blk_d[d-1];
                 last_d[d] <= last_d[d-1];
+                ext_d[d] <= ext_d[d-1];
             end
         end
     end
 
-    assign out_valid = enc_valid;
-    assign out_block = blk_d[ENC_LAT-1];
-    assign out_scale = enc_scale;
-    assign out_clip  = enc_clip;
-    always_comb for (int i = 0; i < BLOCK; i++) out_p[i] = enc_p[i];
+    logic ext_now;
+    assign ext_now     = ext_d[ENC_LAT-1];
+    assign out_valid   = enc_valid && !ext_now;
+    assign ext_out_valid = enc_valid && ext_now;
+    assign out_block   = blk_d[ENC_LAT-1];
+    assign out_scale   = enc_scale;
+    assign out_clip    = enc_clip;
+    assign ext_out_scale = enc_scale;
+    assign ext_out_clip  = enc_clip;
+    always_comb for (int i = 0; i < BLOCK; i++) begin
+        out_p[i]     = enc_p[i];
+        ext_out_p[i] = enc_p[i];
+    end
     assign overflow  = ovf_q;
 
     always_ff @(posedge clk) begin
         if (clr) begin
-            active      <= 1'b0;
-            cur_blk     <= 2'd0;
-            act_pe      <= '0;
-            act_up      <= 1'b0;
-            act_rq_mode <= 2'd0;
-            act_rq_mask <= '0;
             v0 <= 1'b0; v1 <= 1'b0; v2 <= 1'b0; v3 <= 1'b0; v4 <= 1'b0; v5 <= 1'b0;
             ovf_q <= 32'd0;
             s0_blk <= '0; s0_last <= 1'b0; s0_pe <= '0; s0_up <= 1'b0;
-            s0_rq_mode <= 2'd0; s0_rq_mask <= '0;
+            s0_rq_mode <= 2'd0; s0_rq_mask <= '0; s0_relu <= 1'b0;
             s1_blk <= '0; s1_last <= 1'b0; s1_pe <= '0; s1_up <= 1'b0;
             s2_blk <= '0; s2_last <= 1'b0; s2_pe <= '0; s2_up <= 1'b0;
             s3_blk <= '0; s3_last <= 1'b0; s3_pe <= '0; s3_up <= 1'b0;
             s4_blk <= '0; s4_last <= 1'b0; s4_pe <= '0; s4_up <= 1'b0;
             s5_blk <= '0; s5_last <= 1'b0; s5_pe <= '0; s5_up <= 1'b0;
             for (int i = 0; i < BLOCK; i++) begin
-                s0_val[i] <= '0; s1_mag[i] <= '0; s1_sgn[i] <= 1'b0;
+                s0_raw[i] <= '0; s1_mag[i] <= '0; s1_sgn[i] <= 1'b0;
                 s2_mag[i] <= '0; s3_mag[i] <= '0; s4_mag[i] <= '0; s5_mag[i] <= '0;
                 s2_sgn[i] <= 1'b0; s3_sgn[i] <= 1'b0; s4_sgn[i] <= 1'b0; s5_sgn[i] <= 1'b0;
             end
@@ -202,51 +290,17 @@ module collector_pipe64
             for (int i = 0; i < 2; i++) m4_q[i] <= '0;
             s5_amax <= '0;
         end else begin
-            // ---------------------------------------------------------------- scheduler: one block per clock
+            // ---------------------------------------------------------------- block input stage
+            v0 <= in_valid;
             if (in_valid) begin
-                if (!active) begin
-                    v0 <= 1'b1;
-                    s0_blk  <= 2'd0;
-                    s0_last <= (NBLK == 1);
-                    s0_pe   <= p_exp;
-                    s0_up   <= up;
-                    s0_rq_mode <= rq_mode;
-                    s0_rq_mask <= rq_mask;
-                    for (int i = 0; i < BLOCK; i++)
-                        s0_val[i] <= in_data[i];
-                    act_pe      <= p_exp;
-                    act_up      <= up;
-                    act_rq_mode <= rq_mode;
-                    act_rq_mask <= rq_mask;
-                    if (NBLK == 1) begin
-                        active  <= 1'b0;
-                        cur_blk <= 2'd0;
-                    end else begin
-                        active  <= 1'b1;
-                        cur_blk <= 2'd1;
-                    end
-                end else begin
-                    // A new row arrived before the four-block walk finished: drop it and count it.
-                    ovf_q <= ovf_q + 32'd1;
-                end
-            end else if (active) begin
-                v0 <= 1'b1;
-                s0_blk  <= cur_blk;
-                s0_last <= (cur_blk == 2'(NBLK - 1));
-                s0_pe   <= act_pe;
-                s0_up   <= act_up;
-                s0_rq_mode <= act_rq_mode;
-                s0_rq_mask <= act_rq_mask;
-                for (int i = 0; i < BLOCK; i++)
-                    s0_val[i] <= in_data[int'(cur_blk) * BLOCK + i];
-                if (cur_blk == 2'(NBLK - 1)) begin
-                    active  <= 1'b0;
-                    cur_blk <= 2'd0;
-                end else begin
-                    cur_blk <= cur_blk + 2'd1;
-                end
-            end else begin
-                v0 <= 1'b0;
+                s0_blk     <= in_block;
+                s0_last    <= (in_block == 2'(NBLK - 1));
+                s0_pe      <= p_exp;
+                s0_up      <= up;
+                s0_rq_mode <= rq_mode;
+                s0_rq_mask <= rq_mask;
+                for (int i = 0; i < BLOCK; i++) s0_raw[i] <= in_sum[i];
+                s0_relu    <= in_relu;
             end
 
             // ---------------------------------------------------------------- pipeline stage 1: magnitudes/signs
@@ -255,7 +309,7 @@ module collector_pipe64
                 s1_blk <= s0_blk; s1_last <= s0_last; s1_pe <= s0_pe; s1_up <= s0_up;
                 for (int i = 0; i < BLOCK; i++) begin
                     s1_mag[i] <= mag_w[i];
-                    s1_sgn[i] <= sgn_rq(s0_val[i], s0_rq_mode, s0_rq_mask);
+                    s1_sgn[i] <= sgn_w[i];
                 end
             end
 
@@ -301,4 +355,20 @@ module collector_pipe64
         end
     end
 
+endmodule
+
+// Two 2:1 muxes that share one select, packed into one LUT6_2 in synthesis.
+module mux2_pair (
+    input  logic sel,
+    input  logic a0, b0, a1, b1,
+    output logic y0, y1
+);
+`ifdef SYNTHESIS
+    LUT6_2 #(.INIT(64'hFF00F0F0CCCCAAAA)) u_lut (
+        .O5(y0), .O6(y1),
+        .I0(a0), .I1(b0), .I2(a1), .I3(b1), .I4(sel), .I5(1'b1));
+`else
+    assign y0 = sel ? b0 : a0;
+    assign y1 = sel ? b1 : a1;
+`endif
 endmodule

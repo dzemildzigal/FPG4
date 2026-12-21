@@ -69,16 +69,49 @@ module amax16p
         end
     endgenerate
 
+    // The pairwise selects use the packed LUT6_2 pair (two mux bits per LUT). This is the same
+    // form the collector max tree uses.
+    logic [ACC_W-1:0] p1_c[HALF];
+    for (genvar k = 0; k < HALF; k++) begin : g_p1sel
+        if ((2*k + 1) < UNITS) begin : g_pair
+            logic gt;
+            assign gt = (unit_mag[2*k + 1] > unit_mag[2*k]);
+            for (genvar p = 0; p < ACC_W/2; p++) begin : g_p
+                mux2_pair u_m (.sel(gt),
+                    .a0(unit_mag[2*k][2*p]),     .a1(unit_mag[2*k][2*p+1]),
+                    .b0(unit_mag[2*k+1][2*p]),   .b1(unit_mag[2*k+1][2*p+1]),
+                    .y0(p1_c[k][2*p]),           .y1(p1_c[k][2*p+1]));
+            end
+        end else begin : g_one
+            assign p1_c[k] = unit_mag[2*k];
+        end
+    end
+
     // ================================================================================================================
     // STAGE THREE, second clock. Fold `p1` down to one value. For four units that is one comparator. The loop is
     // unrolled by the parameter, so the depth is log2 of HALF and never more.
-    always_comb begin
-        for (int k = 0; k < HALF; k++) rr[k] = p1[k];
-        for (int span = HALF / 2; span >= 1; span = span / 2)
-            for (int k = 0; k < span; k++)
-                rr[k] = (rr[2*k + 1] > rr[2*k]) ? rr[2*k + 1] : rr[2*k];
-        tree = rr[0];
-    end
+    generate
+        if (HALF == 2) begin : g_tree_pair
+            logic gt_t;
+            logic [ACC_W-1:0] t_c;
+            assign gt_t = (p1[1] > p1[0]);
+            for (genvar p = 0; p < ACC_W/2; p++) begin : g_p
+                mux2_pair u_m (.sel(gt_t),
+                    .a0(p1[0][2*p]), .a1(p1[0][2*p+1]),
+                    .b0(p1[1][2*p]), .b1(p1[1][2*p+1]),
+                    .y0(t_c[2*p]),   .y1(t_c[2*p+1]));
+            end
+            assign tree = t_c;
+        end else begin : g_tree_generic
+            always_comb begin
+                for (int k = 0; k < HALF; k++) rr[k] = p1[k];
+                for (int span = HALF / 2; span >= 1; span = span / 2)
+                    for (int k = 0; k < span; k++)
+                        rr[k] = (rr[2*k + 1] > rr[2*k]) ? rr[2*k + 1] : rr[2*k];
+                tree = rr[0];
+            end
+        end
+    endgenerate
 
     // ================================================================================================================
     always_ff @(posedge clk) begin
@@ -120,12 +153,7 @@ module amax16p
                 // clock. The block then answered with the second unit's maximum whenever the new first unit's maximum
                 // was larger. Measured in `tb_collector`: the answer was 7fffffffffff where the block held
                 // 800000000000, and the first block of every run was wrong.
-                for (int k = 0; k < HALF; k++) begin
-                    if (((2*k + 1) < UNITS) && (unit_mag[2*k + 1] > unit_mag[2*k]))
-                        p1[k] <= unit_mag[2*k + 1];
-                    else
-                        p1[k] <= unit_mag[2*k];
-                end
+                for (int k = 0; k < HALF; k++) p1[k] <= p1_c[k];
                 fold <= 2'd2;
             end else if (fold == 2'd2) begin
                 mag  <= tree;

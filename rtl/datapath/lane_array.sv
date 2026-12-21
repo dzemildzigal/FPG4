@@ -77,16 +77,25 @@ module lane_array
     localparam bit SHARE_IA = (LANES >= 32);
     localparam int unsigned IA_COPIES = SHARE_IA ? (LANES / 4) : 1;
     payload_t ia_s[IA_COPIES][BLOCK];
+    logic [3:0] ea_q[IA_COPIES][BLOCK];
     logic [3:0] na_sq[IA_COPIES];
-    logic [3:0] na_p1[IA_COPIES], na_p1b[IA_COPIES], na_p2[IA_COPIES];
+    logic [3:0] na_p1[IA_COPIES], na_p1b[IA_COPIES];
+    (* shreg_extract = "no" *) logic [3:0] na_p2[IA_COPIES];
     logic sa_nan_sq[IA_COPIES];
     logic signed [10:0] p27_ea_sq[IA_COPIES];
     generate
         if (SHARE_IA) begin : g_ia_share
+            logic [3:0] ea_g[BLOCK];
+            always_comb begin
+                for (int i = 0; i < BLOCK; i++)
+                    ea_g[i] = payload_enc(ia[0][i][PAYLOAD_MAG_W-1:0]);
+            end
             always_ff @(posedge clk) begin
                 for (int g = 0; g < IA_COPIES; g++) begin
-                    for (int i = 0; i < BLOCK; i++)
+                    for (int i = 0; i < BLOCK; i++) begin
                         ia_s[g][i] <= ia[4*g][i];
+                        ea_q[g][i] <= ea_g[i];
+                    end
                     na_sq[g]      <= na_s;
                     na_p1[g]      <= na_sq[g];
                     na_p1b[g]     <= na_p1[g];
@@ -97,7 +106,10 @@ module lane_array
             end
         end else begin : g_ia_none
             always_comb begin
-                for (int i = 0; i < BLOCK; i++) ia_s[0][i] = '0;
+                for (int i = 0; i < BLOCK; i++) begin
+                    ia_s[0][i] = '0;
+                    ea_q[0][i] = '0;
+                end
                 na_sq[0] = na_s;
                 na_p1[0] = 4'd0; na_p1b[0] = 4'd0; na_p2[0] = 4'd0;
                 sa_nan_sq[0] = sa_nan_s;
@@ -111,8 +123,10 @@ module lane_array
     // every lane's accumulator enable and clear, and the per-lane chains disappear.
     localparam bit SHARE_CTL = (LANES >= 32);
     logic cv0=1'b0, cl0=1'b0, cv1=1'b0, cl1=1'b0, cv1b=1'b0, cl1b=1'b0;
-    logic cv2=1'b0, cl2=1'b0, cv3=1'b0, cl3=1'b0, cv4=1'b0, cl4=1'b0;
-    logic clast=1'b0, cvalid=1'b0;
+    (* shreg_extract = "no" *) logic cv4=1'b0;
+    logic cv2=1'b0, cl2=1'b0, cv3=1'b0, cl3=1'b0, cl4=1'b0;
+    (* shreg_extract = "no" *) logic clast=1'b0;
+    logic cvalid=1'b0;
     generate
         if (SHARE_CTL) begin : g_ctl_share
             always_ff @(posedge clk) begin
@@ -140,10 +154,17 @@ module lane_array
     generate
         for (k = 0; k < LANES; k++) begin : g_lane
             payload_t ia_k[BLOCK];
+            logic [3:0] ea_k[BLOCK];
             if (SHARE_IA) begin : g_ia_shared
-                always_comb for (int i = 0; i < BLOCK; i++) ia_k[i] = ia_s[k/4][i];
+                always_comb for (int i = 0; i < BLOCK; i++) begin
+                    ia_k[i] = ia_s[k/4][i];
+                    ea_k[i] = ea_q[k/4][i];
+                end
             end else begin : g_ia_own
-                always_comb for (int i = 0; i < BLOCK; i++) ia_k[i] = ia[k][i];
+                always_comb for (int i = 0; i < BLOCK; i++) begin
+                    ia_k[i] = ia[k][i];
+                    ea_k[i] = payload_enc(ia[k][i][PAYLOAD_MAG_W-1:0]);
+                end
             end
             lane #(.FMT(FMT), .REG_IA(!SHARE_IA), .SHARE_CTL(SHARE_CTL)) u_lane (
                 .clk       (clk),
@@ -151,6 +172,7 @@ module lane_array
                 .in_valid  (in_valid),
                 .in_last   (in_last),
                 .ia        (ia_k),
+                .ea        (ea_k),
                 .iw        (iw[k]),
                 .sc_w      (sc_w[k]),
                 .na_i      (SHARE_IA ? na_sq[k/4] : na_s),

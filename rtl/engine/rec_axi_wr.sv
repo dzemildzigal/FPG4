@@ -4,29 +4,15 @@
 // THE RECORD WRITER TO DDR: one gradient record of twelve words becomes one AXI4 burst write at the record's own
 // address in DDR (ADR-049).
 //
-// WHY THIS REPLACES THE FABRIC RECORD BUFFER. `engine_top` held `rec_mem`, 4,096 words of 64 bits, = 7.5 block RAMs
-// (7 RAMB36 + 1 RAMB18), and the host read it word by word through AXI-Lite. ADR-049 says the state lives in DDR as
-// fixed-stride records, and ADR-041 says the state streams from DDR. This block is the bridge: it takes the word
-// stream the two `grad_rec` writers already make (`dwr_en`, `dwr_addr`, `dwr_data`), and writes each word to
-// `base_addr + dwr_addr * 8` with an AXI4 write master.
-//
-// THE BURST IS ONE RECORD. `grad_rec` writes a record as twelve consecutive addresses (sixteen 48-bit values =
-// 768 bits = 12 words). The writer counts twelve words per record, latches the record's byte address from the first
-// word's `wr_addr`, buffers the twelve words, and issues one INCR burst of twelve 8-byte beats. A record that would
-// cross a 4 KB boundary splits into two bursts at the boundary, because AXI forbids a burst that crosses it.
-//
-// TWO BUFFERS, PING-PONG. While the AXI side sends the record in one buffer, the writers can fill the other. A third
-// record that arrives while both are still full is dropped and `ovf` sticks high, because a silently lost gradient is
-// worse than a visible one; in the real schedule a record arrives at most once per eighteen clocks and a burst takes
-// about fifteen, so two buffers are the whole margin.
-//
-// THE ADDRESS IS THE WORD INDEX FROM THE DESCRIPTOR. `base_addr` is the host-written DDR byte address of word 0; the
-// records keep the layout their descriptors already declare (`rec_base`, `rec_stride`, `goff`), so the host and the
-// future optimizer walker read them at the same addresses as before.
-//
-// NO ID, NO OUTSTANDING, ONE TRANSACTION AT A TIME. The slave is the processing system's HP port through an AXI4 to
-// AXI3 protocol converter; the conversion is data-only (DATA_WIDTH 64, ADDR_WIDTH 32, ID_WIDTH 0). Ordering is
-// therefore the FSM's own: AW, then the W beats, then the B response.
+// FOUR RECORD BUFFERS, PIPELINED AXI WRITE PATH. Word 0 of a record latches the record address, the twelve words
+// fill one buffer, and a record that arrives while all four buffers are occupied is dropped and `ovf` sticks high.
+// Four buffers hide the planner and AW latency so the W channel can stay busy on every clock. The path uses
+// independent AW, W and B pointers:
+//   * the planner turns each full record into one or two burst descriptors at a 4 KB boundary;
+//   * the AW channel issues descriptors with up to four responses outstanding;
+//   * the W channel streams the twelve beats without waiting for B;
+//   * B responses retire independently and set `berr` on a non-OKAY response.
+// A buffer becomes free after its last W beat, so record production can continue while responses are in flight.
 
 module rec_axi_wr
   import fpg4_pkg::*;
@@ -65,32 +51,35 @@ module rec_axi_wr
     output logic               m_axi_bready,
 
     output logic               busy,
-    output logic               wr_stall,     // both buffers hold unsent records: the record writers pause
+    output logic               wr_stall,     // the target buffer is occupied at a record boundary
     output logic [31:0]        words,
     output logic [31:0]        bursts,
     output logic               ovf,           // sticky: a record arrived with both buffers full
     output logic               berr           // sticky: an AXI write response was not OKAY
 );
 
-    localparam int unsigned DEPTH = 32;       // two buffers of sixteen word slots (NWORD <= 16)
+    localparam int unsigned DEPTH = 64;       // four buffers of sixteen word slots (NWORD <= 16)
+    localparam int unsigned DDEPTH = 8;       // burst descriptor ring (four records, at most two bursts each)
 
-    // ------------------------------------------------------------------ the two record buffers
+    // ------------------------------------------------------------------ the four record buffers
     logic [63:0]       wbuf [0:DEPTH-1];
-    logic [1:0]        full_q;
-    logic [AXI_AW-1:0] rec_addr_q [0:1];
+    logic [3:0]        full_q;                // record ready for the burst planner
+    logic [3:0]        busy_slot;             // record occupies a slot from commit until last W beat
+    logic [AXI_AW-1:0] rec_addr_q [0:3];
     logic [AXI_AW-1:0] base_q;
-    logic              wsel_q, rsel_q;
+    logic [1:0]        wsel_q;                // fill slot
     logic [3:0]        wcnt_q;
     logic              drop_q;
 
     logic [AXI_AW-1:0] wr_byte;
     logic              wr_start_word, wr_last_word, wr_take;
+    logic              slot_free;
 
     assign wr_byte       = base_q + AXI_AW'({wr_addr[AXI_AW-4:0], 3'b000});
     assign wr_start_word = (wcnt_q == 4'd0);
     assign wr_last_word  = (wcnt_q == 4'(NWORD - 1));
-    // At word 0 the buffer must be free; for the remaining words `drop_q` remembers that decision.
-    assign wr_take       = wr_start_word ? !full_q[wsel_q] : !drop_q;
+    assign slot_free     = !busy_slot[wsel_q];
+    assign wr_take       = wr_start_word ? slot_free : !drop_q;
 
     always_ff @(posedge clk) begin
         if (wr_en && wr_take) wbuf[{wsel_q, wcnt_q}] <= wr_data;
@@ -99,156 +88,217 @@ module rec_axi_wr
     logic rec_commit;
     assign rec_commit = wr_en && wr_last_word && wr_take;
 
+    // ------------------------------------------------------------------ burst descriptor ring
+    // A descriptor is one AXI INCR burst. A record that crosses 4 KB produces two descriptors.
+    logic [AXI_AW-1:0] desc_addr [0:DDEPTH-1];
+    logic [4:0]        desc_len  [0:DDEPTH-1]; // beats in this burst
+    logic [3:0]        desc_start[0:DDEPTH-1]; // word offset inside the record
+    logic [1:0]        desc_slot [0:DDEPTH-1];
+    logic              desc_last [0:DDEPTH-1]; // last burst of the record
+    logic [3:0]        push_q, aw_q, wp_q;     // ring pointers, low bits index the ring
+    logic              plan_split_q;
+    logic [AXI_AW-1:0] plan_addr_q;
+    logic [4:0]        plan_beats_q;
+    logic [1:0]        plan_slot_q;
+    logic [1:0]        pplan_q;
+
+    logic [3:0]        pend_w;
+    logic [3:0]        pend_aw;
+    assign pend_w  = push_q - wp_q;
+    assign pend_aw = push_q - aw_q;
+
+    // split calculation for the record at pplan_q
+    logic [12:0]       off13;
+    logic [9:0]        page_beats;
+    logic [4:0]        first_beats;
+    always_comb begin
+        off13 = {1'b0, rec_addr_q[pplan_q][11:0]};
+        page_beats = 10'((13'd4096 - off13) >> 3);
+        first_beats = 5'(NWORD);
+        if (page_beats < 10'(NWORD)) first_beats = page_beats[4:0];
+        if (first_beats == 5'd0) first_beats = 5'd1;
+    end
+
+    // ------------------------------------------------------------------ AW channel
+    localparam logic [3:0] MAX_OUT = 4'd4;
+    logic [3:0] b_out_q;
+    logic [31:0] words_q, bursts_q;
+    logic       aw_fire;
+    logic       b_fire;
+
+    assign aw_fire = m_axi_awvalid && m_axi_awready;
+    assign b_fire  = m_axi_bvalid && m_axi_bready;
+    assign m_axi_awvalid = (pend_aw != 4'd0) && (b_out_q < MAX_OUT);
+    assign m_axi_awaddr  = desc_addr[aw_q[2:0]];
+    assign m_axi_awlen   = 8'(desc_len[aw_q[2:0]]) - 8'd1;
+    assign m_axi_awsize  = 3'b011;
+    assign m_axi_awburst = 2'b01;
+    assign m_axi_awlock  = 1'b0;
+    assign m_axi_awcache = 4'b0011;
+    assign m_axi_awprot  = 3'b000;
+    assign m_axi_awqos   = 4'b0000;
+    assign m_axi_awregion= 4'b0000;
+    assign m_axi_bready  = 1'b1;
+
+    // ------------------------------------------------------------------ W channel
+    logic              w_active_q;
+    logic [3:0]        wbeat_q;
+    logic [1:0]        w_slot_q;
+    logic [3:0]        w_start_q;
+    logic [4:0]        w_len_q;
+    logic              w_last_q;
+    logic              w_fire;
+    logic              w_last_fire;
+    logic [3:0]        wp_next;
+    assign wp_next = wp_q + 4'd1;
+
+    assign m_axi_wvalid = w_active_q;
+    assign m_axi_wdata  = wbuf[{w_slot_q, 4'(w_start_q + wbeat_q)}];
+    assign m_axi_wstrb  = 8'hFF;
+    assign m_axi_wlast  = w_active_q && (wbeat_q == 4'(w_len_q - 5'd1));
+    assign w_fire       = m_axi_wvalid && m_axi_wready;
+    assign w_last_fire  = w_fire && m_axi_wlast;
+
+    // ------------------------------------------------------------------ storage/control update
     always_ff @(posedge clk) begin
         if (clr) begin
-            base_q      <= '0;
-            wsel_q      <= 1'b0;
-            wcnt_q      <= '0;
-            drop_q      <= 1'b0;
-            ovf         <= 1'b0;
+            base_q       <= '0;
+            wsel_q       <= 2'd0;
+            wcnt_q       <= '0;
+            drop_q       <= 1'b0;
+            ovf          <= 1'b0;
+            berr         <= 1'b0;
+            full_q       <= 4'b0000;
+            busy_slot    <= 4'b0000;
             rec_addr_q[0] <= '0;
             rec_addr_q[1] <= '0;
+            rec_addr_q[2] <= '0;
+            rec_addr_q[3] <= '0;
+            push_q       <= 4'd0;
+            aw_q         <= 4'd0;
+            wp_q         <= 4'd0;
+            pplan_q      <= 2'd0;
+            plan_split_q <= 1'b0;
+            plan_addr_q  <= '0;
+            plan_beats_q <= 5'd0;
+            plan_slot_q  <= 2'd0;
+            w_active_q   <= 1'b0;
+            wbeat_q      <= 4'd0;
+            w_slot_q     <= 2'd0;
+            w_start_q    <= 4'd0;
+            w_len_q      <= 5'd0;
+            w_last_q     <= 1'b0;
+            b_out_q      <= 4'd0;
+            words_q      <= 32'd0;
+            bursts_q     <= 32'd0;
         end else begin
             if (start) base_q <= base_addr;
+
+            // ---- fill side
             if (wr_en) begin
                 if (wr_start_word) begin
-                    drop_q <= full_q[wsel_q];
-                    if (full_q[wsel_q]) ovf <= 1'b1;
-                    rec_addr_q[wsel_q] <= wr_byte;
+                    drop_q <= !slot_free;
+                    if (!slot_free) ovf <= 1'b1;
+                    else rec_addr_q[wsel_q] <= wr_byte;
                 end
                 if (wr_last_word) begin
-                    // A DROPPED RECORD DOES NOT ADVANCE THE WRITE BUFFER. Toggling `wsel_q` for a record that was
-                    // never stored moved the writer to the OTHER slot while the reader still waited on the full one,
-                    // and the reader then sat on an empty slot forever (tb_rec_axi_wr case 4 to 5).
                     if (!wr_take) ovf <= 1'b1;
-                    else          wsel_q <= ~wsel_q;
+                    else begin
+                        full_q[wsel_q]    <= 1'b1;
+                        busy_slot[wsel_q] <= 1'b1;
+                        wsel_q            <= wsel_q + 2'd1;
+                    end
                     wcnt_q <= 4'd0;
                     drop_q <= 1'b0;
                 end else begin
                     wcnt_q <= wcnt_q + 4'd1;
                 end
             end
-        end
-    end
 
-    // ------------------------------------------------------------------ the AXI4 write master
-    typedef enum logic [1:0] {B_IDLE, B_AW, B_W, B_B} bstate_e;
-    bstate_e           bst_q;
-    logic [AXI_AW-1:0] awaddr_q;
-    logic [7:0]        beats_q;               // beats in the burst being issued
-    logic [3:0]        bidx_q;                // word index inside the record
-    logic [3:0]        bbeat_q;               // beat index inside the burst
-    logic              last_burst_q;          // the burst that just finished carried the record's last word
-    logic [31:0]       words_q, bursts_q;
-
-    logic [12:0]       off13;
-    logic [7:0]        first_beats;
-    assign off13 = {1'b0, rec_addr_q[rsel_q][11:0]};
-    assign first_beats = ((off13 + 13'(NWORD * 8)) > 13'd4096)
-                         ? 8'((13'd4096 - off13) >> 3)
-                         : 8'(NWORD);
-
-    logic rec_release;
-    assign rec_release = (bst_q == B_B) && m_axi_bvalid && last_burst_q;
-
-    always_ff @(posedge clk) begin
-        if (clr) begin
-            full_q <= 2'b00;
-        end else begin
-            if (rec_commit)  full_q[wsel_q] <= 1'b1;
-            if (rec_release) full_q[rsel_q] <= 1'b0;
-        end
-    end
-
-    always_ff @(posedge clk) begin
-        if (clr) begin
-            bst_q    <= B_IDLE;
-            awaddr_q <= '0;
-            beats_q  <= '0;
-            bidx_q   <= '0;
-            bbeat_q  <= '0;
-            last_burst_q <= 1'b0;
-            rsel_q   <= 1'b0;
-            words_q  <= '0;
-            bursts_q <= '0;
-            berr     <= 1'b0;
-        end else begin
-            case (bst_q)
-                B_IDLE: begin
-                    if (full_q[rsel_q]) begin
-                        awaddr_q <= rec_addr_q[rsel_q];
-                        beats_q  <= first_beats;
-                        bidx_q   <= 4'd0;
-                        bbeat_q  <= 4'd0;
-                        bst_q    <= B_AW;
-                    end
+            // ---- planner: turn one full record into one or two burst descriptors
+            // Reserve room in the descriptor ring for both W and AW; W can run ahead of AW when
+            // responses are in flight, and the ring must not overwrite an unissued AW descriptor.
+            if (plan_split_q) begin
+                if ((pend_w < 4'(DDEPTH)) && (pend_aw < 4'(DDEPTH))) begin
+                    desc_addr[push_q[2:0]]  <= plan_addr_q;
+                    desc_len[push_q[2:0]]   <= plan_beats_q;
+                    desc_start[push_q[2:0]] <= 4'(NWORD) - 4'(plan_beats_q);
+                    desc_slot[push_q[2:0]]  <= plan_slot_q;
+                    desc_last[push_q[2:0]]  <= 1'b1;
+                    push_q      <= push_q + 4'd1;
+                    full_q[plan_slot_q] <= 1'b0;
+                    pplan_q     <= pplan_q + 2'd1;
+                    plan_split_q <= 1'b0;
                 end
-                B_AW: begin
-                    if (m_axi_awready) begin
-                        bursts_q <= bursts_q + 32'd1;
-                        bst_q    <= B_W;
-                    end
+            end else if (full_q[pplan_q] && (pend_w < 4'(DDEPTH)) && (pend_aw < 4'(DDEPTH))) begin
+                desc_addr[push_q[2:0]]  <= rec_addr_q[pplan_q];
+                desc_len[push_q[2:0]]   <= first_beats;
+                desc_start[push_q[2:0]] <= 4'd0;
+                desc_slot[push_q[2:0]]  <= pplan_q;
+                desc_last[push_q[2:0]]  <= (first_beats == 5'(NWORD));
+                push_q <= push_q + 4'd1;
+                if (first_beats == 5'(NWORD)) begin
+                    full_q[pplan_q] <= 1'b0;
+                    pplan_q <= pplan_q + 2'd1;
+                end else begin
+                    plan_split_q <= 1'b1;
+                    plan_addr_q  <= rec_addr_q[pplan_q] + AXI_AW'({first_beats, 3'b000});
+                    plan_beats_q <= 5'(NWORD) - first_beats;
+                    plan_slot_q  <= pplan_q;
                 end
-                B_W: begin
-                    if (m_axi_wready) begin
-                        words_q <= words_q + 32'd1;
-                        if (8'(bbeat_q) == (beats_q - 8'd1)) begin
-                            // THIS BURST'S LAST BEAT. Every burst has its own B response before the next one, so the
-                            // FSM goes to B_B either way; `last_burst_q` says whether the record is finished.
-                            if (bidx_q == 4'(NWORD - 1)) begin
-                                last_burst_q <= 1'b1;
-                            end else begin
-                                // the record crossed 4 KB: the rest goes in one more burst at the next boundary
-                                last_burst_q <= 1'b0;
-                                awaddr_q <= awaddr_q + AXI_AW'({beats_q, 3'b000});
-                                bidx_q   <= bidx_q + 4'd1;
-                                beats_q  <= 8'(NWORD) - (8'(bidx_q) + 8'd1);
-                                bbeat_q  <= 4'd0;
-                            end
-                            bst_q <= B_B;
-                        end else begin
-                            bbeat_q <= bbeat_q + 4'd1;
-                            bidx_q  <= bidx_q + 4'd1;
-                        end
-                    end
-                end
-                B_B: begin
-                    if (m_axi_bvalid) begin
-                        if (m_axi_bresp != 2'b00) berr <= 1'b1;
-                        if (last_burst_q) begin
-                            rsel_q <= ~rsel_q;
-                            bst_q  <= B_IDLE;
-                        end else begin
-                            bst_q  <= B_AW;          // the remaining part of the split record
-                        end
-                    end
-                end
-                default: bst_q <= B_IDLE;
+            end
+
+            // ---- AW handshake and B responses
+            if (aw_fire) begin
+                aw_q     <= aw_q + 4'd1;
+                bursts_q <= bursts_q + 32'd1;
+            end
+            case ({aw_fire, b_fire})
+                2'b10: b_out_q <= b_out_q + 4'd1;
+                2'b01: b_out_q <= b_out_q - 4'd1;
+                default: ;
             endcase
+            if (b_fire && (m_axi_bresp != 2'b00)) berr <= 1'b1;
+
+            // ---- W channel: stream beats with no idle clock between ready descriptors
+            if (w_active_q) begin
+                if (w_fire) begin
+                    words_q <= words_q + 32'd1;
+                    if (m_axi_wlast) begin
+                        wp_q <= wp_next;
+                        if (w_last_q) busy_slot[w_slot_q] <= 1'b0;
+                        // Start the next descriptor on the same edge when it is already pushed and
+                        // its AW is done or fires on this edge.
+                        if ((aw_q != wp_next) || aw_fire) begin
+                            w_active_q <= 1'b1;
+                            wbeat_q    <= 4'd0;
+                            w_slot_q   <= desc_slot[wp_next[2:0]];
+                            w_start_q  <= desc_start[wp_next[2:0]];
+                            w_len_q    <= desc_len[wp_next[2:0]];
+                            w_last_q   <= desc_last[wp_next[2:0]];
+                        end else begin
+                            w_active_q <= 1'b0;
+                            wbeat_q    <= 4'd0;
+                        end
+                    end else begin
+                        wbeat_q <= wbeat_q + 4'd1;
+                    end
+                end
+            end else if (wp_q != push_q) begin
+                w_active_q <= 1'b1;
+                wbeat_q    <= 4'd0;
+                w_slot_q   <= desc_slot[wp_q[2:0]];
+                w_start_q  <= desc_start[wp_q[2:0]];
+                w_len_q    <= desc_len[wp_q[2:0]];
+                w_last_q   <= desc_last[wp_q[2:0]];
+            end
         end
     end
 
-    assign m_axi_awaddr   = awaddr_q;
-    assign m_axi_awlen    = beats_q - 8'd1;
-    assign m_axi_awsize   = 3'b011;           // 8 bytes a beat
-    assign m_axi_awburst  = 2'b01;            // incrementing
-    assign m_axi_awlock   = 1'b0;
-    assign m_axi_awcache  = 4'b0011;          // the same value the DMA's own AXI master carries
-    assign m_axi_awprot   = 3'b000;
-    assign m_axi_awqos    = 4'b0000;
-    assign m_axi_awregion = 4'b0000;
-    assign m_axi_awvalid  = (bst_q == B_AW);
-    assign m_axi_wdata    = wbuf[{rsel_q, bidx_q}];
-    assign m_axi_wstrb    = 8'hFF;
-    assign m_axi_wlast    = (bst_q == B_W) && (8'(bbeat_q) == (beats_q - 8'd1));
-    assign m_axi_wvalid   = (bst_q == B_W);
-    assign m_axi_bready   = (bst_q == B_B);
-
-    assign busy     = (bst_q != B_IDLE) || (full_q != 2'b00) || (wcnt_q != 4'd0);
-    // The writer slot is still full: the producer must not start the next record (mid-record the slot was free at
-    // word 0 and cannot become full under the writer, so this is only seen at a record boundary).
-    assign wr_stall = full_q[wsel_q];
+    assign busy     = (busy_slot != 4'b0000) || (full_q != 4'b0000) || (wcnt_q != 4'd0) ||
+                      (pend_w != 4'd0) || (plan_split_q) || (b_out_q != 4'd0);
+    assign wr_stall = (wcnt_q == 4'd0) && busy_slot[wsel_q];
     assign words    = words_q;
-    assign bursts = bursts_q;
+    assign bursts   = bursts_q;
 
 endmodule

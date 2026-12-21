@@ -61,7 +61,8 @@ module aux_cpu (
     logic [7:0]  ex_x, ex_y, ex_eff_addr;
     logic [63:0] ex_a, ex_b, ex_src, ex_const, ex_exp, ex_log;
     logic [63:0] ex_alu_a, ex_alu_b;
-    logic        ex_is_sub;
+    (* max_fanout = 16 *) logic ex_is_sub;
+    logic        ex_negabs;
 
     assign ir = prog_d;
     assign op = ir[17:12];
@@ -73,6 +74,16 @@ module aux_cpu (
 
     function automatic logic [63:0] sx12(input logic [11:0] v);
         sx12 = {{52{v[11]}}, v};
+    endfunction
+    // Balanced four-input zero tree: three LUT4 levels instead of the carry-chain reduction the tool built.
+    function automatic logic z64(input logic [63:0] v);
+        logic [15:0] a;
+        logic [3:0]  b;
+        begin
+            for (int i = 0; i < 16; i++) a[i] = ~(|v[4*i +: 4]);
+            for (int i = 0; i < 4; i++)  b[i] = &a[4*i +: 4];
+            z64 = &b;
+        end
     endfunction
     function automatic logic is_special(input logic [7:0] a);
         is_special = (a == 8'hF6) || (a == 8'hF7) || (a == 8'hF8) || (a == 8'hF9)
@@ -200,25 +211,41 @@ module aux_cpu (
         is_sub_live = (op == O_SUB) || (op == O_CMP);
     end
 
-    // Shared negate/absolute value for the iterative BITLEN start (the live A is still the operand there).
-    logic [63:0] neg_a, abs_a;
+    // ONE 64-bit add/subtract unit serves ADD/SUB/CMP, NEG/ABS in execute and the
+    // live absolute value that starts BITLEN. The three functions never run together.
+    // The operand select uses only registered state (ex_valid and ex_op). The raw program
+    // word never enters the carry chain: the block-RAM clock-to-out plus decode plus a
+    // 64-bit carry measured 12.009 ns when is_bitlen selected the live operand.
+    logic [63:0] add_a, add_b, add_res;
+    logic        add_sub, negabs_ex;
+    logic [63:0] abs_a;
+    assign negabs_ex = ex_negabs;
     always_comb begin
-        neg_a = 64'd0 - A;
-        abs_a = A[63] ? neg_a : A;
+        if (!ex_valid) begin
+            add_a = 64'd0; add_b = A; add_sub = 1'b1;
+        end else if (negabs_ex) begin
+            add_a = 64'd0; add_b = ex_a; add_sub = 1'b1;
+        end else begin
+            add_a = ex_alu_a; add_b = ex_alu_b; add_sub = ex_is_sub;
+        end
+        add_res = add_a + (add_sub ? ~add_b : add_b) + {63'd0, add_sub};
     end
+    assign abs_a = A[63] ? add_res : A;
+    logic add_zero;
+    assign add_zero = z64(add_res);
 
     // Execute-stage arithmetic, decoded from the registered instruction and operands.
     logic [63:0] ex_addsub_res, ex_bit_res, ex_neg_a, ex_abs_a, ex_cmp_res;
     logic        ex_cmp_lt_s;
     always_comb begin
-        ex_addsub_res = ex_alu_a + (ex_is_sub ? ~ex_alu_b : ex_alu_b) + {63'd0, ex_is_sub};
+        ex_addsub_res = add_res;
         unique case (ex_op)
             O_AND:   ex_bit_res = ex_a & ex_src;
             O_OR:    ex_bit_res = ex_a | ex_src;
             default: ex_bit_res = 64'd0;
         endcase
-        ex_neg_a  = 64'd0 - ex_a;
-        ex_abs_a  = ex_a[63] ? ex_neg_a : ex_a;
+        ex_neg_a  = add_res;
+        ex_abs_a  = ex_a[63] ? add_res : ex_a;
         ex_cmp_res = ex_addsub_res;
         ex_cmp_lt_s = (ex_alu_a[63] ^ ex_alu_b[63]) ? ex_alu_a[63] : ex_cmp_res[63];
     end
@@ -226,40 +253,49 @@ module aux_cpu (
     // ------------------------------------------------------------------ execute-stage combinational results
     // ONE RESULT BUS FOR A, B AND MEMORY WRITES. Every instruction writes at most one of A/B except XCHG;
     // XCHG writes A from the bus and B directly from ex_a. Store data rides the same bus.
+    // The adder result takes one 2:1 mux level, not the full opcode mux, because its carry chain is the
+    // longest input of the bus; res_other covers every other opcode.
     logic        do_wr_a, do_wr_b, do_wr_x, do_wr_y;
-    logic [63:0] res;
+    logic [63:0] res, res_other;
     logic [7:0]  wx, wy;
     logic        upd_res, upd_cmp;
+    logic        adder_res_sel, adder_op_all;
+    assign adder_op_all  = (ex_op == O_ADD) || (ex_op == O_SUB) || (ex_op == O_NEG) || (ex_op == O_ABS);
+    assign adder_res_sel = (ex_op == O_ADD) || (ex_op == O_SUB) || (ex_op == O_NEG) ||
+                           ((ex_op == O_ABS) && ex_a[63]);
+    assign res = adder_res_sel ? add_res : res_other;
+    logic res_other_zero;
+    assign res_other_zero = z64(res_other);
 
     always_comb begin
         do_wr_a = 0; do_wr_b = 0; do_wr_x = 0; do_wr_y = 0;
-        res = 0; wx = 0; wy = 0;
+        res_other = 0; wx = 0; wy = 0;
         upd_res = 0; upd_cmp = 0;
         case (ex_op)
-            O_LDI:  begin res = sx12(ex_payload); do_wr_a = 1; upd_res = 1; end
-            O_LDBI: begin res = sx12(ex_payload); do_wr_b = 1; end
-            O_LDC:  begin res = ex_const; do_wr_a = 1; upd_res = 1; end
-            O_LDCB: begin res = ex_const; do_wr_b = 1; end
-            O_LD:   begin res = ex_src; do_wr_a = 1; upd_res = 1; end
-            O_LDB:  begin res = ex_src; do_wr_b = 1; end
-            O_MOVBA:begin res = ex_a; do_wr_b = 1; end
-            O_XCHG: begin res = ex_b; do_wr_a = 1; do_wr_b = 1; end
-            O_ADD, O_SUB: begin res = ex_addsub_res; do_wr_a = 1; upd_res = 1; end
-            O_AND, O_OR: begin res = ex_bit_res; do_wr_a = 1; upd_res = 1; end
+            O_LDI:  begin res_other = sx12(ex_payload); do_wr_a = 1; upd_res = 1; end
+            O_LDBI: begin res_other = sx12(ex_payload); do_wr_b = 1; end
+            O_LDC:  begin res_other = ex_const; do_wr_a = 1; upd_res = 1; end
+            O_LDCB: begin res_other = ex_const; do_wr_b = 1; end
+            O_LD:   begin res_other = ex_src; do_wr_a = 1; upd_res = 1; end
+            O_LDB:  begin res_other = ex_src; do_wr_b = 1; end
+            O_MOVBA:begin res_other = ex_a; do_wr_b = 1; end
+            O_XCHG: begin res_other = ex_b; do_wr_a = 1; do_wr_b = 1; end
+            O_ADD, O_SUB: begin do_wr_a = 1; upd_res = 1; end
+            O_AND, O_OR: begin res_other = ex_bit_res; do_wr_a = 1; upd_res = 1; end
             O_CMP:  begin upd_cmp = 1; end
-            O_EXP:  begin res = ex_exp; do_wr_a = 1; upd_res = 1; end
-            O_LOG:  begin res = ex_log; do_wr_a = 1; upd_res = 1; end
+            O_EXP:  begin res_other = ex_exp; do_wr_a = 1; upd_res = 1; end
+            O_LOG:  begin res_other = ex_log; do_wr_a = 1; upd_res = 1; end
             O_SETX: begin wx = ex_payload[7:0]; do_wr_x = 1; end
             O_SETY: begin wy = ex_payload[7:0]; do_wr_y = 1; end
             O_INCX: begin wx = ex_x + 8'd1; do_wr_x = 1; end
             O_INCY: begin wy = ex_y + 8'd1; do_wr_y = 1; end
             O_CMPXI: begin upd_cmp = 1; end
-            O_GETX: begin res = {56'd0, ex_x}; do_wr_a = 1; upd_res = 1; end
-            O_NEG:  begin res = ex_neg_a; do_wr_a = 1; upd_res = 1; end
-            O_ABS:  begin res = ex_abs_a; do_wr_a = 1; upd_res = 1; end
+            O_GETX: begin res_other = {56'd0, ex_x}; do_wr_a = 1; upd_res = 1; end
+            O_NEG:  begin do_wr_a = 1; upd_res = 1; end
+            O_ABS:  begin res_other = ex_a; do_wr_a = 1; upd_res = 1; end
             O_MOVYA: begin wy = ex_a[7:0]; do_wr_y = 1; end
-            O_ST:   begin res = ex_a; end
-            O_STB:  begin res = ex_b; end
+            O_ST:   begin res_other = ex_a; end
+            O_STB:  begin res_other = ex_b; end
             default: ;
         endcase
     end
@@ -277,7 +313,7 @@ module aux_cpu (
             ex_valid <= 1'b0; ex_op <= '0; ex_payload <= '0; ex_mode <= '0;
             ex_x <= '0; ex_y <= '0; ex_eff_addr <= '0;
             ex_a <= '0; ex_b <= '0; ex_src <= '0; ex_const <= '0; ex_exp <= '0; ex_log <= '0;
-            ex_alu_a <= '0; ex_alu_b <= '0; ex_is_sub <= 1'b0;
+            ex_alu_a <= '0; ex_alu_b <= '0; ex_is_sub <= 1'b0; ex_negabs <= 1'b0;
             for (int i = 0; i < 8; i++) stk[i] <= 12'd0;
         end else if (boot) begin
             boot <= 1'b0; pc <= 12'd0; ex_valid <= 1'b0;
@@ -295,12 +331,12 @@ module aux_cpu (
                     fn   <= (ex_x <  ex_payload[7:0]);
                     flts <= (ex_x <  ex_payload[7:0]);
                 end else begin
-                    fz <= (ex_cmp_res == 64'd0);
+                    fz <= add_zero;
                     fn <= ex_cmp_res[63];
                     flts <= ex_cmp_lt_s;
                 end
             end else if (upd_res) begin
-                fz <= (res == 64'd0);
+                fz <= adder_op_all ? add_zero : res_other_zero;
                 fn <= res[63];
                 flts <= res[63];
             end
@@ -309,7 +345,7 @@ module aux_cpu (
                 if (A == 64'd0) begin
                     sh_busy <= 1'b0;
                     A <= 64'd0;
-                    fz <= 1'b1; fn <= 1'b0; flts <= 1'b0;
+                    fz <= 1'b0; fn <= 1'b0; flts <= 1'b0;
                     pc <= pc + 12'd1;
                 end else if (A[63:1] == 63'd0) begin
                     sh_busy <= 1'b0;
@@ -372,6 +408,7 @@ module aux_cpu (
             ex_alu_a   <= alu_a_live;
             ex_alu_b   <= alu_b_live;
             ex_is_sub  <= is_sub_live;
+            ex_negabs  <= (op == O_NEG) || (op == O_ABS);
             if (op == O_CALL) begin
                 stk[sp] <= pc + 12'd1;
                 sp <= sp + 3'd1;

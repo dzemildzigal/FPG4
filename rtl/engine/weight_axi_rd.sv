@@ -73,14 +73,14 @@ module weight_axi_rd
     // Burst length for the next AR: min(MAX_BURST, beats left to issue, beats to the 4 KB page end).
     logic [12:0]        page_left;
     logic [9:0]         beats_4k;
-    logic [5:0]         len_c;
+    logic [6:0]         len_c;
     always_comb begin
         page_left = 13'd4096 - {1'b0, addr_q[11:0]};
         beats_4k  = page_left[12:3];
-        len_c     = 6'(MAX_BURST);
-        if (issue_left_q < 16'(len_c)) len_c = issue_left_q[5:0];
-        if (beats_4k < 10'(len_c))     len_c = beats_4k[5:0];
-        if (len_c == 6'd0)             len_c = 6'd1;
+        len_c     = 7'(MAX_BURST);
+        if (issue_left_q < 16'(len_c)) len_c = issue_left_q[6:0];
+        if (beats_4k < 10'(len_c))     len_c = beats_4k[6:0];
+        if (len_c == 7'd0)             len_c = 7'd1;
     end
 
     assign beat_valid = active_q && m_axi_rvalid;

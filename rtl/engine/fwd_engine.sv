@@ -200,6 +200,29 @@ module fwd_engine
     logic                     tmax_start, tmax_valid, tmax_last, tmax_done;
     logic signed [ACC_W-1:0]  tmax_v[4];
     logic signed [ACC_W-1:0]  ser_unused[4];
+    logic                     o_relu_unused;
+    logic signed [ACC_W:0]    o_sum_unused[LANES];
+    logic signed [ACC_W-1:0]  o_data_shell[LANES];
+    generate
+        if (LANES == 64) begin : g_out_act
+            always_comb for (int k = 0; k < LANES; k++)
+                o_data[k] = act_sat(o_sum_unused[k], o_relu_unused);
+        end else begin : g_out_pass
+            always_comb for (int k = 0; k < LANES; k++)
+                o_data[k] = o_data_shell[k];
+        end
+    endgenerate
+    logic                     x_enc_done_unused, x_enc_clip_unused;
+    payload_t                 x_enc_p_unused[BLOCK];
+    scale_t                   x_enc_scale_unused;
+    logic signed [ACC_W-1:0]  x_enc_v_zero[BLOCK];
+    logic                     x_enc_vs_zero[BLOCK];
+    always_comb begin
+        for (int k = 0; k < BLOCK; k++) begin
+            x_enc_v_zero[k]  = '0;
+            x_enc_vs_zero[k] = 1'b0;
+        end
+    end
 
     fwd_shell #(.AW(AW), .ACC_DEPTH(ACC_DEPTH), .ACC_RGN(ACC_RGN), .ENC_RGN(ENC_RGN), .LANES(LANES), .FMT(FMT)) u_shell (
         .clk(clk), .clr(clr),
@@ -219,7 +242,8 @@ module fwd_engine
         .mlayer(mlayer), .stall(stall), .relu_en(relu_en), .start(start), .busy(busy), .done(done),
         .bw_en(bw_en), .bw_addr(bw_addr), .bw_data(bw_data),
         .bw_lane_we(1'b0), .bw_lane_addr('0), .bw_lane_idx(7'd0), .bw_lane_data('0),
-        .o_req(o_req), .o_addr(o_addr), .o_addr_in(o_addr_in), .o_valid(o_valid), .o_addr_out(o_addr_out), .o_data(o_data),
+        .o_req(o_req), .o_addr(o_addr), .o_addr_in(o_addr_in), .o_valid(o_valid), .o_addr_out(o_addr_out), .o_data(o_data_shell),
+        .o_relu(o_relu_unused), .o_block(), .o_sum(o_sum_unused),
         .o_ser_valid(), .o_ser_idx(), .o_ser_data(ser_unused),
         .raw_acc(raw_acc), .fires32(fires32), .acc_stats(acc_stats), .busy_cycles(busy_cycles), .wr_pulses(wr_pulses),
         .first_fire(first_fire), .bridge_bytes(bridge_bytes), .tick_eng(tick_eng), .fires(fires), .phase(phase),
@@ -243,7 +267,11 @@ module fwd_engine
         .sh_enc_clip(sh_enc_clip), .sh_enc_done(sh_enc_done),
         .sh_max_start(sh_max_start), .sh_max_valid(sh_max_valid), .sh_max_last(sh_max_last),
         .sh_max_v(sh_max_v), .sh_max_clr(sh_max_clr),
-        .sh_amax_mag(sh_amax_mag), .sh_mag_now(sh_mag_now), .sh_amax_done(sh_amax_done));
+        .sh_amax_mag(sh_amax_mag), .sh_mag_now(sh_mag_now), .sh_amax_done(sh_amax_done),
+        .x_enc_start(1'b0), .x_enc_p_exp(9'sd0), .x_enc_up(1'b0),
+        .x_enc_v(x_enc_v_zero), .x_enc_vs(x_enc_vs_zero), .x_enc_amax('0),
+        .x_enc_done(x_enc_done_unused), .x_enc_p(x_enc_p_unused),
+        .x_enc_scale(x_enc_scale_unused), .x_enc_clip(x_enc_clip_unused));
 
     train_top #(.NLAYER(2), .BLOCK(BLOCK), .LANES(LANES), .DW(40), .GW(48), .PW(7), .NT(256), .TAW(8), .NB(8), .NF(64), .RAW(32))
     u_train (

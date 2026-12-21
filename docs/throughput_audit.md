@@ -118,3 +118,149 @@ The requantisation path serves the layer-to-layer activation loop, not only infe
 Area changes must preserve this loop and its output values. The loop is the reason a wide layer can run while
 the DDR stream serves weights; the throughput target is to overlap the loop with maximum DDR traffic so the
 only wait is on the DDR FIFOs.
+
+
+## Stream scheduler building blocks (2026-12-22)
+
+The 64-lane engine uses two 64-bit write ports and two 64-bit record read channels.
+
+| Block | Function | Gate result | Data-span utilization (100 % required) | Total clocks (fixed fill included) | OOC area |
+|---|---|---|---|---|---|
+| `rec_axi_wr` (four buffers, early W start, same-edge AW/W chain, pend_aw ring guard) | one record write master, four 16-word buffers, pipelined AW/W/B, 4 KB split | `tb_rec_axi_wr` 128 checks | `data_bpc 8.000`, `data_span 1536`, `data_bubbles 0` = **100.0 %** | 1,553 for 1,536 beats | **396 LUT, 314 FF, 0 BRAM, 0 DSP, 7.635 ns / 13 levels (`rec3`)** |
+| `rec_wr_dual` | two independent record write channels, each with its own base address and AXI4 master | `tb_rec_wr_dual` 3,335 checks | `data_span0 1536`, `data_span1 1536`, `bubbles0 0`, `bubbles1 0`, `agg_data_span 1536` = **16.000 B/clk = 100.0 %**, `producer_stalls 0` | 1,551 for 3,072 beats | second channel reuses `rec_axi_wr` |
+| `rec_axi_rd` (three-stage planner, PL_PAGE folded into PL_IDLE) | one record read master, four BRAM slots, up to 8 bursts in flight, 4 KB split | `tb_rec_axi_rd` 40 checks | `data_span 2048`, `data_bubbles 0`, `consumer_gaps 0` = **8.000 B/clk = 100.0 %** | 2,088 for 2,048 beats | **290 LUT, 662 FF, 1 BRAM, 0 DSP, 4.224 ns / 3 levels (`recrd4`)** |
+| `rec_rd_dual` | two independent record read channels (even/odd records); each channel delivers 1 word/clk to its consumer | `tb_rec_rd_dual` 30 checks | `data_span0 2048`, `data_span1 2048`, `bubbles0 0`, `bubbles1 0`, `agg_data_span 2048` = **16.000 B/clk = 100.0 %**, `take_span0/1 2017` (consumer zero gaps) | 2,088 for 4,096 beats | 678 LUT, 1,326 FF, 2 BRAM, 0 DSP, 4.732 ns / 7 levels (`recrdd`, before planner edit) |
+| `weight_axi_rd` (`MAX_BURST 64`, `OUTSTANDING 16`) | weight read master, 64-beat bursts | `tb_weight_rate` 8 checks | `data_span 4096`, `data_bubbles 0` = **8.000 B/clk = 100.0 %** | 4,101 for 4,096 beats | built at `MAX_BURST(64)` at three top readers |
+| `weight_merge3` | three input ports feed one tuple per clock | `tb_weight_rate` 8 checks | `data_span 512`, `data_bubbles 0` = **24.000 B/clk = 100.0 %** | 515 for 512 tuples | 3-port merge |
+| `stream_rd_mux2` | two logical AXI4 read masters share one physical read port; valid/ready gated by select | `tb_stream_rd_mux2` 23 checks | combinational path | n/a | not yet measured OOC |
+| `stream_rd_arb2` | round-robin two-client AXI4 read arbiter with response-order queue; next client AR accepted while current client R drains | `tb_stream_rd_arb2` 19 checks | handoff `data_span 8`, `bubbles 0`; long 512 beats, `data_span 512`, `bubbles 0`, **`data_bpc 8.000` = 100.0 %** | n/a per stream | **381 LUT, 160 FF, 0 BRAM, 0 DSP, 5.773 ns / 5 levels (`arb2`)** |
+| `stream_mon` | per-port AXI4 counter tap: bytes requested/granted, busy cycles, stalls, bursts in flight, max bursts in flight | `tb_stream_mon` 23 checks | n/a | n/a | not yet measured OOC |
+
+One-cycle planner attempt (rejected): combining the page subtract, length compare, and next-address update into one path gave 314 LUT, 602 FF, 9.172 ns / 11 levels (WNS -1.425 ns). Folding the idle PL_PAGE state into PL_IDLE keeps one clock saving per burst start with 290 LUT and 4.224 ns / 3 levels.
+
+Strict utilization rule: every bench counts beats inside the active data span from the first transferred beat to the last transferred beat. A bench fails when `data_bubbles` is not zero, when the consumer has a gap after the first record, or when a continuous producer is stalled. Fixed pipeline fill before the first beat and completion after the last beat is reported in the total cycle column; it is not counted as data utilization. A port clock counts as wasted when a descriptor is queued and its data is available, and the port does not transfer a beat on that clock. The stream scheduler must start the next queued stream on the port on the clock after the last beat and overlap consumer drain with the next stream.
+
+Block-design change for the second write port:
+
+- `int2` is an `axi_interconnect` on `ps/S_AXI_HP3`.
+- `int2/S00_AXI` carries `fwdtop/m_axi_w` (weight read).
+- `int2/S01_AXI` carries `fwdtop/m_axi_rec2` (second record write).
+- `int2/M00_AXI` goes through `w_pc` (`axi_protocol_converter`, AXI3) to `ps/S_AXI_HP3`.
+- `FPG4_VALIDATE_ONLY=1` validates `fwd.bd` with no errors.
+- `engine_top_s2` and `engine_top_bd.v` expose `m_axi_rec2_*` and instantiate `rec_wr_dual`; channel 1 is idle until the optimizer connects.
+
+The two write channels remove the single-write-port floor: each channel accepts one 64-bit word per clock, so the record write path can move 16 bytes per clock when both producers are active. The second record read channel `rec_rd_dual` reads even and odd records in parallel and delivers 2 words per clock to the optimizer when Phase 3 connects it.
+
+Port direction plan for zero idle clocks: each PS HP port carries independent read and write channels. HP2 carries record write 0 on AW/W/B and record read 0 on AR/R at the same time. HP3 carries record write 1 on AW/W/B and a weight read or record read 1 on AR/R. HP0 and HP1 carry weight reads, and `stream_rd_arb2` lets a record read share one of those read channels with zero R bubbles at the handoff. The scheduler must start the next queued stream on the port on the clock after the last beat of the current stream; a clock is wasted when a descriptor is queued with available data and the port moves no beat.
+
+
+## Masked softmax replacement sweep (2026-12-23)
+
+`softmax_compact` replaces the aux microcode softmax path in `engine_top_s2`. The host register
+window and arithmetic stay bit-exact against `tb_softmax_compact` (539 checks, all variants below
+PASS the same bench before synthesis). All measurements use OOC `syn.tcl` with the 8.000 ns probe.
+
+| Variant | Main change | LUT | FF | BRAM | Worst path | Levels |
+|---|---|---:|---:|---:|---:|---:|
+| `smcmp` | Baseline before rewrite | 5,027 | 3,600 | 1 | 16.448 ns | 30 |
+| `sm2` | BRAM storage for z and result rows | 2,943 | 1,835 | 2 | 16.728 ns | 34 |
+| `sm3` | Width and removal batch | 2,600 | 1,375 | 2 | 17.022 ns | 31 |
+| `sm4` | Width and removal batch | 2,433 | 1,086 | 2 | 16.941 ns | 34 |
+| `sm5` | One-bit shared shifter, shared multiplicand | 2,121 | 1,105 | 2 | 16.816 ns | 35 |
+| `sm6` | `pre_share` layout | 1,941 | 1,085 | 2 | 10.785 ns | 17 |
+| `sm7` | Registered shift finalize | 2,064 | 921 | 2 | 13.252 ns | 19 |
+| `sm8` | Registered shift finalize | 1,993 | 1,040 | 2 | 10.426 ns | 22 |
+| `sm9` | `iter1` + `log_b_q` + remove multiplier registers | 2,115 | 1,037 | 2 | 16.822 ns | 33 |
+| `sm10` | `iter1` + `log_b_q` only | 2,116 | 1,112 | 2 | 16.369 ns | 33 |
+| `sm11` | `iter1` plain | 2,121 | 1,105 | 2 | 16.816 ns | 35 |
+| `sm12` | Variant E: registered shift result | 1,941 | 1,085 | 2 | 10.785 ns | 17 |
+| `sm13` | Variant F: log pipeline + radix-2 divider | 1,760 | 1,124 | 2 | 7.707 ns | 8 |
+| `sm14` | Variant G: divider uses shared subtractor | 1,742 | 1,125 | 2 | 7.920 ns | 8 |
+| `sm15` | Variant H: 35-bit widths | 1,690 | 1,115 | 2 | 7.893 ns | 8 |
+| `sm16` | Variant I: split log adds on shared adder | **1,678** | **1,120** | **2** | **7.337 ns** | 16 |
+| `auxmin` | Aux microcode kept, minimal host window | 1,235 | 706 | 5 | 8.579 ns | 7 |
+| `aux_cpu` | Aux CPU alone, OOC | 1,036 | 555 | 1 | 8.747 ns | 9 |
+
+DSP = 0 on every row. `sm13` through `sm16` meet the 8.000 ns probe. `sm16` is the current
+`rtl/top/softmax_compact.sv`: smallest LUT count of the hardwired variants and fastest probe path.
+`auxmin` uses fewer LUT and FF but costs 5 BRAM, so it was not adopted.
+
+Critical path history:
+- `sm6`: `log_x_q_reg[35]/C` to `mul_a_q_reg[48]/D`, 10.785 ns, logic 3.813 ns (35.355 %), route
+  6.972 ns (64.645 %), 17 levels.
+- `sm7`: `log_x_q_reg[35]/C` to `sh_acc_q_reg[43]/D`, 13.252 ns, logic 4.408 ns (33.263 %), route
+  8.844 ns (66.737 %), 19 levels.
+- `sm8`: `cur_q_reg[0]/C` to `max_q_reg[0]/CE`, 10.426 ns, logic 5.155 ns (49.444 %), route
+  5.271 ns (50.556 %), 22 levels, 167 failing endpoints, worst slack -2.679 ns.
+- `sm14`: 0 failing endpoints, worst slack +0.109 ns; worst path `log_x_q_reg[34]/C` to
+  `sh_cnt_q_reg[2]/D`, logic 1.822 ns (23.005 %), route 6.098 ns (76.995 %), 8 levels.
+
+Streaming encoder defects found after the softmax swap:
+
+1. Commit `32c1569` removed the copy bank from `enc_block_dual` and read the caller's source
+   directly. The streaming collector releases its shelf when the encoder starts, so the next
+   readout overwrote values during the 16 quantising clocks. Layer-0 readout, block maximum, and
+   scale values stayed correct, while payload codes were wrong in several positions. The copy bank
+   and rotating head pick are restored in `enc_block_dual`. Block-0 payload codes then matched the
+   reference exactly.
+2. The readout takes 29 clocks per block and the shared encoder takes 31 clocks. `enc_hold` covered
+   only `col_full` (the sealed shelf), so the readout started block 1 while the encoder was still in
+   the DONE state for block 0. The encoder ignored that start and block 1 was lost. `enc_hold` in
+   `fwd_shell` now also covers `enc_running` for the small and old-wide paths. The readout waits
+   while the encoder owns the shelf. `tb_stream_model_lane_s2` then passed with 195 checks, 16
+   images x 12 words exact (`258810 ns`). The old-top `tb_stream_model_lane` also passed 195
+   checks. The 64-lane benches `tb_stream_model_l64_s2` and `tb_stream_model_l64` both passed
+   1,027 checks, 16 images x 64 words exact. The L8, L16, and L32 fixtures were copied to the build
+   host for the matching stream gates.
+
+
+## Flat `engine_top_s2` after softmax swap (`int24`, 2026-12-23)
+
+`syn_int24` uses `engine_top_s2 "NLAYER=3,NLW=2,PW=7,RAW=32,AW=12,LANES=64"`, `general.maxThreads 16`:
+
+| Metric | `int23` | `int24` |
+|---|---:|---:|
+| LUT | 50,521 | **50,431** |
+| FF | 55,689 | **55,108** |
+| BRAM | 131 | **128** |
+| DSP | 0 | **0** |
+| Worst path | 8.767 ns / 9 levels | **7.874 ns / 18 levels** |
+| Timing report | n/a | 0 failing endpoints, worst slack **+0.151 ns** at 8.000 ns |
+
+`int24` meets the 8.000 ns OOC probe and sits 2,769 LUT under the 7z020 device limit (31 LUT over
+the ~50,400 LUT routing-congestion point). Worst path is `u_train/u_core/st_reg[1]/C` to
+`u_train/u_core/bsum_q_reg[15][45]/D`: logic 3.473 ns (44.107 %), route 4.401 ns (55.893 %),
+`CARRY4=12 LUT3=1 LUT6=5`.
+
+Synthesis found one multi-driver warning in the rewritten `out_stream`: `relu_q` had a reset
+assignment in the main state-machine `always_ff` and in the packer `always_ff`. The extra main
+reset was removed so one always block owns `relu_q`.
+
+`rec_wr_dual` channel 1 stays idle until the optimizer connects; `int24` includes the softmax
+swap and the dual write port.
+
+## `int25` and complete stream gate (2026-12-23)
+
+`syn_int25` repeats `int24` with the three streaming fixes (encoder copy bank, `enc_hold`, and
+`out_stream`) and gets **50,433 LUT, 55,107 FF, 128 BRAM, 0 DSP, 7.874 ns / 18 levels**, 0 failing
+endpoints, worst slack **+0.151 ns** at the 8.000 ns probe. The worst path is unchanged.
+
+`out_stream` configures one block for `LANES <= 32` and `LANES/16` blocks for `LANES > 32`.
+The old wide readout delivers all 32 lanes on one valid, so `LANES=32` needs one block. Before
+this change, `out_stream` waited for `o_blk == 1` forever and the L32 stream bench timed out in
+weight loading because the output path never completed. LANES=64 keeps its four 16-lane blocks.
+
+Full stream gate result:
+
+| Bench | Result |
+|---|---|
+| `tb_out_stream` | PASS 456 checks |
+| `tb_stream_model_lane` (L4) | PASS 195 checks, 16 images x 12 words |
+| `tb_stream_model_lane_s2` (L4) | PASS 195 checks, 16 images x 12 words |
+| `tb_stream_model_l8` | PASS 259 checks, 16 images x 16 words |
+| `tb_stream_model_l16` | PASS 259 checks, 16 images x 16 words |
+| `tb_stream_model_l32` | PASS 515 checks, 16 images x 32 words |
+| `tb_stream_model_l64` | PASS 1,027 checks, 16 images x 64 words |
+| `tb_stream_model_l64_s2` | PASS 1,027 checks, 16 images x 64 words |
+
+`gate_stream_all3` log has zero implicit-net warnings.

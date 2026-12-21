@@ -232,10 +232,19 @@ module stage2_core
     // by a constant slot index. During training the three slots carry the single training record, so the
     // sixteen lane write-data muxes disappear; only three 72-bit muxes remain.
     logic [71:0] wfwd_rec_data[3];
-    always_comb begin
-        for (int j = 0; j < 3; j++) begin
-            if (tr_busy_q) wfwd_rec_data[j] = da_wl_cap ? act_rd_word : tc_out_rec;
-            else           wfwd_rec_data[j] = pu_rec_data[j];
+    logic [71:0] tr_wfwd_rec;
+    for (genvar p = 0; p < 36; p++) begin : g_trrec_mux
+        mux2_pair u_m (.sel(da_wl_cap),
+            .a0(tc_out_rec[2*p]),  .a1(tc_out_rec[2*p+1]),
+            .b0(act_rd_word[2*p]), .b1(act_rd_word[2*p+1]),
+            .y0(tr_wfwd_rec[2*p]), .y1(tr_wfwd_rec[2*p+1]));
+    end
+    for (genvar j = 0; j < 3; j++) begin : g_wfrec_mux
+        for (genvar p = 0; p < 36; p++) begin : g_p
+            mux2_pair u_m (.sel(tr_busy_q),
+                .a0(pu_rec_data[j][2*p]), .a1(pu_rec_data[j][2*p+1]),
+                .b0(tr_wfwd_rec[2*p]),    .b1(tr_wfwd_rec[2*p+1]),
+                .y0(wfwd_rec_data[j][2*p]), .y1(wfwd_rec_data[j][2*p+1]));
         end
     end
 
@@ -251,8 +260,14 @@ module stage2_core
     // ONE SHARED ADDRESS BUS ABOVE SIXTEEN LANES. Every lane gets the same loader write address in that build,
     // so one 9-bit mux selects between the forward and training addresses for all lanes.
     logic [8:0] ww_wr_addr_m;
+    for (genvar p = 0; p < 9/2; p++) begin : g_wwaddr_mux
+        mux2_pair u_m (.sel(tr_busy_q),
+            .a0(ww_wr_addr_fwd[0][2*p]), .a1(ww_wr_addr_fwd[0][2*p+1]),
+            .b0(tr_ww_addr[2*p]),        .b1(tr_ww_addr[2*p+1]),
+            .y0(ww_wr_addr_m[2*p]),      .y1(ww_wr_addr_m[2*p+1]));
+    end
+    assign ww_wr_addr_m[8] = tr_busy_q ? tr_ww_addr[8] : ww_wr_addr_fwd[0][8];
     always_comb begin
-        ww_wr_addr_m = tr_busy_q ? tr_ww_addr : ww_wr_addr_fwd[0];
         for (int l = 0; l < LANES; l++) begin
             if (LANES > 16) ww_wr_addr[l] = ww_wr_addr_m;
             else            ww_wr_addr[l] = tr_busy_q ? tr_ww_addr : ww_wr_addr_fwd[l];
@@ -283,46 +298,69 @@ module stage2_core
     logic [ACT_AW-1:0] tc_wr_addr;
     logic [71:0] tc_wr_word;
 
+    logic [71:0] act_wr_word_fwd;
     always_comb begin
-        if (tr_busy_q) begin
-            act_wr_en   = tc_wr_en;
-            act_wr_addr = tc_wr_addr;
-            act_wr_word = tc_wr_word;
-            act_wr_msk  = '0;
-        end else begin
-            act_wr_en   = blk_we;
-            act_wr_addr = blk_addr[ACT_AW-1:0];
-            act_wr_word = {blk_scale, 64'd0};
-            for (int i = 0; i < BLOCK; i++) act_wr_word[i*4 +: 4] = blk_data[i];
-            act_wr_msk  = blk_msk;
-        end
+        act_wr_word_fwd = {blk_scale, 64'd0};
+        for (int i = 0; i < BLOCK; i++) act_wr_word_fwd[i*4 +: 4] = blk_data[i];
+    end
+    for (genvar p = 0; p < 36; p++) begin : g_actwr_mux
+        mux2_pair u_m (.sel(tr_busy_q),
+            .a0(act_wr_word_fwd[2*p]), .a1(act_wr_word_fwd[2*p+1]),
+            .b0(tc_wr_word[2*p]),      .b1(tc_wr_word[2*p+1]),
+            .y0(act_wr_word[2*p]),     .y1(act_wr_word[2*p+1]));
+    end
+    always_comb begin
+        act_wr_en = tr_busy_q ? tc_wr_en : blk_we;
+    end
+    for (genvar p = 0; p < ACT_AW/2; p++) begin : g_actaddr_mux
+        mux2_pair u_m (.sel(tr_busy_q),
+            .a0(blk_addr[2*p]),   .a1(blk_addr[2*p+1]),
+            .b0(tc_wr_addr[2*p]), .b1(tc_wr_addr[2*p+1]),
+            .y0(act_wr_addr[2*p]), .y1(act_wr_addr[2*p+1]));
+    end
+    if (ACT_AW % 2) begin : g_actaddr_odd
+        assign act_wr_addr[ACT_AW-1] = tr_busy_q ? tc_wr_addr[ACT_AW-1] : blk_addr[ACT_AW-1];
+    end
+    for (genvar p = 0; p < BLOCK/2; p++) begin : g_actmsk_mux
+        mux2_pair u_m (.sel(tr_busy_q),
+            .a0(blk_msk[2*p]), .a1(blk_msk[2*p+1]),
+            .b0(1'b0),         .b1(1'b0),
+            .y0(act_wr_msk[2*p]), .y1(act_wr_msk[2*p+1]));
     end
 
     logic ctrl_rd_en;
     logic [ACT_AW-1:0] ctrl_rd_addr;
     always_comb begin
-        if (eng_rd_en) begin
-            act_rd_en   = 1'b1;
-            act_rd_addr = eng_rd_addr_a[ACT_AW-1:0];
-        end else begin
-            act_rd_en   = ctrl_rd_en;
-            act_rd_addr = ctrl_rd_addr;
-        end
+        act_rd_en = eng_rd_en ? 1'b1 : ctrl_rd_en;
         for (int i = 0; i < BLOCK; i++) eng_rd_block_a[i] = payload_t'(act_rd_word[i*4 +: 4]);
         eng_rd_scale_a = scale_t'(act_rd_word[71:64]);
+    end
+    for (genvar p = 0; p < ACT_AW/2; p++) begin : g_actrdaddr_mux
+        mux2_pair u_m (.sel(eng_rd_en),
+            .a0(ctrl_rd_addr[2*p]),  .a1(ctrl_rd_addr[2*p+1]),
+            .b0(eng_rd_addr_a[2*p]), .b1(eng_rd_addr_a[2*p+1]),
+            .y0(act_rd_addr[2*p]),   .y1(act_rd_addr[2*p+1]));
+    end
+    if (ACT_AW % 2) begin : g_actrdaddr_odd
+        assign act_rd_addr[ACT_AW-1] = eng_rd_en ? eng_rd_addr_a[ACT_AW-1] : ctrl_rd_addr[ACT_AW-1];
     end
 
     // training read of the accumulator store
     logic tr_as_rd_en;
     logic [AW-1:0] tr_as_rd_addr;
     always_comb begin
-        if (mode_fwd_q) begin
-            as_rd_en   = ext_rd_en;
-            as_rd_addr = AW'(ext_rd_addr);
-        end else begin
-            as_rd_en   = tr_as_rd_en;
-            as_rd_addr = tr_as_rd_addr;
-        end
+        as_rd_en = mode_fwd_q ? ext_rd_en : tr_as_rd_en;
+    end
+    logic [AW-1:0] ext_rd_addr_w;
+    assign ext_rd_addr_w = AW'(ext_rd_addr);
+    for (genvar p = 0; p < AW/2; p++) begin : g_asrdaddr_mux
+        mux2_pair u_m (.sel(mode_fwd_q),
+            .a0(tr_as_rd_addr[2*p]),   .a1(tr_as_rd_addr[2*p+1]),
+            .b0(ext_rd_addr_w[2*p]),   .b1(ext_rd_addr_w[2*p+1]),
+            .y0(as_rd_addr[2*p]),      .y1(as_rd_addr[2*p+1]));
+    end
+    if (AW % 2) begin : g_asrdaddr_odd
+        assign as_rd_addr[AW-1] = mode_fwd_q ? ext_rd_addr_w[AW-1] : tr_as_rd_addr[AW-1];
     end
 
     // ------------------------------------------------------------------ tile codec (shared)
@@ -395,8 +433,15 @@ module stage2_core
     logic [31:0] pu_start_total;
     logic pu_beat_valid_m;
     logic [63:0] pu_beat_data_m[3];
+    logic [31:0] pu_start_fwd;
+    assign pu_start_fwd = {wl_tiles[27:0], 4'b0000};
+    for (genvar p = 0; p < 16; p++) begin : g_pustart_mux
+        mux2_pair u_m (.sel(tr_busy_q),
+            .a0(pu_start_fwd[2*p]), .a1(pu_start_fwd[2*p+1]),
+            .b0(tr_nrec_w_q[2*p]),  .b1(tr_nrec_w_q[2*p+1]),
+            .y0(pu_start_total[2*p]), .y1(pu_start_total[2*p+1]));
+    end
     always_comb begin
-        pu_start_total  = tr_busy_q ? tr_nrec_w_q : {wl_tiles[27:0], 4'b0000};
         pu_beat_valid_m = tr_busy_q ? tr_wbeat_valid : wl3_beat_valid;
         for (int k = 0; k < 3; k++) begin
             if (WL3_DATA_SHARE) pu_beat_data_m[k] = tr_wbeat_data[k];
@@ -537,7 +582,7 @@ module stage2_core
     logic [3:0] hz_col_q, hz_img_q;
 
     // bias sums, accumulated one element per clock by one shared adder
-    logic signed [47:0] bsum_q[BLOCK];
+    (* shreg_extract = "no" *) logic signed [47:0] bsum_q[BLOCK];
     logic [3:0] sum_i_q;
     logic signed [47:0] sum_new_c;
     logic bsum_clr;
@@ -660,12 +705,16 @@ module stage2_core
     end
 
     // one shared adder feeds a rotating bias-sum shift register; after 16 steps the order is restored.
-    // One four-way mux selects the addend: host dZ, zero, rotated value, or masked accumulator value.
+    // One six-input selector chooses the addend: host dZ, zero, rotated value, or masked accumulator value.
+    // The function takes six inputs per bit (three data, three selects), so it maps to one LUT6 per bit
+    // instead of three cascaded mux2_pair levels.
+    logic [ACC_W-1:0] hz_ext;
+    assign hz_ext = ACC_W'(signed'(hz_q));
     always_comb begin
-        if (st == S_HZ_CAP)         sum_addend = ACC_W'(signed'(hz_q));
-        else if (!msk_sel)         sum_addend = '0;
-        else if (tr_rot_q[cur_lay]) sum_addend = had_rd_y;
-        else                       sum_addend = as_rd_sel;
+        if (st == S_HZ_CAP)      sum_addend = hz_ext;
+        else if (!msk_sel)       sum_addend = '0;
+        else if (tr_rot_q[cur_lay]) sum_addend = ACC_W'(signed'(had_rd_y));
+        else                     sum_addend = as_rd_sel;
     end
     assign sum_new_c  = bsum_q[0] + 48'(signed'(sum_addend));
     assign bsum_clr   = (st == S_Z_TILE_START) || (st == S_ROT_INIT);
@@ -681,9 +730,11 @@ module stage2_core
     // MASK ONCE, AFTER THE ROTATION CHOICE. A value is masked whether it comes from the accumulator read or
     // from the rotation result, so one mux selects the source and one mask gates both.
     assign had_rd_idx  = sum_i_q;
-    always_comb begin
-        if (gr_src_dw) gr_src_val = GW'(as_rd_sel);
-        else           gr_src_val = GW'(bsum_q[0]);
+    for (genvar p = 0; p < GW/2; p++) begin : g_grsrc_mux
+        mux2_pair u_m (.sel(gr_src_dw),
+            .a0(bsum_q[0][2*p]), .a1(bsum_q[0][2*p+1]),
+            .b0(as_rd_sel[2*p]), .b1(as_rd_sel[2*p+1]),
+            .y0(gr_src_val[2*p]), .y1(gr_src_val[2*p+1]));
     end
     always_ff @(posedge clk) begin
         if (clr) begin

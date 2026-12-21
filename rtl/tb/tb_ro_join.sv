@@ -100,6 +100,10 @@ module tb_ro_join
   logic [63:0]              m_data;
   logic [AW-1:0]            o_addr_out;
   logic signed [ACC_W-1:0]  o_data[LANES];
+  logic signed [ACC_W:0]    o_sum_raw[LANES];
+  logic                     o_relu_raw;
+  always_comb for (int k = 0; k < LANES; k++) o_sum_raw[k] = {o_data[k][ACC_W-1], o_data[k]};
+  assign o_relu_raw = 1'b0;
 
   logic [7:0]               fires;
   logic [2:0]               phase_dbg;
@@ -237,7 +241,9 @@ module tb_ro_join
     // THE WALK READS THE REGION THE ENGINE WROTE. A dead connection here is an unknown address and nought on the stream.
     .base(acc_base_w),
     .stall(enc_hold_w), .stalls(ro_stalls),
-    .o_req(ro_req), .o_addr(ro_addr), .o_addr_in(ro_addr_in), .o_valid(o_valid), .o_data(o_data),
+    .o_req(ro_req), .o_addr(ro_addr), .o_addr_in(ro_addr_in), .o_valid(o_valid),
+    .o_blk(2'd0),
+    .o_sum(o_sum_raw), .o_relu(o_relu_raw),
     .ser_valid(1'b0), .ser_idx(8'd0), .ser_data(ser_zero),
     .m_valid(m_valid), .m_data(m_data), .m_last(m_last), .m_ready(m_ready),
     .busy(ro_busy), .sent(ro_sent), .clocks_busy(ro_clocks_busy));

@@ -92,9 +92,12 @@ module enc_block_dual
 
     state_e st;
 
-    // The source banks are the callers' own registers (collector shelf, tile encoder output, aux encoder
-    // input). They stay stable for the whole encode, so the indexed read uses the ports directly and no
-    // copy banks are stored here. The source select is captured once at start.
+    // THE SELECTED BLOCK IS COPIED AT START. The streaming collector releases its shelf on handover because
+    // this block owns the values for the whole encode; reading the source directly corrupted layer 0 in the
+    // streaming model test as soon as the next readout overwrote the shelf. The copy also makes the pick a
+    // constant wiring: the register rotates left by QUNITS on each quantising clock.
+    logic signed [ACC_W-1:0] cur_val[LANES];
+    logic                    cur_s[LANES];
     logic                    sel_t_q, sel_a_q;
     logic [4:0]              ci;                // which pair of values goes in next
     logic [4:0]              co;                // how many payloads have come back
@@ -142,27 +145,13 @@ module enc_block_dual
     logic                    sel_s[QUNITS];
     logic                    pv_d;
 
-    // Read the selected source at the current counter position. The aux source exists only in the build
-    // that connects it, so inferential and training-only benches pay nothing for it.
-    generate
-        if (HAS_AUX) begin : g_pick_aux
-            always_comb begin
-                for (int k = 0; k < QUNITS; k++) begin
-                    pick[k]  = sel_a_q ? a_v[int'(ci) + k] :
-                               sel_t_q ? t_v[int'(ci) + k] : s_v[int'(ci) + k];
-                    picks[k] = sel_a_q ? a_vs[int'(ci) + k] :
-                               sel_t_q ? t_vs[int'(ci) + k] : s_vs[int'(ci) + k];
-                end
-            end
-        end else begin : g_pick_two
-            always_comb begin
-                for (int k = 0; k < QUNITS; k++) begin
-                    pick[k]  = sel_t_q ? t_v[int'(ci) + k] : s_v[int'(ci) + k];
-                    picks[k] = sel_t_q ? t_vs[int'(ci) + k] : s_vs[int'(ci) + k];
-                end
-            end
+    // THE PICK IS THE HEAD OF THE ROTATING REGISTER. QUNITS is a constant, so the rotation is wiring.
+    always_comb begin
+        for (int k = 0; k < QUNITS; k++) begin
+            pick[k]  = cur_val[k];
+            picks[k] = cur_s[k];
         end
-    endgenerate
+    end
 
     always_ff @(posedge clk) begin
         if (clr) begin
@@ -235,8 +224,9 @@ module enc_block_dual
                 assign qdraw[q] = 16'd0;
             end
             payload_quant #(.FMT(FMT), .STOCH(STOCH)) u_quant (
-                .clk(clk), .in_valid(pv_d), .en_sr(sel_train && stoch_on), .sft(sft_q), .mag(sel[q]), .sign(sel_s[q]), .code(scale_q),
+                .clk(clk), .in_valid(pv_d), .en_sr(sel_train && stoch_on), .sft(sft_q), .mag(sel[q]), .sign(sel_s[q]), .code(scale_q), .thr_pack('0),
                 .draw(qdraw[q]),
+                .nw_left(1'b0), .nw_d(6'd0), .nw_dl(6'd0), .nw_big(1'b0),
                 .p(pq[q]), .clip(pclip[q]), .nan(pnan[q]), .out_valid(pq_valid[q]));
         end
     endgenerate
@@ -253,7 +243,11 @@ module enc_block_dual
             sft_q     <= '0;
             clip_q    <= 1'b0;
             done      <= 1'b0;
-            for (int i = 0; i < LANES; i++) p_q[i] <= '0;
+            for (int i = 0; i < LANES; i++) begin
+                cur_val[i] <= '0;
+                cur_s[i]   <= 1'b0;
+                p_q[i]     <= '0;
+            end
             sel_t_q <= 1'b0;
             sel_a_q <= 1'b0;
         end else begin
@@ -262,6 +256,14 @@ module enc_block_dual
 
             // THE PAYLOADS COME BACK PIPELINED, one per unit per clock, so they are collected by their own valid and not
             // by the position of the walk. The quantiser's latency is then the quantiser's business, not the walk's.
+            // ONE ROTATION PER QUANTISING CLOCK. `sel` samples the head on the same edge.
+            if (pv) begin
+                for (int i = 0; i < int'(LANES) - int'(QUNITS); i++) begin
+                    cur_val[i] <= cur_val[i + QUNITS];
+                    cur_s[i]   <= cur_s[i + QUNITS];
+                end
+            end
+
             if (pq_valid[0] && (co < 5'(LANES))) begin
                 // SHIFT THE COLLECTED PAYLOADS INSTEAD OF WRITING AT A DYNAMIC INDEX. The indexed write
                 // `p_q[co + k]` built a dynamic write decoder across the whole register bank; a constant shift
@@ -276,6 +278,15 @@ module enc_block_dual
             case (st)
                 IDLE: begin
                     if (start) begin
+                        for (int i = 0; i < LANES; i++) begin
+                            if (HAS_AUX && sel_aux) begin
+                                cur_val[i] <= a_v[i];
+                                cur_s[i]   <= a_vs[i];
+                            end else begin
+                                cur_val[i] <= sel_train ? t_v[i]  : s_v[i];
+                                cur_s[i]   <= sel_train ? t_vs[i] : s_vs[i];
+                            end
+                        end
                         if (HAS_AUX) sel_a_q <= sel_aux;
                         sel_t_q <= sel_train;
                         ci     <= '0;

@@ -145,6 +145,9 @@ module fwd_shell
     output logic                    o_valid,
     output logic [AW-1:0]           o_addr_out,
     output logic signed [ACC_W-1:0] o_data[LANES],
+    output logic                    o_relu,
+    output logic [1:0]              o_block,
+    output logic signed [ACC_W:0]   o_sum[LANES],
     // Group lane stream for the wide output stream (LANES > 4). It is also the collector's tap.
     output logic                    o_ser_valid,
     output logic [7:0]              o_ser_idx,
@@ -203,6 +206,20 @@ module fwd_shell
     input  logic signed [ACC_W-1:0]  sh_amax_mag,
     input  logic signed [ACC_W-1:0]  sh_mag_now[4],
     input  logic                     sh_amax_done,
+
+    // ---------------------------------------------------------------- external block encoder request/answer
+    // The 64-lane collector's encoder serves the training target tile and the aux engine while the
+    // forward read-out is idle. The request is the same contract as the shared encoder's training side.
+    input  logic                     x_enc_start,
+    input  logic signed [8:0]        x_enc_p_exp,
+    input  logic                     x_enc_up,
+    input  logic signed [ACC_W-1:0]  x_enc_v[BLOCK],
+    input  logic                     x_enc_vs[BLOCK],
+    input  logic signed [ACC_W-1:0]  x_enc_amax,
+    output logic                     x_enc_done,
+    output payload_t                 x_enc_p[BLOCK],
+    output scale_t                   x_enc_scale,
+    output logic                     x_enc_clip,
 
     // ---------------------------------------------------------------- THE ONE ENGINE
     output logic                    eng_start,
@@ -266,10 +283,41 @@ module fwd_shell
     // field, and the descriptor moves on as soon as the layer boundary lets it, so an address computed at the write
     // would be the NEXT layer's base. Measured: the first layer's block, with the right sixteen codes and the right
     // scale, landed at address nought, and the second layer read a stale weight block as its activation.
-    assign tile_addr  = wr_en ? wr_addr : enc_addr_q;
-    assign tile_block = wr_en ? wr_block : enc_block;
-    assign tile_scale = wr_en ? wr_scale : enc_scale;
-    assign tile_msk   = wr_en ? s_msk : enc_msk;
+    for (genvar p = 0; p < AW/2; p++) begin : g_taddr_mux
+        mux2_pair u_m (.sel(wr_en),
+            .a0(enc_addr_q[2*p]), .a1(enc_addr_q[2*p+1]),
+            .b0(wr_addr[2*p]),    .b1(wr_addr[2*p+1]),
+            .y0(tile_addr[2*p]),  .y1(tile_addr[2*p+1]));
+    end
+    if (AW % 2) begin : g_taddr_odd
+        assign tile_addr[AW-1] = wr_en ? wr_addr[AW-1] : enc_addr_q[AW-1];
+    end
+    logic [4*BLOCK-1:0] wr_block_flat, enc_block_flat, tile_block_flat;
+    always_comb begin
+        for (int i = 0; i < BLOCK; i++) begin
+            wr_block_flat[i*4 +: 4]  = wr_block[i];
+            enc_block_flat[i*4 +: 4] = enc_block[i];
+        end
+    end
+    for (genvar p = 0; p < 2*BLOCK; p++) begin : g_tblk_mux
+        mux2_pair u_m (.sel(wr_en),
+            .a0(enc_block_flat[2*p]), .a1(enc_block_flat[2*p+1]),
+            .b0(wr_block_flat[2*p]),  .b1(wr_block_flat[2*p+1]),
+            .y0(tile_block_flat[2*p]), .y1(tile_block_flat[2*p+1]));
+    end
+    always_comb for (int i = 0; i < BLOCK; i++) tile_block[i] = payload_t'(tile_block_flat[i*4 +: 4]);
+    for (genvar p = 0; p < BLOCK/2; p++) begin : g_tmsk_mux
+        mux2_pair u_m (.sel(wr_en),
+            .a0(enc_msk[2*p]), .a1(enc_msk[2*p+1]),
+            .b0(s_msk[2*p]),   .b1(s_msk[2*p+1]),
+            .y0(tile_msk[2*p]), .y1(tile_msk[2*p+1]));
+    end
+    for (genvar p = 0; p < 4; p++) begin : g_tscale_mux
+        mux2_pair u_m (.sel(wr_en),
+            .a0(enc_scale[2*p]), .a1(enc_scale[2*p+1]),
+            .b0(wr_scale[2*p]),  .b1(wr_scale[2*p+1]),
+            .y0(tile_scale[2*p]), .y1(tile_scale[2*p+1]));
+    end
     assign st_msk     = tile_msk;
 
     dma_bridge #(.AW(AW)) u_bridge (
@@ -868,6 +916,7 @@ module fwd_shell
     // Common encoder handshake. The small path and the old wide path drive these from `enc_share`; the
     // 64-lane path drives them directly from the pipelined collector and its encoder.
     logic                     enc_done;
+    logic                     enc_running;
     payload_t                 enc_p[BLOCK];
     scale_t                   enc_scale_now;
     logic                     enc_clip_now;
@@ -934,8 +983,17 @@ module fwd_shell
             assign enc_msk_now   = col_qpos;
             assign enc_done      = sh_enc_done;
             assign wide_busy     = 1'b0;
-            assign enc_hold      = col_full;
+            // The shared encoder takes 30 clocks per block while four readout groups arrive faster.
+            // Hold the readout while the encoder owns the shelf, so its start never lands in a busy state.
+            assign enc_hold      = col_full | enc_running;
             assign enc_clips     = 32'd0;
+            assign x_enc_done    = 1'b0;
+            assign x_enc_scale   = '0;
+            assign x_enc_clip    = 1'b0;
+            always_comb for (int k = 0; k < BLOCK; k++) x_enc_p[k] = '0;
+            assign o_relu = 1'b0;
+            assign o_block = 2'd0;
+            always_comb for (int k = 0; k < LANES; k++) o_sum[k] = '0;
         end else if (LANES == 64) begin : g_wide64
             // The 64-lane streaming path: parallel bias cache, parallel read-out, pipelined collector and
             // encoder. All blocks advance at one row per request; the collector accepts the full row in one
@@ -947,9 +1005,29 @@ module fwd_shell
                 .wr_en(bw_lane_we), .wr_addr(11'(bw_lane_addr)), .wr_idx(bw_lane_idx), .wr_data(bw_lane_data),
                 .read_base(11'(o_addr_in + w_bias_base[ctx_q])),
                 .bias(bias64), .ready(bias64_ready), .loading(bias64_loading));
-            out_path64 #(.AW(AW), .LANES(LANES)) u_out64 (
+            logic signed [ACC_W:0] out_sum[BLOCK];
+            logic [1:0]            out_block;
+            logic                  out_relu;
+            out_path64 #(.AW(AW), .LANES(LANES), .BLOCK(BLOCK)) u_out64 (
                 .clk(clk), .clr(clr), .relu_en(w_relu[ctx_q]), .req(req_d), .req_addr(o_addr),
-                .bias(bias64), .acc(acc_rd), .o_valid(o_valid), .o_addr(o_addr_out), .o_data(o_data));
+                .bias(bias64), .acc(acc_rd), .o_valid(o_valid), .o_block(out_block),
+                .o_addr(o_addr_out), .o_relu(out_relu), .o_sum(out_sum));
+            always_comb begin
+                for (int k = 0; k < LANES; k++) begin
+                    if (k < BLOCK) o_sum[k] = out_sum[k];
+                    else           o_sum[k] = '0;
+                end
+            end
+            assign o_relu  = out_relu;
+            assign o_block = out_block;
+            // Legacy AXI-Lite debug read-back uses only lanes 0..3. Keep those four activated;
+            // the output stream and the autonomous capture read the raw sums on `o_sum`.
+            always_comb begin
+                for (int k = 0; k < LANES; k++) begin
+                    if (k < 4) o_data[k] = act_sat(out_sum[k], out_relu);
+                    else       o_data[k] = '0;
+                end
+            end
 
             logic                    col_p_valid;
             logic [1:0]              col_p_blk;
@@ -957,20 +1035,33 @@ module fwd_shell
             scale_t                  col_pipe_scale;
             logic                    col_pipe_clip;
             logic [31:0]             col_pipe_overflow;
+            // Hold the collector out of reset from the external start pulse until its answer lands,
+            // even when the forward layer has no encoder enabled.
+            logic x_hold_q;
+            always_ff @(posedge clk) begin
+                if (clr)            x_hold_q <= 1'b0;
+                else if (x_enc_start) x_hold_q <= 1'b1;
+                else if (x_enc_done)  x_hold_q <= 1'b0;
+            end
+            wire col_clr = clr | (~w_enc_en[ctx_q] & ~(x_enc_start | x_hold_q));
             collector_pipe64 #(.FMT(SCALE_UE6M2), .LANES(LANES), .BLOCK(BLOCK)) u_col64 (
-                .clk(clk), .clr(clr | ~w_enc_en[ctx_q]),
-                .in_valid(o_valid && feed_enc), .in_data(o_data),
+                .clk(clk), .clr(col_clr),
+                .in_valid(o_valid && feed_enc), .in_block(out_block), .in_sum(out_sum), .in_relu(out_relu),
                 .p_exp(w_p_exp[ctx_q] - (w_rot[ctx_q] ? 9'sd2 : 9'sd0)),
                 .up(w_enc_up[ctx_q]),
                 .rq_mode(w_rq_mode[ctx_q]), .rq_mask(ACC_W'(w_mask[ctx_q])),
                 .out_valid(col_p_valid), .out_block(col_p_blk), .out_p(col_pipe_p),
-                .out_scale(col_pipe_scale), .out_clip(col_pipe_clip), .overflow(col_pipe_overflow));
+                .out_scale(col_pipe_scale), .out_clip(col_pipe_clip), .overflow(col_pipe_overflow),
+                .ext_start(x_enc_start), .ext_p_exp(x_enc_p_exp), .ext_up(x_enc_up),
+                .ext_v(x_enc_v), .ext_vs(x_enc_vs), .ext_amax(ACC_W'(x_enc_amax)),
+                .ext_out_valid(x_enc_done), .ext_out_p(x_enc_p),
+                .ext_out_scale(x_enc_scale), .ext_out_clip(x_enc_clip));
 
             // Count rows that entered the collector and have not emitted their last block. This
             // keeps the layer boundary quiet until every block is written.
             logic [7:0] wide_rows_out;
             logic wide_row_in, wide_row_done;
-            assign wide_row_in   = o_valid && feed_enc;
+            assign wide_row_in   = o_valid && feed_enc && (out_block == 2'd0);
             assign wide_row_done = col_p_valid && (col_p_blk == 2'd3);
             always_ff @(posedge clk) begin
                 if (clr || !w_enc_en[ctx_q]) wide_rows_out <= 8'd0;
@@ -1128,8 +1219,17 @@ module fwd_shell
             assign enc_msk_now   = col_qpos;
             assign enc_done      = sh_enc_done;
             assign wide_busy     = 1'b0;
-            assign enc_hold      = col_full;
+            // The shared encoder takes 30 clocks per block while four readout groups arrive faster.
+            // Hold the readout while the encoder owns the shelf, so its start never lands in a busy state.
+            assign enc_hold      = col_full | enc_running;
             assign enc_clips     = 32'd0;
+            assign x_enc_done    = 1'b0;
+            assign x_enc_scale   = '0;
+            assign x_enc_clip    = 1'b0;
+            always_comb for (int k = 0; k < BLOCK; k++) x_enc_p[k] = '0;
+            assign o_relu = 1'b0;
+            assign o_block = 2'd0;
+            always_comb for (int k = 0; k < LANES; k++) o_sum[k] = '0;
         end
     endgenerate
 
@@ -1180,7 +1280,6 @@ module fwd_shell
     assign enc_blocks = {16'd0, enc_blocks_q};
     assign enc_lost   = {31'd0, enc_lost_q};
 
-    logic enc_running;
     always_ff @(posedge clk) begin
         if (clr)            enc_running <= 1'b0;
         else if (enc_done)  enc_running <= 1'b0;

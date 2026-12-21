@@ -13,7 +13,7 @@ module tb_auto_ctrl;
     logic        auto_active, auto_fwd_start, auto_fwd_clr, auto_train_start;
     logic        fwd_done, eng_last;
     logic        row_valid;
-    logic signed [47:0] row_d[16];
+    logic signed [48:0] row_d[16];
     logic        train_done;
     logic        auto_aux_active, auto_aux_we;
     logic [11:0] auto_aux_waddr, auto_aux_raddr;
@@ -31,7 +31,7 @@ module tb_auto_ctrl;
         .tw_we(tw_we), .aw_addr(aw_addr), .w_data(w_data),
         .auto_active(auto_active), .auto_fwd_start(auto_fwd_start), .auto_fwd_clr(auto_fwd_clr),
         .fwd_done(fwd_done), .eng_last(eng_last),
-        .row_valid(row_valid), .row_d(row_d),
+        .row_valid(row_valid), .row_relu(1'b0), .row_d(row_d),
         .train_done(train_done), .auto_train_start(auto_train_start),
         .auto_aux_active(auto_aux_active), .auto_aux_we(auto_aux_we),
         .auto_aux_waddr(auto_aux_waddr), .auto_aux_wdata(auto_aux_wdata),
@@ -209,7 +209,7 @@ module tb_auto_ctrl;
     initial begin
         tw_we = 0; aw_addr = 0; w_data = 0;
         row_valid = 0;
-        for (int k = 0; k < 16; k++) row_d[k] = 48'sd0;
+        for (int k = 0; k < 16; k++) row_d[k] = '0;
         eng_last = 0;
         rd_addr = 12'h000;
         repeat (4) @(posedge clk);
@@ -238,7 +238,7 @@ module tb_auto_ctrl;
         // drive the last-layer full-row readout for 16 images
         for (int img = 0; img < BATCH; img++) begin
             send_row(img, 1'b1);
-            repeat (6) @(negedge clk);
+            repeat (20) @(negedge clk);
         end
         eng_last = 1'b0;
         fwd_done = 1'b1;

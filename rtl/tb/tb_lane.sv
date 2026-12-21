@@ -36,6 +36,8 @@ module tb_lane
   // accumulator uncleared, which shows up as wrong store words.
   logic                    in_last = 1'b0;
   payload_t                ia[BLOCK], iw[BLOCK];
+  logic [3:0]              ea[BLOCK];
+  always_comb for (int i = 0; i < BLOCK; i++) ea[i] = payload_enc(ia[i][PAYLOAD_MAG_W-1:0]);
   scale_t                  sc_a = '0, sc_w = '0;
   logic signed [10:0]      p27_ea;
   logic [3:0]              na_i;

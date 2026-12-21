@@ -14,7 +14,8 @@ module tb_norm_window
   logic        [10:0]      win;
   logic                    sticky, high;
 
-  norm_window dut (.x(x), .sft(sft), .win(win), .sticky(sticky), .high(high));
+  norm_window dut (.x(x), .sft(sft), .pre_left(1'b0), .pre_d(6'd0), .pre_dl(6'd0), .pre_big(1'b0),
+                   .win(win), .sticky(sticky), .high(high));
 
   int          fd, n, vsft, vsticky, vhigh, checks = 0, fails = 0;
   logic [47:0] vx, vwin;

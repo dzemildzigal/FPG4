@@ -311,4 +311,56 @@ package fpg4_pkg;
       return v[ACC_W-1] ? ACC_W'(-mag) : mag;
   endfunction
 
+
+  // ------------------------------------------------------------------------------------ payload encode for pairing
+  // The 3-bit payload magnitude code selects one of eight values.  Four bits of this encoding let two
+  // pairs of product-table outputs each be computed from five or six LUT inputs, one LUT6_2 per pair:
+  //   [1:0] class of the product bits 0 and 1
+  //   [3:2] class of the product bits 6 and 7
+  // The mapping is a function of the activation code only, computed once per activation block.
+  function automatic logic [3:0] payload_enc(input logic [2:0] a);
+      case (a)
+          3'd0, 3'd4: payload_enc = 4'b0000;
+          3'd1:       payload_enc = 4'b0001;
+          3'd2:       payload_enc = 4'b0010;
+          3'd3:       payload_enc = 4'b0011;
+          3'd5:       payload_enc = 4'b0110;
+          3'd6:       payload_enc = 4'b1000;
+          default:    payload_enc = 4'b1100;   // 3'd7
+      endcase
+  endfunction
+
+  // ------------------------------------------------------------------------------------ output activation
+  // The bias-plus-accumulator sum is one bit wider than the accumulator. The output path hands
+  // that raw sum forward and applies this rule where the value is consumed. The rule is preserved
+  // from out_path64: saturate a 49-bit signed sum to 48 bits, then clear a negative value when
+  // ReLU is enabled.
+  function automatic logic signed [ACC_W-1:0] act_sat(
+      input logic signed [ACC_W:0] sum,
+      input logic                  relu
+  );
+      logic signed [ACC_W-1:0] sat;
+      logic ovf, neg;
+      ovf = sum[ACC_W] ^ sum[ACC_W-1];
+      if (ovf) sat = {sum[ACC_W], {(ACC_W-1){~sum[ACC_W]}}};
+      else     sat = sum[ACC_W-1:0];
+      neg = relu && sat[ACC_W-1];
+      act_sat = $signed(sat & {ACC_W{~neg}});
+  endfunction
+
+  // The same rule for a consumer that needs only the low 32 bits. It needs just the two
+  // sign/overflow bits and the low 32 sum bits.
+  function automatic logic [31:0] act_low32(
+      input logic        s_hi,
+      input logic        s_sgn,
+      input logic [31:0] low,
+      input logic        relu
+  );
+      logic        ovf, neg;
+      logic [31:0] sat_low;
+      ovf = s_hi ^ s_sgn;
+      sat_low = ovf ? {32{~s_hi}} : low;
+      neg = relu && (ovf ? s_hi : s_sgn);
+      act_low32 = neg ? 32'd0 : sat_low;
+  endfunction
 endpackage

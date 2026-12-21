@@ -14,7 +14,9 @@ module tb_collector_pipe64;
 
   logic clr = 1'b1;
   logic in_valid = 1'b0;
-  logic signed [ACC_W-1:0] in_data[LANES];
+  logic [1:0] in_block = 2'd0;
+  logic signed [ACC_W:0] in_sum[BLOCK];
+  logic in_relu = 1'b0;
   logic signed [8:0] p_exp = '0;
   logic up = 1'b0;
   logic [1:0] rq_mode = 2'd0;
@@ -26,11 +28,28 @@ module tb_collector_pipe64;
   logic out_clip;
   logic [31:0] overflow;
 
+  logic ext_start = 1'b0;
+  logic signed [8:0] ext_p_exp = '0;
+  logic ext_up = 1'b0;
+  logic signed [ACC_W-1:0] ext_v[BLOCK];
+  logic ext_vs[BLOCK];
+  logic [ACC_W-1:0] ext_amax = '0;
+  logic ext_out_valid;
+  payload_t ext_out_p[BLOCK];
+  scale_t ext_out_scale;
+  logic ext_out_clip;
+  int ext_idx = 0, ext_blks = 0, ext_checks = 0, ext_errors = 0;
+
   collector_pipe64 #(.FMT(SCALE_UE6M2), .LANES(LANES), .BLOCK(BLOCK)) dut (
-    .clk(clk), .clr(clr), .in_valid(in_valid), .in_data(in_data), .p_exp(p_exp), .up(up),
+    .clk(clk), .clr(clr), .in_valid(in_valid), .in_block(in_block), .in_sum(in_sum), .in_relu(in_relu), .p_exp(p_exp), .up(up),
     .rq_mode(rq_mode), .rq_mask(rq_mask),
     .out_valid(out_valid), .out_block(out_block), .out_p(out_p), .out_scale(out_scale),
-    .out_clip(out_clip), .overflow(overflow));
+    .out_clip(out_clip), .overflow(overflow),
+    .ext_start(ext_start), .ext_p_exp(ext_p_exp), .ext_up(ext_up),
+    .ext_v(ext_v), .ext_vs(ext_vs), .ext_amax(ext_amax),
+    .ext_out_valid(ext_out_valid), .ext_out_p(ext_out_p),
+    .ext_out_scale(ext_out_scale), .ext_out_clip(ext_out_clip));
+
 
   logic signed [ACC_W-1:0] val_mem[0:MAXB-1][BLOCK];
   logic signed [8:0] pe_mem[0:MAXB-1];
@@ -80,10 +99,36 @@ module tb_collector_pipe64;
         if (out_block == 2'(blocks_per_row - 1)) out_rows++;
       end
     end
+    if (!clr && ext_out_valid) begin
+      if (ext_idx >= nblocks) begin
+        ext_errors++;
+        $display("FAIL: extra external output block %0d", ext_idx);
+      end else begin
+        ext_checks++;
+        if (ext_out_scale !== sc_mem[ext_idx]) begin
+          ext_errors++;
+          if (ext_errors < 20) $display("FAIL: ext block %0d scale got %0h want %0h", ext_idx, ext_out_scale, sc_mem[ext_idx]);
+        end
+        ext_checks++;
+        if (ext_out_clip !== cl_mem[ext_idx]) begin
+          ext_errors++;
+          if (ext_errors < 20) $display("FAIL: ext block %0d clip got %0b want %0b", ext_idx, ext_out_clip, cl_mem[ext_idx]);
+        end
+        for (int k = 0; k < BLOCK; k++) begin
+          ext_checks++;
+          if (ext_out_p[k] !== p_mem[ext_idx][k]) begin
+            ext_errors++;
+            if (ext_errors < 20) $display("FAIL: ext block %0d code %0d got %0h want %0h", ext_idx, k, ext_out_p[k], p_mem[ext_idx][k]);
+          end
+        end
+      end
+      ext_idx <= ext_idx + 1;
+      ext_blks <= ext_blks + 1;
+    end
   end
 
   initial begin
-    for (int k = 0; k < LANES; k++) in_data[k] = '0;
+    for (int k = 0; k < BLOCK; k++) in_sum[k] = '0;
     fd = $fopen("tb/vec_enc_block.txt", "r");
     if (fd == 0) begin $display("FAIL: cannot open vector"); $fatal(1); end
     while ($fscanf(fd, "%d", pe_i) == 1 && nblocks < MAXB) begin
@@ -113,15 +158,17 @@ module tb_collector_pipe64;
     @(negedge clk);
     clr = 1'b0;
 
-    // 32 rows of 64 values = 128 blocks. One row every four clocks (worst wide tile cadence).
+    // 32 rows of 64 values = 128 blocks. Each row is four block beats, one per clock.
     for (int r = 0; r < nblocks / blocks_per_row; r++) begin
       p_exp = pe_mem[r*blocks_per_row];
       up = up_mem[r*blocks_per_row];
       for (int b = 0; b < blocks_per_row; b++) begin
-        for (int k = 0; k < BLOCK; k++) in_data[b*BLOCK + k] = val_mem[r*blocks_per_row + b][k];
+        in_block = 2'(b);
+        for (int k = 0; k < BLOCK; k++)
+          in_sum[k] = {val_mem[r*blocks_per_row + b][k][ACC_W-1], val_mem[r*blocks_per_row + b][k]};
+        in_valid = 1'b1;
+        @(negedge clk);
       end
-      in_valid = 1'b1;
-      @(negedge clk);
       in_valid = 1'b0;
       repeat (3) @(negedge clk);
     end
@@ -137,6 +184,49 @@ module tb_collector_pipe64;
     end
     blk_total = out_blks;
     rows_total = out_rows;
+
+    // Phase 1b: external block encode path. Feed sixteen blocks as magnitudes/signs plus their
+    // maximum, the same inputs the training and aux paths use, and check the same expected codes.
+    for (int b = 0; b < 16; b++) begin
+      logic [ACC_W-1:0] mx;
+      logic signed [ACC_W-1:0] rv;
+      logic [ACC_W-1:0] mg;
+      mx = '0;
+      for (int k = 0; k < BLOCK; k++) begin
+        rv = val_mem[b][k];
+        mg = rv[ACC_W-1] ? (ACC_W'(~rv) + 48'd1) : ACC_W'(rv);
+        ext_v[k]  = $signed(mg);
+        ext_vs[k] = rv[ACC_W-1];
+        if (mg > mx) mx = mg;
+      end
+      ext_amax  = mx;
+      ext_p_exp = pe_mem[b];
+      ext_up    = up_mem[b];
+      @(negedge clk);
+      ext_start = 1'b1;
+      @(negedge clk);
+      ext_start = 1'b0;
+      begin
+        int guard = 0;
+        while (ext_blks <= b) begin
+          @(posedge clk);
+          guard++;
+          if (guard > 500) begin
+            ext_errors++;
+            $display("FAIL: ext block %0d did not finish", b);
+            break;
+          end
+        end
+      end
+    end
+    repeat (4) @(negedge clk);
+    if (ext_blks != 16) begin
+      ext_errors++;
+      $display("FAIL: ext output blocks %0d want 16", ext_blks);
+    end
+    blk_total += ext_blks;
+    checks += ext_checks;
+    errors += ext_errors;
 
     // Phase 2: requantisation modes 1 and 2, and mode 0 with a nonzero mask.
     // The fixture holds raw inputs and expected outputs computed by fixp_train.requant + fixp.payload_codes.
@@ -168,7 +258,7 @@ module tb_collector_pipe64;
     $fclose(fd);
     if (nblocks != 32) begin $display("FAIL: rq blocks %0d", nblocks); $fatal(1); end
 
-    repeat (4) @(posedge clk);
+    repeat (4) @(negedge clk);
     for (int r = 0; r < nblocks / blocks_per_row; r++) begin
       for (int b = 1; b < blocks_per_row; b++) begin
         if (pe_mem[r*blocks_per_row + b] !== pe_mem[r*blocks_per_row] ||
@@ -184,10 +274,12 @@ module tb_collector_pipe64;
       rq_mode = rqm_mem[r*blocks_per_row];
       rq_mask = rqk_mem[r*blocks_per_row];
       for (int b = 0; b < blocks_per_row; b++) begin
-        for (int k = 0; k < BLOCK; k++) in_data[b*BLOCK + k] = val_mem[r*blocks_per_row + b][k];
+        in_block = 2'(b);
+        for (int k = 0; k < BLOCK; k++)
+          in_sum[k] = {val_mem[r*blocks_per_row + b][k][ACC_W-1], val_mem[r*blocks_per_row + b][k]};
+        in_valid = 1'b1;
+        @(negedge clk);
       end
-      in_valid = 1'b1;
-      @(negedge clk);
       in_valid = 1'b0;
       repeat (3) @(negedge clk);
     end

@@ -99,7 +99,8 @@ module scale_snap
     // ---------------------------------------------------------------- the register after stage one
     logic        [ACC_W-1:0] r_amax;
     logic        [5:0]       r_b;
-    logic signed [8:0]       r_pe, r_pe2, r_pe3;
+    logic signed [8:0]       r_pe, r_pe2;
+    (* shreg_extract = "no" *) logic signed [8:0] r_pe3;
     logic                    r_up, r_v1;
     logic                    r_z1, r_z2;    // an all zero block, carried down the pipeline beside its own value
 
@@ -126,7 +127,8 @@ module scale_snap
     logic        fst, fhi;
     // `high` is always zero here: the shift is the position of amax's own top bit, so the top bit of the window is
     // bit ten by construction. The testbench checks it.
-    norm_window u_win (.x(r_amax), .sft(sft10), .win(fw), .sticky(fst), .high(fhi));
+    norm_window u_win (.x(r_amax), .sft(sft10), .pre_left(1'b0), .pre_d(6'd0), .pre_dl(6'd0), .pre_big(1'b0),
+                       .win(fw), .sticky(fst), .high(fhi));
 
     logic fb;
     assign fb = (fw >= 11'd1536);                            // the step range bottom on the upper side
@@ -208,7 +210,8 @@ module scale_snap
     // r_win_reg[2] to scale_q_reg[0]. The encoder waits on snap_valid, so the
     // extra clock costs nothing at the system level.
     logic [2:0]        r_man;
-    logic              r_carry, r_v3, r_z3;
+    logic              r_carry;
+    (* shreg_extract = "no" *) logic r_v3, r_z3;
     logic signed [6:0] r_sh3;
     logic              carry_w;
     logic [2:0]        man_w;

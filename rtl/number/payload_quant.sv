@@ -47,7 +47,12 @@ module payload_quant
     // STOCHASTIC ROUNDING IS A BUILD PARAMETER, NOT A PORT, and that is a hardware decision. The rule needs a
     // sixteen by seven multiply in every quantiser, about two hundred LUT6 each, so an inference build that never
     // trains must not pay for it. The training build sets STOCH = 1 and every quantiser carries the multiply.
-    parameter bit                STOCH = 1'b0
+    parameter bit                STOCH = 1'b0,
+    // When SHARE_THR is 1 the eight threshold values arrive on `thr_pack`. One encoder has sixteen
+    // quantisers with the same block scale, so the encoder computes and registers those thresholds once.
+    parameter bit                SHARE_THR = 1'b0,
+    parameter bit                PRE_CTL = 1'b0,
+    parameter int unsigned       WW = (FMT == SCALE_UE6M2) ? 8 : 9
 )(
     input  logic                    clk,
     input  logic                    in_valid,   // 1 when v and code carry a value
@@ -63,6 +68,10 @@ module payload_quant
     // The point must still be the same point the lanes used, or the payload codes describe a different scale from the
     // one the multiplier used. That rule did not change: the encoder now carries it into `quant_shift`.
     input  logic signed [6:0]       sft,        // how far to shift the magnitude, from `quant_shift`
+    input  logic                    nw_left,
+    input  logic        [5:0]       nw_d,
+    input  logic        [5:0]       nw_dl,
+    input  logic                    nw_big,
     // THE MAGNITUDE ARRIVES ALREADY COMPUTED, AND THAT IS LEVER SIX. This block used to take the signed value and run
     // `mag48` on it, a forty eight bit conditional negate: eleven CARRY4 cells in one column. On the routed build 67
     // checkpoint that chain plus the LUT and net in front of it carried 2.1 ns of the 9.149 ns path from the encoder's
@@ -71,6 +80,7 @@ module payload_quant
     input  logic        [ACC_W-1:0] mag,        // |value| at the point of its layer, unsigned
     input  logic                    sign,       // the sign of the same value, bit 47 of it
     input  scale_t                  code,       // the 8 bit scale code of its block
+    input  logic [8*WW-1:0]         thr_pack,   // {b24,b20,b14,b10,b7,b5,b3,b1}, one shared register per block
     // THE DRAW ARRIVES, AND IT IS ONE PER QUANTISER.
     //
     // THE FRACTION IS COMPUTED HERE, NOT HANDED IN. `sft` is one value for the whole block but `mag` is not, so a
@@ -95,11 +105,14 @@ module payload_quant
 );
 
     // ---------------------------------------------------------------- stage one: the window
-    // THERE IS NO MAGNITUDE CIRCUIT HERE ANY MORE, and the line that was here is why this block got faster. `mag` is a
-    // port, `sign` is a port, and the only arithmetic left in stage one is the barrel shift.
-    logic [10:0] win;
-    logic        sticky, high;
-    norm_window u_win (.x(mag), .sft(sft), .win(win), .sticky(sticky), .high(high));
+    // The threshold ceiling is 24*N: 168 for UE6M2 and 360 for UE5M3. An 8-bit window (9 bits for UE5M3)
+    // already holds the largest threshold; a value above it saturates to all ones and compares above every
+    // threshold. This keeps the normaliser and all seven comparators narrower than the old 11-bit form.
+    logic [WW-1:0] win;
+    logic          sticky, high;
+    norm_window #(.WIN_W(WW), .PRE_CTL(PRE_CTL)) u_win (
+        .x(mag), .sft(sft), .pre_left(nw_left), .pre_d(nw_d), .pre_dl(nw_dl), .pre_big(nw_big),
+        .win(win), .sticky(sticky), .high(high));
 
     // THE FRACTION IS A SMALL SHIFT OF A 64-BIT WORD, NOT A 128-BIT MASK. frac16 is the low sixteen bits of
     // (mag * 2^16) >> sft; frac_nz is true when any bit of mag below sft-16 is set. This is identical to the old
@@ -122,8 +135,8 @@ module payload_quant
     end
 
     // ---------------------------------------------------------------- the register between the two stages
-    logic [10:0] r_win;
-    logic        r_sticky, r_high;
+    logic [WW-1:0] r_win;
+    logic        r_sticky;
     scale_t      r_code;
     logic        r_sign, r_valid;
     logic [15:0] r_frac, r_draw;
@@ -131,9 +144,8 @@ module payload_quant
 
     always_ff @(posedge clk) begin
         if (in_valid) begin
-            r_win    <= win;
+            r_win    <= high ? {WW{1'b1}} : win;
             r_sticky <= sticky;
-            r_high   <= high;
             r_code   <= code;
             r_sign   <= sign;
             r_frac   <= frac16_w;
@@ -149,42 +161,80 @@ module payload_quant
 
     // ---------------------------------------------------------------- stage two: the seven midpoints, in N units
     // N = 2^M + m, and every midpoint is N times a small integer, so they are shifts and two term adds.
-    logic [9:0] n;
+    logic [3:0] n;
     always_comb begin
         unique case (FMT)
-            SCALE_UE6M2: n = 10'd4 + 10'(r_code[1:0]);
-            SCALE_UE5M3: n = 10'd8 + 10'(r_code[2:0]);
+            SCALE_UE6M2: n = 4'd4 + {2'b00, r_code[1:0]};
+            SCALE_UE5M3: n = 4'd8 + {1'b0, r_code[2:0]};
         endcase
     end
 
     // The clip point is the only nearest threshold the stochastic build still needs. With STOCH on, nearest
     // rounding is the same comparison with a draw of one half (0x8000), so the seven midpoint comparators and
     // their population count are only built for the STOCH=0 build.
-    logic clp;
-    logic [6:0] ge;
-    logic [9:0] b24_s;
-    assign b24_s = (n << 4) + (n << 3);
+    logic clp_w, d2_w, d1_w, d0_w;
+    logic [WW-1:0] th2_w, th3_w;
+    logic [WW-1:0] b1, b3, b5, b7, b10, b14, b20, b24_s;
+    // pipelined binary-search state
+    logic        d2_q, d1_q, d2_q2;
+    logic [WW-1:0] win_q1, win_q2;
+    logic        stk_q1, stk_q2;
+    // Thresholds carried with each value through the extra pipeline stages. They are
+    // captured one clock behind the live shared thresholds so a new block scale every
+    // clock cannot overwrite the thresholds of an older value.
+    logic [WW-1:0] b3_q1, b14_q1;
+    logic [WW-1:0] b1_q1, b5_q1, b10_q1, b20_q1;
+    logic [WW-1:0] b1_q2, b5_q2, b10_q2, b20_q2;
+    always_ff @(posedge clk) begin
+        b3_q1  <= b3;  b14_q1 <= b14;
+        b1_q1  <= b1;  b5_q1  <= b5;  b10_q1 <= b10; b20_q1 <= b20;
+        b1_q2  <= b1_q1; b5_q2 <= b5_q1; b10_q2 <= b10_q1; b20_q2 <= b20_q1;
+    end
     generate
-        if (STOCH) begin : g_clp_stoch
-            assign clp = r_high | (r_win > b24_s) | ((r_win == b24_s) & r_sticky);
-            assign ge  = 7'd0;
+        if (SHARE_THR) begin : g_thr_shared
+            assign b1    = thr_pack[0*WW +: WW];
+            assign b3    = thr_pack[1*WW +: WW];
+            assign b5    = thr_pack[2*WW +: WW];
+            assign b7    = thr_pack[3*WW +: WW];
+            assign b10   = thr_pack[4*WW +: WW];
+            assign b14   = thr_pack[5*WW +: WW];
+            assign b20   = thr_pack[6*WW +: WW];
+            assign b24_s = thr_pack[7*WW +: WW];
+        end else begin : g_thr_local
+            assign b1    = WW'(n);
+            assign b3    = (WW'(n) << 1) + WW'(n);
+            assign b5    = (WW'(n) << 2) + WW'(n);
+            assign b7    = (WW'(n) << 3) - WW'(n);
+            assign b10   = (WW'(n) << 3) + (WW'(n) << 1);
+            assign b14   = (WW'(n) << 4) - (WW'(n) << 1);
+            assign b20   = (WW'(n) << 4) + (WW'(n) << 2);
+            assign b24_s = (WW'(n) << 4) + (WW'(n) << 3);
+        end
+    endgenerate
+    // The seven midpoint decisions form a thermometer code. A binary search finds the same
+    // count in three comparisons instead of seven; its three decisions ARE the count bits.
+    // The search is split across the three pipeline clocks so each clock holds one comparator.
+    assign clp_w = ({r_win, r_sticky} > {b24_s, 1'b0});
+    generate
+        if (STOCH) begin : g_near_stoch
+            assign d2_w = 1'b0; assign d1_w = 1'b0; assign d0_w = 1'b0;
+            assign th2_w = '0; assign th3_w = '0;
         end else begin : g_near
-            logic [9:0] b1, b3, b5, b7, b10, b14, b20;
-            assign b1  = n;
-            assign b5  = (n << 2) + n;
-            assign b3  = (n << 1) + n;
-            assign b7  = (n << 3) - n;
-            assign b10 = (n << 3) + (n << 1);
-            assign b14 = (n << 4) - (n << 1);
-            assign b20 = (n << 4) + (n << 2);
-            assign clp = r_high | (r_win > b24_s) | ((r_win == b24_s) & r_sticky);
-            assign ge[0] = (r_win > b1)  | ((r_win == b1)  & r_sticky);
-            assign ge[1] = (r_win > b3)  | ((r_win == b3)  & r_sticky);
-            assign ge[2] = (r_win > b5)  | ((r_win == b5)  & r_sticky);
-            assign ge[3] = (r_win > b7)  | ((r_win == b7)  & r_sticky);
-            assign ge[4] = (r_win > b10) | ((r_win == b10) & r_sticky);
-            assign ge[5] = (r_win > b14) | ((r_win == b14) & r_sticky);
-            assign ge[6] = (r_win > b20) | ((r_win == b20) & r_sticky);
+            // stage two: test the middle threshold b7
+            assign d2_w = ({r_win, r_sticky} > {b7, 1'b0});
+            // stage three: test b14 or b3 using the registered d2 bit
+            assign th2_w = d2_q ? b14_q1 : b3_q1;
+            assign d1_w  = ({win_q1, stk_q1} > {th2_w, 1'b0});
+            // stage four: test b1, b5, b10 or b20 using the registered two decisions
+            always_comb begin
+                unique case ({d2_q2, d1_q})
+                    2'b00: th3_w = b1_q2;
+                    2'b01: th3_w = b5_q2;
+                    2'b10: th3_w = b10_q2;
+                    default: th3_w = b20_q2;
+                endcase
+            end
+            assign d0_w  = ({win_q2, stk_q2} > {th3_w, 1'b0});
         end
     endgenerate
 
@@ -207,7 +257,6 @@ module payload_quant
     // THE ENABLE IS `r_valid` AND NOT `in_valid`. `r_valid` is `in_valid` delayed by one clock, which is exactly the
     // clock the comparisons are valid on. Gating on `in_valid` would drop the last value of every block, because
     // `in_valid` falls one clock before the last set of comparisons is ready.
-    logic [6:0] ge_q;
     logic       clp_q, sign_q, nan_q, v2;
 
     // A NaN block adds nothing to the accumulator, so it carries no payload either. The lane ignores it.
@@ -216,21 +265,17 @@ module payload_quant
 
     always_ff @(posedge clk) begin
         if (r_valid) begin
-            ge_q   <= ge;
-            clp_q  <= clp;
+            clp_q  <= clp_w;
             sign_q <= r_sign;
             nan_q  <= isnan;
+            d2_q   <= d2_w;
+            win_q1 <= r_win;
+            stk_q1 <= r_sticky;
             v2     <= 1'b1;
         end else begin
             v2 <= 1'b0;
         end
     end
-
-
-    // ---------------------------------------------------------------- the count, now from registered compares
-    logic [2:0] cnt;
-    assign cnt = 3'(ge_q[0]) + 3'(ge_q[1]) + 3'(ge_q[2]) + 3'(ge_q[3])
-               + 3'(ge_q[4]) + 3'(ge_q[5]) + 3'(ge_q[6]);
 
     // ---------------------------------------------------------------- STOCHASTIC ROUNDING, spec 4.4 and ADR-034
     //
@@ -262,8 +307,8 @@ module payload_quant
 
     always_ff @(posedge clk) begin
         if (r_valid) begin
-            r_win_q <= r_win;
-            n_q     <= n;
+            r_win_q <= 11'(r_win);
+            n_q     <= 10'(n);
             draw_q  <= draw_eff;
             frac_q  <= r_frac;
             nz_q    <= r_nz;
@@ -313,7 +358,7 @@ module payload_quant
     // because every span is n << j. Register the grid selection, then the small product and threshold, then compare.
     logic [10:0] rem_q;
     logic [3:0]  n4_q;
-    logic [2:0]  lov_q, cnt_q;
+    logic [2:0]  lov_q;
     logic [1:0]  j_q;
     logic [15:0] draw_q2, frac_q2;
     logic        nz_q2, clp_q2, sign_q2, nan_q2, v3;
@@ -322,7 +367,6 @@ module payload_quant
             rem_q     <= r_win_q - g_lo;
             n4_q      <= n_q[3:0];
             lov_q     <= lov;
-            cnt_q     <= cnt;
             j_q       <= j_span;
             draw_q2   <= draw_q;
             frac_q2   <= frac_q;
@@ -330,6 +374,10 @@ module payload_quant
             clp_q2    <= clp_q;
             sign_q2   <= sign_q;
             nan_q2    <= nan_q;
+            d1_q      <= d1_w;
+            d2_q2     <= d2_q;
+            win_q2    <= win_q1;
+            stk_q2    <= stk_q1;
             v3        <= 1'b1;
         end else begin
             v3        <= 1'b0;
@@ -338,7 +386,7 @@ module payload_quant
 
     logic [19:0] lhs_q;
     logic [26:0] thr_q;
-    logic [2:0]  lov_q2, cnt_q2;
+    logic [2:0]  lov_q2, code_q2;
     logic [1:0]  j_q2;
     logic        nz_q3, clp_q3, sign_q3, nan_q3, v4;
     always_ff @(posedge clk) begin
@@ -346,7 +394,7 @@ module payload_quant
             lhs_q       <= 20'(draw_q2) * 20'(n4_q);
             thr_q       <= ({16'd0, rem_q} << 16) + {11'd0, frac_q2};
             lov_q2      <= lov_q;
-            cnt_q2      <= cnt_q;
+            code_q2     <= {d2_q2, d1_q, d0_w};
             j_q2        <= j_q;
             nz_q3       <= nz_q2;
             clp_q3      <= clp_q2;
@@ -371,11 +419,14 @@ module payload_quant
     // WITH STOCHASTIC ROUNDING OFF THE ANSWER IS THE COUNT, bit for bit what this block did before. With it on the
     // answer is the count or one above it, and a clipped value is code seven either way.
     logic [2:0] code_sel;
+    // Debug alias kept for the stochastic-rounding bench printout.
+    logic [2:0] cnt;
+    assign cnt = code_q2;
     generate
         if (STOCH) begin : g_code_stoch
             assign code_sel = idx;
         end else begin : g_code_near
-            assign code_sel = cnt_q2;
+            assign code_sel = code_q2;
         end
     endgenerate
     assign p     = nan_q3 ? payload_t'(4'd0)

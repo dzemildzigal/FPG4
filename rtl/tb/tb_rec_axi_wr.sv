@@ -1,5 +1,5 @@
 `timescale 1ns/1ps
-// tb_rec_axi_wr: the record writer's bursts, its 4 KB split, its two buffers, and its two sticky faults.
+// tb_rec_axi_wr: the record writer's bursts, its 4 KB split, its four buffers, and its two sticky faults.
 //
 // The model is a byte-addressed word memory behind a single-transaction AXI4 slave: it accepts one AW, takes the W
 // beats at the address from AW, answers B, and can stall either channel on demand. Every word the DUT writes is
@@ -9,7 +9,7 @@
 //   1  one record of twelve words is one INCR burst of 12 beats at base + addr*8, in order, with wlast on the last beat
 //   2  a record that crosses a 4 KB boundary splits into two bursts at the boundary (the first ends at 0xFFF)
 //   3  two records back to back arrive correctly while wready stalls in a pattern (the second buffer absorbs it)
-//   4  three records with the slave frozen: the third is dropped and `ovf` sticks high, the first two stay intact
+//   4  five records with the slave frozen: the fifth is dropped and `ovf` sticks high, the first four stay intact
 //   5  a non-OKAY B response sets `berr` sticky
 //   6  `start` latches the base: a later change to `base_addr` does not move the record
 
@@ -55,65 +55,70 @@ module tb_rec_axi_wr;
         .busy(busy), .wr_stall(wr_stall), .words(words), .bursts(bursts), .ovf(ovf), .berr(berr));
 
     // ------------------------------------------------------------------ the slave model
-    typedef enum logic [1:0] {SL_IDLE, SL_W, SL_B} sl_e;
-    sl_e sl;
-
+    // The model accepts several AW requests before their W beats arrive and keeps a B response queue. This lets the
+    // bench see whether the new writer pipelines requests instead of waiting for B after every burst.
     logic [63:0] mem [0:8191];
-    logic [31:0] aw_hold;
-    logic [7:0]  wbeat;
     logic        aw_allow = 1'b1;
     logic        w_stall_mode = 1'b0;
     logic [1:0]  err_inject = 2'b00;
-    logic [1:0]  cur_bresp = 2'b00;
     logic [3:0]  stall_cnt = 4'd0;
+
+    logic [31:0] aq_addr [0:7];
+    logic [7:0]  aq_len  [0:7];
+    logic [2:0]  aq_w = 0, aq_r = 0;
+    logic [3:0]  aq_n = 0;
+    logic [7:0]  wbeat = 0;
+    logic [1:0]  bq_resp [0:7];
+    logic [2:0]  bq_w = 0, bq_r = 0;
+    logic [3:0]  bq_n = 0;
 
     logic [7:0]  blen [0:63];
     int          nb = 0;
     int          total_wbeats = 0;
 
-    assign awready = (sl == SL_IDLE) && aw_allow;
-    assign wready  = (sl == SL_W) && (!w_stall_mode || stall_cnt[0]);
-    assign bvalid  = (sl == SL_B);
-    assign bresp   = cur_bresp;
+    assign awready = aw_allow && (aq_n < 4'd8);
+    assign wready  = (aq_n != 4'd0) && (!w_stall_mode || stall_cnt[0]);
+    assign bvalid  = (bq_n != 4'd0);
+    assign bresp   = bq_resp[bq_r];
 
     // A testbench model: `always @(posedge clk)`, not `always_ff`, because the bench itself initializes the sentinel
     // memory and the counters.
     always @(posedge clk) begin
         if (clr) begin
-            sl          <= SL_IDLE;
-            aw_hold     <= '0;
-            wbeat       <= '0;
-            stall_cnt   <= '0;
+            aq_w <= 0; aq_r <= 0; aq_n <= 0;
+            bq_w <= 0; bq_r <= 0; bq_n <= 0;
+            wbeat <= 8'd0;
+            stall_cnt <= 4'd0;
         end else begin
             stall_cnt <= stall_cnt + 4'd1;
-            case (sl)
-                SL_IDLE: begin
-                    if (awvalid && awready) begin
-                        aw_hold <= awaddr;
-                        wbeat   <= 8'd0;
-                        if (nb < 64) blen[nb] <= awlen + 8'd1;
-                        nb <= nb + 1;
-                        sl <= SL_W;
-                    end
+
+            if (awvalid && awready) begin
+                aq_addr[aq_w] <= awaddr;
+                aq_len[aq_w]  <= awlen;
+                if (nb < 64) blen[nb] <= awlen + 8'd1;
+                nb <= nb + 1;
+                aq_w <= aq_w + 3'd1;
+            end
+
+            if (wvalid && wready) begin
+                mem[(aq_addr[aq_r] >> 3) + 32'(wbeat)] <= wdata;
+                total_wbeats <= total_wbeats + 1;
+                if (wlast) begin
+                    bq_resp[bq_w] <= err_inject;
+                    bq_w <= bq_w + 3'd1;
+                    aq_r <= aq_r + 3'd1;
+                    wbeat <= 8'd0;
+                end else begin
+                    wbeat <= wbeat + 8'd1;
                 end
-                SL_W: begin
-                    if (wvalid && wready) begin
-                        mem[(aw_hold >> 3) + 32'(wbeat)] <= wdata;
-                        total_wbeats <= total_wbeats + 1;
-                        if (wlast) begin
-                            sl <= SL_B;
-                            cur_bresp <= err_inject;
-                        end
-                        wbeat <= wbeat + 8'd1;
-                    end
-                end
-                SL_B: begin
-                    if (bvalid && bready) begin
-                        sl <= SL_IDLE;
-                    end
-                end
-                default: sl <= SL_IDLE;
-            endcase
+            end
+
+            if (bvalid && bready) begin
+                bq_r <= bq_r + 3'd1;
+            end
+
+            aq_n <= aq_n + ((awvalid && awready) ? 4'd1 : 4'd0) - ((wvalid && wready && wlast) ? 4'd1 : 4'd0);
+            bq_n <= bq_n + ((wvalid && wready && wlast) ? 4'd1 : 4'd0) - ((bvalid && bready) ? 4'd1 : 4'd0);
         end
     end
 
@@ -214,7 +219,7 @@ module tb_rec_axi_wr;
         chk("case3 ovf", 64'(ovf), 64'd0);
         chk("case3 bursts", 64'(bursts), 64'd5);
 
-        // ---- case 4: the slave refuses to start (aw_allow low); three records arrive; the third is dropped
+        // ---- case 4: the slave refuses to start (aw_allow low); five records arrive; the fifth is dropped
         base_addr = 32'h0000_3000;
         start = 1'b1;
         @(negedge clk);
@@ -225,19 +230,25 @@ module tb_rec_axi_wr;
         send_record(6, 32'd32);
         @(negedge clk);
         send_record(7, 32'd64);
+        @(negedge clk);
+        send_record(8, 32'd96);
+        @(negedge clk);
+        send_record(9, 32'd128);
         repeat (4) @(negedge clk);
         chk("case4 ovf set", 64'(ovf), 64'd1);
-        chk("case4 stall set with both buffers full", 64'(wr_stall), 64'd1);
+        chk("case4 stall set with all buffers full", 64'(wr_stall), 64'd1);
         aw_allow = 1'b1;
-        wait_idle(400);
+        wait_idle(600);
         chk("case4 stall clears after drain", 64'(wr_stall), 64'd0);
         check_record(5, 32'h0000_3000);
         check_record(6, 32'h0000_3100);
-        // record 7 must not have landed at 0x3200
+        check_record(7, 32'h0000_3200);
+        check_record(8, 32'h0000_3300);
+        // record 9 must not have landed at 0x3400
         checks++;
-        if (mem[32'h3200 >> 3] !== 64'hdead_beef_0000_0000) begin
+        if (mem[32'h3400 >> 3] !== 64'hdead_beef_0000_0000) begin
             fails++;
-            $display("FAIL: the dropped record 7 wrote memory at 0x3200: %016h", mem[32'h3200 >> 3]);
+            $display("FAIL: the dropped record 9 wrote memory at 0x3400: %016h", mem[32'h3400 >> 3]);
         end
 
         // ---- case 5: a slave error response sets berr sticky

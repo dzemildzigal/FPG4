@@ -137,6 +137,42 @@ module enc_block_pipe
         end
     end
 
+    // ------------------------------------------------------------------ shared thresholds for sixteen quantisers
+    // All sixteen quantisers use the same block scale, so the eight threshold values are identical. Compute
+    // and register them once here, aligned with the quantiser stage-1 register.
+    localparam int unsigned WW = (FMT == SCALE_UE6M2) ? 8 : 9;
+    logic [3:0] thr_n;
+    always_comb begin
+        unique case (FMT)
+            SCALE_UE6M2: thr_n = 4'd4 + {2'b00, scale_q[1:0]};
+            SCALE_UE5M3: thr_n = 4'd8 + {1'b0, scale_q[2:0]};
+        endcase
+    end
+    logic [WW-1:0] tb1, tb3, tb5, tb7, tb10, tb14, tb20, tb24;
+    assign tb1  = WW'(thr_n);
+    assign tb3  = (WW'(thr_n) << 1) + WW'(thr_n);
+    assign tb5  = (WW'(thr_n) << 2) + WW'(thr_n);
+    assign tb7  = (WW'(thr_n) << 3) - WW'(thr_n);
+    assign tb10 = (WW'(thr_n) << 3) + (WW'(thr_n) << 1);
+    assign tb14 = (WW'(thr_n) << 4) - (WW'(thr_n) << 1);
+    assign tb20 = (WW'(thr_n) << 4) + (WW'(thr_n) << 2);
+    assign tb24 = (WW'(thr_n) << 4) + (WW'(thr_n) << 3);
+    logic [8*WW-1:0] thr_q;
+    always_ff @(posedge clk) begin
+        if (clr) thr_q <= '0;
+        else if (valid_q) thr_q <= {tb24, tb20, tb14, tb10, tb7, tb5, tb3, tb1};
+    end
+
+    // The shift controls are the same for all sixteen quantisers. Decode them once here and
+    // pass them to the quantisers; each norm_window then skips its own shift-control decode.
+    logic       nw_left;
+    logic [5:0] nw_d, nw_dl;
+    logic       nw_big;
+    assign nw_left = sft_q[6];
+    assign nw_d    = nw_left ? 6'd0 : sft_q[5:0];
+    assign nw_dl   = 6'(-sft_q);
+    assign nw_big  = |nw_dl[5:4];
+
     // ------------------------------------------------------------------ stage C: sixteen quantisers, one clock per block
     payload_t pq[LANES];
     logic     pclip[LANES], pnan[LANES], pq_valid[LANES];
@@ -144,9 +180,10 @@ module enc_block_pipe
     genvar q;
     generate
         for (q = 0; q < LANES; q++) begin : g_quant
-            payload_quant #(.FMT(FMT), .STOCH(1'b0)) u_quant (
+            payload_quant #(.FMT(FMT), .STOCH(1'b0), .SHARE_THR(1'b1), .PRE_CTL(1'b1)) u_quant (
                 .clk(clk), .in_valid(valid_q), .en_sr(1'b0), .sft(sft_q),
-                .mag(ACC_W'(v_q[q])), .sign(vs_q[q]), .code(scale_q), .draw(16'd0),
+                .nw_left(nw_left), .nw_d(nw_d), .nw_dl(nw_dl), .nw_big(nw_big),
+                .mag(ACC_W'(v_q[q])), .sign(vs_q[q]), .code(scale_q), .thr_pack(thr_q), .draw(16'd0),
                 .p(pq[q]), .clip(pclip[q]), .nan(pnan[q]), .out_valid(pq_valid[q]));
         end
     endgenerate
@@ -154,8 +191,8 @@ module enc_block_pipe
     // The quantiser has four pipeline clocks. Delay the scale and valid by the same amount so every output
     // block leaves with its own scale and its own clip flag.
     localparam int unsigned OUT_LAT = 4;
-    scale_t scale_d[0:OUT_LAT-1];
-    logic   valid_d[0:OUT_LAT-1];
+    (* shreg_extract = "no" *) scale_t scale_d[0:OUT_LAT-1];
+    (* shreg_extract = "no" *) logic   valid_d[0:OUT_LAT-1];
 
     always_ff @(posedge clk) begin
         if (clr) begin

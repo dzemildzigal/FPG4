@@ -173,6 +173,20 @@ module engine_top
     logic        eng_req;
     logic [AW-1:0] eng_addr;
     logic signed [ACC_W-1:0] o_data[LANES];
+    logic signed [ACC_W:0]   o_sum[LANES];
+    logic                    o_relu;
+    logic signed [ACC_W:0]   out_sum_eff[LANES];
+    logic [1:0]              out_block;
+    logic                    out_relu_eff;
+    generate
+        if (LANES == 64) begin : g_out_raw
+            always_comb for (int k = 0; k < LANES; k++) out_sum_eff[k] = o_sum[k];
+            assign out_relu_eff = o_relu;
+        end else begin : g_out_act
+            always_comb for (int k = 0; k < LANES; k++) out_sum_eff[k] = {o_data[k][ACC_W-1], o_data[k]};
+            assign out_relu_eff = 1'b0;
+        end
+    endgenerate
 
     logic        s_ready;
     logic [31:0] words_loaded;
@@ -293,6 +307,17 @@ module engine_top
     scale_t                   sh_enc_scale;
     logic                     sh_max_start, sh_max_valid, sh_max_last, sh_max_clr, sh_amax_done;
     logic signed [ACC_W-1:0]  sh_max_v[4];
+    logic                     x_enc_done_unused, x_enc_clip_unused;
+    payload_t                 x_enc_p_unused[BLOCK];
+    scale_t                   x_enc_scale_unused;
+    logic signed [ACC_W-1:0]  x_enc_v_zero[BLOCK];
+    logic                     x_enc_vs_zero[BLOCK];
+    always_comb begin
+        for (int k = 0; k < BLOCK; k++) begin
+            x_enc_v_zero[k]  = '0;
+            x_enc_vs_zero[k] = 1'b0;
+        end
+    end
     logic                     wload_start;
     logic                     wm_done, wm_tuple;
     logic                     wl_load_active;
@@ -501,7 +526,9 @@ module engine_top
         .start(ro_start), .img_n(model_en ? (e_wstream ? img_n : 16'd1) : img_n), .acc_words(e_acc_words), .ends_packet(ro_tlast),
         .base(model_en ? eng_base : {AW{1'b0}}),
         .stall(enc_hold), .stalls(ro_stalls),
-        .o_req(ro_req), .o_addr(ro_addr), .o_addr_in(ro_addr_in), .o_valid(o_valid), .o_data(o_data),
+        .o_req(ro_req), .o_addr(ro_addr), .o_addr_in(ro_addr_in), .o_valid(o_valid),
+        .o_blk(out_block),
+        .o_sum(out_sum_eff), .o_relu(out_relu_eff),
         .ser_valid(sh_ser_valid), .ser_idx(sh_ser_idx), .ser_data(sh_ser_data),
         .m_valid(out_mvalid), .m_data(m_axis_result_tdata), .m_last(m_axis_result_tlast),
         .m_ready(m_axis_result_tready),
@@ -530,7 +557,7 @@ module engine_top
         .bw_en(bw_en), .bw_addr(bw_addr), .bw_data(bw_data),
         .bw_lane_we(bw_lane_we), .bw_lane_addr(bw_lane_addr), .bw_lane_idx(bw_lane_idx), .bw_lane_data(bw_lane_data),
         .o_req(eng_req), .o_addr(eng_addr), .o_addr_in(ro_addr_in), .o_valid(o_valid), .o_addr_out(o_addr_out),
-        .o_data(o_data),
+        .o_data(o_data), .o_relu(o_relu), .o_block(out_block), .o_sum(o_sum),
         .o_ser_valid(sh_ser_valid), .o_ser_idx(sh_ser_idx), .o_ser_data(sh_ser_data),
         .words_loaded(words_loaded),
         .fires(fires), .phase(phase), .acc_we_seen(acc_we_seen),
@@ -557,7 +584,11 @@ module engine_top
         .sh_enc_clip(sh_enc_clip), .sh_enc_done(sh_enc_done),
         .sh_max_start(sh_max_start), .sh_max_valid(sh_max_valid), .sh_max_last(sh_max_last),
         .sh_max_v(sh_max_v), .sh_max_clr(sh_max_clr),
-        .sh_amax_mag(sh_amax_mag), .sh_mag_now(max_mag_now), .sh_amax_done(sh_amax_done));
+        .sh_amax_mag(sh_amax_mag), .sh_mag_now(max_mag_now), .sh_amax_done(sh_amax_done),
+        .x_enc_start(1'b0), .x_enc_p_exp(9'sd0), .x_enc_up(1'b0),
+        .x_enc_v(x_enc_v_zero), .x_enc_vs(x_enc_vs_zero), .x_enc_amax('0),
+        .x_enc_done(x_enc_done_unused), .x_enc_p(x_enc_p_unused),
+        .x_enc_scale(x_enc_scale_unused), .x_enc_clip(x_enc_clip_unused));
 
     // ============================================================================================================================
     // THE TRAINING WINDOW (addresses 0x100 and above) AND THE ONE ENGINE

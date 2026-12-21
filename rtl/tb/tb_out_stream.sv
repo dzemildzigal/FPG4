@@ -42,7 +42,8 @@ module tb_out_stream
   logic                    o_req;
   logic [AW-1:0]           o_addr;
   logic                    o_valid = 1'b0;
-  logic signed [ACC_W-1:0] o_data[LANES];
+  logic signed [ACC_W:0] o_sum[LANES];
+  logic o_relu = 1'b0;
 
   logic        m_valid;
   logic [63:0] m_data;
@@ -69,7 +70,7 @@ module tb_out_stream
       // last word of the transfer, which is the tie the bench used to get for free. An unconnected input here is a hole
       // and it made `tlast` unknown: measured, four failures and a walker that never stopped.
       .ends_packet(1'b1),
-      .o_req(o_req), .o_addr(o_addr), .o_valid(o_valid), .o_data(o_data),
+      .o_req(o_req), .o_addr(o_addr), .o_valid(o_valid), .o_blk(2'd0), .o_sum(o_sum), .o_relu(o_relu),
       .ser_valid(1'b0), .ser_idx(8'd0), .ser_data(ser_zero),
       .m_valid(m_valid), .m_data(m_data), .m_last(m_last), .m_ready(m_ready),
       .busy(busy), .sent(sent), .clocks_busy(clocks_busy));
@@ -101,7 +102,7 @@ module tb_out_stream
       // `out_path` registers the data and the valid on the same edge, so the data is steady while the valid is high. A
       // model that raises both on the same edge hands the block the value from before the edge and every word repeats.
       if (pend[lat-2]) begin
-        for (int k = 0; k < LANES; k++) o_data[k] <= ACC_W'(32'(aq[lat-2]) * 32'd10 + 32'(k));
+        for (int k = 0; k < LANES; k++) o_sum[k] <= {1'b0, 1'b0, 32'(32'(aq[lat-2]) * 32'd10 + 32'(k))};
       end
     end
   end

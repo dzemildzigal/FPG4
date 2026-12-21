@@ -309,6 +309,7 @@ module collector_wide
 
             logic [RW:0]             wr_row_full;
             logic [RW-1:0]           wr_row;
+            logic [RW-1:0]           row_rd;
             logic [RW-1:0]           row_rd_q;
             logic signed [ACC_W-1:0] raw_pick[4];
             logic [ACC_W-1:0]        mag_w[4];
