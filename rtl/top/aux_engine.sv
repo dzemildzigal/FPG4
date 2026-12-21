@@ -89,7 +89,7 @@ module aux_engine
     // ------------------------------------------------------------------ unified 256 x 64 dual-port BRAM
     (* ram_style = "block" *) logic [63:0] mem [0:255];
     (* keep = "true" *) logic [7:0] host_b_addr, host_b_raddr, host_b_waddr;
-    (* keep = "true" *) logic       host_b_we;
+    (* keep = "true" *) logic       host_b_we, host_b_wr_sel;
     logic [63:0] host_b_wdata, host_b_rdata;
 
     always_comb begin
@@ -110,36 +110,36 @@ module aux_engine
 
     // host write mapping (port B)
     always_comb begin
-        host_b_we = 1'b0; host_b_waddr = 8'd0; host_b_wdata = 64'd0;
+        host_b_we = 1'b0; host_b_wr_sel = 1'b0; host_b_waddr = 8'd0; host_b_wdata = 64'd0;
         if (tw_we) begin
             case (aw_addr)
                 12'h338: begin
-                    host_b_we = 1'b1;
+                    host_b_wr_sel = 1'b1; host_b_we = 1'b1;
                     host_b_waddr = 8'(REC + opt_widx);
                     host_b_wdata = {w_data, opt_lo_q};
                 end
-                12'h348: if (w_data[0]) begin
-                    host_b_we = 1'b1; host_b_waddr = OPT_STAT; host_b_wdata = 64'd0;
+                12'h348: begin
+                    host_b_wr_sel = 1'b1; host_b_we = w_data[0]; host_b_waddr = OPT_STAT; host_b_wdata = 64'd0;
                 end
-                12'h34C: if (w_data[0]) begin
-                    host_b_we = 1'b1; host_b_waddr = OPT_STAT; host_b_wdata = 64'd0;
+                12'h34C: begin
+                    host_b_wr_sel = 1'b1; host_b_we = w_data[0]; host_b_waddr = OPT_STAT; host_b_wdata = 64'd0;
                 end
                 12'h380: begin
-                    host_b_we = 1'b1; host_b_waddr = SM_CFG; host_b_wdata = {32'd0, w_data};
+                    host_b_wr_sel = 1'b1; host_b_we = 1'b1; host_b_waddr = SM_CFG; host_b_wdata = {32'd0, w_data};
                 end
                 12'h38C: begin
-                    host_b_we = 1'b1;
+                    host_b_wr_sel = 1'b1; host_b_we = 1'b1;
                     host_b_waddr = 8'(SM_Z + {4'd0, sm_widx});
                     host_b_wdata = {16'd0, w_data[15:0], sm_lo_q};
                 end
-                12'h390: if (w_data[0]) begin
-                    host_b_we = 1'b1; host_b_waddr = SM_STAT; host_b_wdata = 64'd0;
+                12'h390: begin
+                    host_b_wr_sel = 1'b1; host_b_we = w_data[0]; host_b_waddr = SM_STAT; host_b_wdata = 64'd0;
                 end
                 default: ;
             endcase
         end
     end
-    assign host_b_addr = host_b_we ? host_b_waddr : host_b_raddr;
+    assign host_b_addr = host_b_wr_sel ? host_b_waddr : host_b_raddr;
 
     // two separate clocked processes so Vivado infers one true dual-port block RAM
     always_ff @(posedge clk) begin

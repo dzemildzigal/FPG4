@@ -950,7 +950,7 @@ module engine_top_s2
             tenc_amax_ok_m = tenc_amax_ok;
         end
     end
-    enc_share #(.FMT(SCALE_UE6M2), .LANES(BLOCK), .QUNITS(1), .UNITS(4), .STOCH(1'b1), .HAS_AUX(1'b1)) u_enc (
+    enc_share #(.FMT(SCALE_UE6M2), .LANES(BLOCK), .QUNITS(1), .UNITS(4), .STOCH(1'b0), .HAS_AUX(1'b1)) u_enc (
         .clk(clk), .clr(clr), .s_clr(eng_clr | auto_fwd_clr), .s_max_clr(sh_max_clr), .sel_train(t_busy | aux_enc_active),
         .s_p_exp(sh_enc_p_exp), .s_start(sh_enc_start), .s_up(sh_enc_up),
         .s_v(sh_enc_v), .s_vs(sh_enc_vs), .s_amax(sh_enc_amax), .s_amax_ok(sh_enc_amax_ok),
@@ -974,7 +974,7 @@ module engine_top_s2
         .clk(clk), .clr(clr),
         .tw_we(tw_we), .aw_addr(aw_addr_q), .w_data(w_data_q),
         .auto_active(auto_active), .auto_fwd_start(auto_fwd_start), .auto_fwd_clr(auto_fwd_clr),
-        .fwd_done(sh_done), .eng_last(eng_last),
+        .fwd_done(done), .eng_last(eng_last),
         .ser_valid(sh_ser_valid), .ser_idx(sh_ser_idx),
         .ser_d0(sh_ser_data[0]), .ser_d1(sh_ser_data[1]),
         .ser_d2(sh_ser_data[2]), .ser_d3(sh_ser_data[3]),

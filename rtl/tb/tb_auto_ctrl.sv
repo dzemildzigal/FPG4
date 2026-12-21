@@ -273,6 +273,7 @@ module tb_auto_ctrl;
             img = idx / 16;
             col = idx % 16;
             host_wr(12'h408, 32'(idx));
+            repeat (2) @(posedge clk); #1;
             rd_addr = 12'h410; #1;
             got48[31:0] = rd_data;
             rd_addr = 12'h414; #1;

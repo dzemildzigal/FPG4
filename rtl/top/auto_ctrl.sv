@@ -100,17 +100,24 @@ module auto_ctrl (
     logic        busy_q, fwd_seen_q, sm_done_q, train_trig_q, train_seen_q, done_q;
 
     // ------------------------------------------------------------------ logits, dZ and loss storage
-    // Four 48-bit logits per group, four groups per image, sixteen images: 64 words of 192 bits.
-    (* ram_style = "distributed" *) logic [191:0] zmem [0:63];
-    (* ram_style = "distributed" *) logic [31:0]  dzmem [0:255];
-    (* ram_style = "distributed" *) logic [31:0]  lossmem [0:15];
+    // Four banks of 64 words of 48 bits: lane k of a four-lane group is in bank k. The read port is
+    // synchronous so the arrays map to block RAM. Losses stay in sixteen small distributed words.
+    (* ram_style = "block" *) logic [47:0] zb0 [0:63];
+    (* ram_style = "block" *) logic [47:0] zb1 [0:63];
+    (* ram_style = "block" *) logic [47:0] zb2 [0:63];
+    (* ram_style = "block" *) logic [47:0] zb3 [0:63];
+    (* ram_style = "block" *) logic [31:0] dzmem [0:255];
+    logic [31:0] lossmem [0:15];
+    logic [47:0] zb0_q, zb1_q, zb2_q, zb3_q;
+    logic [31:0] dz_q;
 
     logic [3:0]  cap_img;
     logic        cap_done;
     logic        z_we;
     logic [5:0]  z_waddr;
-    logic [191:0] z_wdata;
-    logic [191:0] zword_ld;
+    logic [5:0]  zb_raddr;
+    logic        host_rd_mode;
+    logic [2:0]  step_grp;
 
     // ------------------------------------------------------------------ run counters and step
     logic [3:0]  img_idx;
@@ -121,10 +128,30 @@ module auto_ctrl (
     // ------------------------------------------------------------------ capture the last-layer logits
     assign z_we    = ser_valid && eng_last && (ser_idx < 8'd16);
     assign z_waddr = {cap_img, ser_idx[3:2]};
-    assign z_wdata = {ser_d3, ser_d2, ser_d1, ser_d0};
+    assign host_rd_mode = (st == S_IDLE) || (st == S_DONE);
+
+    // During S_SM_LOAD the synchronous logit read is issued one group ahead of its use: the group
+    // changes at steps 8, 16 and 24 so the data for logits 4, 8 and 12 is ready at steps 9, 17 and 25.
+    always_comb begin
+        if (step_q <= 6'd7)       step_grp = 3'd0;
+        else if (step_q <= 6'd15) step_grp = 3'd1;
+        else if (step_q <= 6'd23) step_grp = 3'd2;
+        else                      step_grp = 3'd3;
+        zb_raddr = host_rd_mode ? {rd_idx_q[7:4], rd_idx_q[3:2]}
+                                : {img_idx, step_grp[1:0]};
+    end
 
     always_ff @(posedge clk) begin
-        if (z_we) zmem[z_waddr] <= z_wdata;
+        if (z_we) begin
+            zb0[z_waddr] <= ser_d0;
+            zb1[z_waddr] <= ser_d1;
+            zb2[z_waddr] <= ser_d2;
+            zb3[z_waddr] <= ser_d3;
+        end
+        zb0_q <= zb0[zb_raddr];
+        zb1_q <= zb1[zb_raddr];
+        zb2_q <= zb2[zb_raddr];
+        zb3_q <= zb3[zb_raddr];
     end
 
     // ------------------------------------------------------------------ softmax logit select
@@ -136,15 +163,12 @@ module auto_ctrl (
         logit_v = 48'd0;
         if (step_q >= 6'd1 && step_q <= 6'd32) begin
             logit_n = 4'((step_q - 6'd1) >> 1);
-            zword_ld = zmem[{img_idx, logit_n[3:2]}];
             case (logit_n[1:0])
-                2'd0: logit_v = zword_ld[47:0];
-                2'd1: logit_v = zword_ld[95:48];
-                2'd2: logit_v = zword_ld[143:96];
-                default: logit_v = zword_ld[191:144];
+                2'd0: logit_v = zb0_q;
+                2'd1: logit_v = zb1_q;
+                2'd2: logit_v = zb2_q;
+                default: logit_v = zb3_q;
             endcase
-        end else begin
-            zword_ld = zmem[{img_idx, 2'd0}];
         end
     end
 
@@ -359,7 +383,6 @@ module auto_ctrl (
                 end
                 S_SM_DZ_RD: begin
                     if (wait_q == 8'd2) begin
-                        dzmem[{img_idx, dz_k}] <= aux_rdata;
                         st <= S_SM_NEXT;
                     end else begin
                         wait_q <= wait_q + 8'd1;
@@ -400,6 +423,22 @@ module auto_ctrl (
                 end
                 S_DONE: begin
                     busy_q <= 1'b0;
+                    if (start_wr) begin
+                        st <= S_FWD_CLR;
+                        busy_q <= 1'b1;
+                        fwd_seen_q <= 1'b0;
+                        sm_done_q <= 1'b0;
+                        train_trig_q <= 1'b0;
+                        train_seen_q <= 1'b0;
+                        done_q <= 1'b0;
+                        err_q <= 1'b0;
+                        to_cnt <= 24'd0;
+                        cap_img <= 4'd0;
+                        cap_done <= 1'b0;
+                        img_idx <= 4'd0;
+                        step_q <= 6'd0;
+                        dz_k <= 4'd0;
+                    end
                 end
                 default: st <= S_IDLE;
             endcase
@@ -426,16 +465,21 @@ module auto_ctrl (
         status_word[11:8] = st;
     end
 
+    // dZ write port for the block RAM and its synchronous host read output
+    always_ff @(posedge clk) begin
+        if ((st == S_SM_DZ_RD) && (wait_q == 8'd2))
+            dzmem[{img_idx, dz_k}] <= aux_rdata;
+        dz_q <= dzmem[rd_idx_q];
+    end
+
     // readback mux
     logic [47:0] rd_logit;
     always_comb begin
-        logic [191:0] zr;
-        zr = zmem[{rd_idx_q[7:4], rd_idx_q[3:2]}];
         case (rd_idx_q[1:0])
-            2'd0: rd_logit = zr[47:0];
-            2'd1: rd_logit = zr[95:48];
-            2'd2: rd_logit = zr[143:96];
-            default: rd_logit = zr[191:144];
+            2'd0: rd_logit = zb0_q;
+            2'd1: rd_logit = zb1_q;
+            2'd2: rd_logit = zb2_q;
+            default: rd_logit = zb3_q;
         endcase
     end
 
@@ -448,7 +492,7 @@ module auto_ctrl (
             A_RD_LO: begin
                 case (rd_sel_q)
                     2'd0: rd_data = rd_logit[31:0];
-                    2'd1: rd_data = dzmem[rd_idx_q];
+                    2'd1: rd_data = dz_q;
                     2'd2: rd_data = lossmem[rd_idx_q[3:0]];
                     default: rd_data = 32'd0;
                 endcase
