@@ -73,8 +73,8 @@ def chain_reference(xb, store, pts):
 
 
 class Fabric:
-    MM2S_DMACR, MM2S_DMASR, MM2S_SA, MM2S_LENGTH = 0x00, 0x04, 0x18, 0x28
-    S2MM_DMACR, S2MM_DMASR, S2MM_DA, S2MM_LENGTH = 0x30, 0x34, 0x48, 0x58
+    # custom AXI4-MM stream masters (rtl/stream/dma_fold_bd.v) at 0x40400000
+    CTRL, STATUS, ACT_BASE, ACT_BEATS, RES_BASE, RES_BEATS = 0x00, 0x04, 0x08, 0x0C, 0x10, 0x14
     DESC_IDX, DESC_DATA = 0x24, 0x28
 
     def __init__(self):
@@ -85,8 +85,7 @@ class Fabric:
         self.dm = mmap.mmap(self.fd, 0x10000, mmap.MAP_SHARED, mmap.PROT_READ | mmap.PROT_WRITE,
                             offset=0x40400000)
         self.dm32 = (ctypes.c_uint32 * (0x10000 // 4)).from_buffer(self.dm)
-        self.dm32[self.MM2S_DMACR >> 2] = 0
-        self.dm32[self.S2MM_DMACR >> 2] = 0
+        self.dm32[self.CTRL >> 2] = 0
         self.ol = Overlay("fwd.bit", download=True)
         Clocks.fclk0_mhz = 100.0
         if self.rd(0x00) != 0x46504734:
@@ -103,6 +102,44 @@ class Fabric:
 
     def drd(self, o):
         return int(self.dm32[o >> 2])
+
+    def dma_read_start(self, phys, nbytes):
+        if nbytes & 7:
+            raise RuntimeError("DMA read length not 8-byte aligned: %d" % nbytes)
+        self.dwr(self.ACT_BASE, int(phys) & 0xFFFFFFFF)
+        self.dwr(self.ACT_BEATS, int(nbytes) // 8)
+        self.dwr(self.CTRL, 1)
+
+    def dma_write_start(self, phys, nbytes):
+        if nbytes & 7:
+            raise RuntimeError("DMA write length not 8-byte aligned: %d" % nbytes)
+        self.dwr(self.RES_BASE, int(phys) & 0xFFFFFFFF)
+        self.dwr(self.RES_BEATS, int(nbytes) // 8)
+        self.dwr(self.CTRL, 2)
+
+    def dma_wait_read(self, timeout=5.0):
+        t0 = time.perf_counter()
+        while True:
+            st = self.drd(self.STATUS)
+            if st & 0x04:
+                raise RuntimeError("DMA read error status 0x%08x" % st)
+            if st & 0x02:
+                return st
+            if time.perf_counter() - t0 > timeout:
+                raise RuntimeError("DMA read timeout status 0x%08x" % st)
+            time.sleep(0.0002)
+
+    def dma_wait_write(self, timeout=5.0):
+        t0 = time.perf_counter()
+        while True:
+            st = self.drd(self.STATUS)
+            if st & 0x20:
+                raise RuntimeError("DMA write error status 0x%08x" % st)
+            if st & 0x10:
+                return st
+            if time.perf_counter() - t0 > timeout:
+                raise RuntimeError("DMA write timeout status 0x%08x" % st)
+            time.sleep(0.0002)
 
     def write_forward(self, cm, wphys_f):
         for l, words in enumerate(cm.descriptors):
@@ -223,14 +260,10 @@ def main():
     time.sleep(0.002)
     hw.wr(0x04, 0x0)
     time.sleep(0.002)
-    hw.dwr(hw.MM2S_DMACR, 0x1001)
-    hw.dwr(hw.S2MM_DMACR, 0)
-    hw.dwr(hw.MM2S_DMASR, 0x1000)
-    hw.dwr(hw.S2MM_DMASR, 0x1000)
-
-    # arm the input stream before the start word; the ring holds all sixteen images
-    hw.ol.dma.sendchannel.transfer(hw.abuf)
-    time.sleep(0.0005)
+    # load the input stream through the custom AXI4-MM reader; the ring holds all sixteen images
+    hw.abuf.flush()
+    hw.dma_read_start(hw.abuf.physical_address, len(stream))
+    hw.dma_wait_read()
     # one start word and no host data or control writes until the segment finishes
     clocks0 = hw.rd(0x404)
     t0 = time.perf_counter()

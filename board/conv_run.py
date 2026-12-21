@@ -38,8 +38,10 @@ drd = lambda off: int(dm32[off >> 2])
 def dwr(off, v):
     dm32[off >> 2] = v & 0xFFFFFFFF
 
-S2MM_DMACR, S2MM_DMASR, S2MM_DA, S2MM_LENGTH = 0x30, 0x34, 0x48, 0x58
-MM2S_DMACR, MM2S_DMASR, MM2S_SA, MM2S_LENGTH = 0x00, 0x04, 0x18, 0x28
+# custom AXI4-MM stream masters (rtl/stream/dma_fold_bd.v) at 0x40400000
+DMA_CTRL, DMA_STATUS = 0x00, 0x04
+DMA_ACT_BASE, DMA_ACT_BEATS = 0x08, 0x0C
+DMA_RES_BASE, DMA_RES_BEATS = 0x10, 0x14
 DESC_IDX, DESC_DATA = 0x24, 0x28
 D_IMG_N, D_ACC_WORDS = 0xBC, 0xC0
 
@@ -64,8 +66,7 @@ if len(acts) != N_POS * PER_POS:
 if wants.shape[1] != N2:
     raise SystemExit("want row width %d != descriptor N2 %d" % (wants.shape[1], N2))
 
-dwr(MM2S_DMACR, 0x0)
-dwr(S2MM_DMACR, 0x0)
+dwr(DMA_CTRL, 0x0)
 ol = Overlay("fwd.bit", download=True)
 Clocks.fclk0_mhz = 100.0
 print("CONV FCLK0 %.2f MHz, %d spatial positions, %d batches of %d, K blocks %d, N2 %d, weights %d bytes"
@@ -75,16 +76,27 @@ wbuf = allocate(shape=(len(weights),), dtype=np.uint8)
 wbuf[:] = np.frombuffer(weights, np.uint8)
 wbuf.flush()
 wphys = wbuf.physical_address
-act_buf = allocate(shape=(len(acts),), dtype=np.uint8)
-act_buf[:] = np.frombuffer(acts, np.uint8)
+ACT_PAD = (-len(acts)) % 8
+act_buf = allocate(shape=(len(acts) + ACT_PAD,), dtype=np.uint8)
+act_buf[:len(acts)] = np.frombuffer(acts, np.uint8)
+if ACT_PAD:
+    act_buf[len(acts):] = 0
 act_buf.flush()
 res_buf = allocate(shape=(N_POS * N2,), dtype=np.uint32)
 res_phys = res_buf.physical_address
 print("WEIGHTS %d B at 0x%08x, ACTS %d B at 0x%08x, RESULTS at 0x%08x"
       % (len(weights), wphys, len(acts), act_buf.physical_address, res_phys))
 
-dwr(MM2S_DMACR, 0x1001)
-dwr(S2MM_DMACR, 0x1001)
+def dma_read_start(phys, nbytes):
+    if nbytes & 7: raise RuntimeError("read length not 8-byte aligned: %d" % nbytes)
+    dwr(DMA_ACT_BASE, int(phys) & 0xFFFFFFFF)
+    dwr(DMA_ACT_BEATS, int(nbytes) // 8)
+    dwr(DMA_CTRL, 1)
+def dma_write_start(phys, nbytes):
+    if nbytes & 7: raise RuntimeError("write length not 8-byte aligned: %d" % nbytes)
+    dwr(DMA_RES_BASE, int(phys) & 0xFFFFFFFF)
+    dwr(DMA_RES_BEATS, int(nbytes) // 8)
+    dwr(DMA_CTRL, 2)
 
 def write_desc(words, base):
     for w, val in enumerate(words):
@@ -122,30 +134,30 @@ for start in range(0, N_POS, BATCH):
     wr(0x18, 0)
     wr(D_IMG_N, b)
     wr(0xB4, b)
-    dwr(S2MM_DMASR, 0x1000)
-    dwr(S2MM_DA, res_phys + start * N2 * 4)
-    dwr(S2MM_LENGTH, b * N2 * 4)
-    ol.dma.sendchannel.transfer(act_buf[start * PER_POS:(start + b) * PER_POS])
+    nbytes_act = ((b * PER_POS + 7) // 8) * 8
+    act_phys = act_buf.physical_address + start * PER_POS
+    dma_write_start(res_phys + start * N2 * 4, b * N2 * 4)
+    dma_read_start(act_phys, nbytes_act)
     wr(0x04, 1 | 0x20)
     t1 = time.time()
     while True:
-        st = drd(S2MM_DMASR)
-        if st & 0x1000:
-            if st & 0x70:
-                raise RuntimeError("S2MM error status 0x%08x" % st)
+        st = drd(DMA_STATUS)
+        if st & 0x10:
+            if st & 0x20:
+                raise RuntimeError("DMA write error status 0x%08x" % st)
             break
         if time.time() - t1 > 20.0:
-            raise RuntimeError("S2MM timeout at spatial position %d, status 0x%08x" % (start, st))
-    # Drain the MM2S done flag before the next batch.
+            raise RuntimeError("DMA write timeout at spatial position %d, status 0x%08x" % (start, st))
+    # Drain the read master done flag before the next batch.
     t2 = time.time()
     while True:
-        mst = drd(MM2S_DMASR)
-        if mst & 0x1000:
-            if mst & 0x70:
-                raise RuntimeError("MM2S error status 0x%08x" % mst)
+        mst = drd(DMA_STATUS)
+        if mst & 0x02:
+            if mst & 0x04:
+                raise RuntimeError("DMA read error status 0x%08x" % mst)
             break
         if time.time() - t2 > 20.0:
-            raise RuntimeError("MM2S timeout at spatial position %d, status 0x%08x" % (start, mst))
+            raise RuntimeError("DMA read timeout at spatial position %d, status 0x%08x" % (start, mst))
     print("BATCH %d..%d done in %.4f s" % (start, start + b - 1, time.time() - t1))
 
 res_buf.invalidate()

@@ -29,8 +29,8 @@ F_BASA, F_BASZ, F_BASW, F_RECB, F_RECS, F_NRW, F_NRA = 13, 14, 15, 16, 17, 18, 1
 STATUS, CLOCKS, DWR_CNT, REC_BASE = 0x300, 0x308, 0x30C, 0x310
 WIN_ADDR, WIN_LO, WIN_HI, WIN_CNT = 0x31C, 0x320, 0x324, 0x328
 REC_WORDS = 131072
-MM2S_DMACR, MM2S_DMASR = 0x00, 0x04
-S2MM_DMACR, S2MM_DMASR = 0x30, 0x34
+# custom AXI4-MM stream masters (rtl/stream/dma_fold_bd.v) at 0x40400000
+DMA_CTRL, DMA_STATUS, DMA_ACT_BASE, DMA_ACT_BEATS = 0x00, 0x04, 0x08, 0x0C
 
 def daddr(layer, field):
     return 0x100 + (layer << 7) + (field << 2)
@@ -85,8 +85,7 @@ class Window:
         self.fd = os.open("/dev/mem", os.O_RDWR | os.O_SYNC)
         self.dm = mmap.mmap(self.fd, 0x10000, mmap.MAP_SHARED, mmap.PROT_READ | mmap.PROT_WRITE, offset=0x40400000)
         self.dm32 = (ctypes.c_uint32 * (0x10000 // 4)).from_buffer(self.dm)
-        self.dm32[MM2S_DMACR >> 2] = 0
-        self.dm32[S2MM_DMACR >> 2] = 0
+        self.dm32[DMA_CTRL >> 2] = 0
         self.ol = Overlay("fwd.bit", download=True)
         self.pg = mmap.mmap(self.fd, 4096, mmap.MAP_SHARED, mmap.PROT_READ | mmap.PROT_WRITE, offset=0x43C00000)
         self.arr = (ctypes.c_uint32 * 1024).from_buffer(self.pg)
@@ -144,19 +143,20 @@ def main():
         print("STAGE2 FAIL: words_loaded not cleared: %d" % w.rd(0x48)); return 1
 
     # Push the activation blocks through the stream bridge into the stage-2 store.
-    w.dwr(MM2S_DMACR, 0x1001)
-    w.dwr(S2MM_DMACR, 0x1001)
-    w.dwr(MM2S_DMASR, 0x1000)
-    w.ol.dma.sendchannel.transfer(act_buf)
+    if len(act) & 7:
+        print("STAGE2 FAIL: activation stream length not 8-byte aligned: %d" % len(act)); return 1
+    w.dwr(DMA_ACT_BASE, int(act_buf.physical_address) & 0xFFFFFFFF)
+    w.dwr(DMA_ACT_BEATS, len(act) // 8)
+    w.dwr(DMA_CTRL, 1)
     t0 = time.time()
     while time.time() - t0 < 5.0:
-        st = w.drd(MM2S_DMASR)
-        if st & 0x70:
-            print("STAGE2 FAIL: MM2S DMA error status 0x%08x" % st); return 1
-        if st & 0x1000:
+        st = w.drd(DMA_STATUS)
+        if st & 0x04:
+            print("STAGE2 FAIL: DMA read error status 0x%08x" % st); return 1
+        if st & 0x02:
             break
     else:
-        print("STAGE2 FAIL: MM2S DMA timeout status 0x%08x" % w.drd(MM2S_DMASR)); return 1
+        print("STAGE2 FAIL: DMA read timeout status 0x%08x" % w.drd(DMA_STATUS)); return 1
     for _ in range(200000):
         if w.rd(0x48) == 912:
             break

@@ -43,8 +43,10 @@ drd = lambda off: int(dm32[off >> 2])
 def dwr(off, v):
     dm32[off >> 2] = v & 0xFFFFFFFF
 
-S2MM_DMACR, S2MM_DMASR, S2MM_DA, S2MM_LENGTH = 0x30, 0x34, 0x48, 0x58
-MM2S_DMACR, MM2S_DMASR, MM2S_SA, MM2S_LENGTH = 0x00, 0x04, 0x18, 0x28
+# custom AXI4-MM stream masters (rtl/stream/dma_fold_bd.v) at 0x40400000
+DMA_CTRL, DMA_STATUS = 0x00, 0x04
+DMA_ACT_BASE, DMA_ACT_BEATS = 0x08, 0x0C
+DMA_RES_BASE, DMA_RES_BEATS = 0x10, 0x14
 DESC_IDX, DESC_DATA = 0x24, 0x28
 D_IMG_N, D_ACC_WORDS = 0xBC, 0xC0
 BUSY_CYCLES = 0xA8
@@ -74,8 +76,7 @@ if 0 < LIMIT < N_IMG:
 if BATCH % 8:
     raise SystemExit("BATCH must be a multiple of 8 for 8-byte DMA start alignment")
 
-dwr(MM2S_DMACR, 0x0)
-dwr(S2MM_DMACR, 0x0)
+dwr(DMA_CTRL, 0x0)
 ol = Overlay("fwd.bit", download=True)
 Clocks.fclk0_mhz = 100.0
 print("FCLK0 %.2f MHz, %d images, %d batches of %d, LANES %d, N2 %d, weights %d bytes"
@@ -87,15 +88,26 @@ wbuf.flush()
 wphys = wbuf.physical_address
 print("WEIGHTS %d bytes at 0x%08x" % (len(weights), wphys))
 
-act_buf = allocate(shape=(N_IMG * PER_IMG,), dtype=np.uint8)
-act_buf[:] = np.frombuffer(acts, np.uint8)
+ACT_PAD = (-N_IMG * PER_IMG) % 8
+act_buf = allocate(shape=(N_IMG * PER_IMG + ACT_PAD,), dtype=np.uint8)
+act_buf[:N_IMG * PER_IMG] = np.frombuffer(acts, np.uint8)
+if ACT_PAD:
+    act_buf[N_IMG * PER_IMG:] = 0
 act_buf.flush()
 res_buf = allocate(shape=(N_IMG * N2,), dtype=np.uint32)
 res_phys = res_buf.physical_address
 print("ACTIVATIONS %d bytes at 0x%08x, RESULTS at 0x%08x" % (act_buf.nbytes, act_buf.physical_address, res_phys))
 
-dwr(MM2S_DMACR, 0x1001)
-dwr(S2MM_DMACR, 0x1001)
+def dma_read_start(phys, nbytes):
+    if nbytes & 7: raise RuntimeError("read length not 8-byte aligned: %d" % nbytes)
+    dwr(DMA_ACT_BASE, int(phys) & 0xFFFFFFFF)
+    dwr(DMA_ACT_BEATS, int(nbytes) // 8)
+    dwr(DMA_CTRL, 1)
+def dma_write_start(phys, nbytes):
+    if nbytes & 7: raise RuntimeError("write length not 8-byte aligned: %d" % nbytes)
+    dwr(DMA_RES_BASE, int(phys) & 0xFFFFFFFF)
+    dwr(DMA_RES_BEATS, int(nbytes) // 8)
+    dwr(DMA_CTRL, 2)
 
 def write_desc(layer, words, base):
     for w, val in enumerate(words):
@@ -148,33 +160,33 @@ for start in range(0, N_IMG, BATCH):
     wr(0x18, WIN_BASE)
     wr(D_IMG_N, b)
     wr(0xB4, min(WIN_N, b))
-    dwr(S2MM_DMASR, 0x1000)
-    dwr(S2MM_DA, res_phys + start * N2 * 4)
-    dwr(S2MM_LENGTH, b * N2 * 4)
-    ol.dma.sendchannel.transfer(act_buf[start * PER_IMG:(start + b) * PER_IMG])
+    nbytes_act = ((b * PER_IMG + 7) // 8) * 8
+    act_phys = act_buf.physical_address + start * PER_IMG
+    dma_write_start(res_phys + start * N2 * 4, b * N2 * 4)
+    dma_read_start(act_phys, nbytes_act)
     t0 = time.time()
     c0 = rd(BUSY_CYCLES)
     wr(0x04, 1 | 0x20)
     while True:
-        st = drd(S2MM_DMASR)
-        if st & 0x1000:
-            if st & 0x70:
-                raise RuntimeError("batch at image %d failed: S2MM status 0x%08x, done 0x%08x" % (start, st, rd(0x08)))
+        st = drd(DMA_STATUS)
+        if st & 0x10:
+            if st & 0x20:
+                raise RuntimeError("batch at image %d failed: DMA status 0x%08x, done 0x%08x" % (start, st, rd(0x08)))
             break
         if time.time() - t0 > 20.0:
             print("HANG batch at image %d" % start)
-            print("  S2MM 0x%08x MM2S 0x%08x engine 0x%08x done 0x%08x ro_sent %d"
-                  % (st, drd(MM2S_DMASR), rd(0x44), rd(0x08), rd(0xE4)))
+            print("  DMA 0x%08x engine 0x%08x done 0x%08x ro_sent %d"
+                  % (st, rd(0x44), rd(0x08), rd(0xE4)))
             print("  ring n %d base %d blk %d credits 0x%08x" % (rd(0xB4), rd(0xAC), rd(0xB0), rd(0xB8)))
             print("  enc blocks %d groups %d drops %d lost %d flags 0x%08x" %
                   (rd(0xEC), rd(0xF8), rd(0xF4), rd(0xFC), rd(0xF0)))
             raise RuntimeError("batch at image %d hung" % start)
     for _ in range(2000000):
-        mst = drd(MM2S_DMASR)
-        if mst & 0x1000:
+        mst = drd(DMA_STATUS)
+        if mst & 0x02:
             break
-    if not (mst & 0x1000) or (mst & 0x70):
-        raise RuntimeError("feed at image %d: MM2S status 0x%08x" % (start, mst))
+    if not (mst & 0x02) or (mst & 0x04):
+        raise RuntimeError("feed at image %d: DMA status 0x%08x" % (start, mst))
     c1 = rd(BUSY_CYCLES)
     dc = (c1 - c0) & 0xFFFFFFFF
     total_clocks += dc
