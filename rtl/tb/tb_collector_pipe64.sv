@@ -17,6 +17,8 @@ module tb_collector_pipe64;
   logic signed [ACC_W-1:0] in_data[LANES];
   logic signed [8:0] p_exp = '0;
   logic up = 1'b0;
+  logic [1:0] rq_mode = 2'd0;
+  logic [ACC_W-1:0] rq_mask = '0;
   logic out_valid;
   logic [1:0] out_block;
   payload_t out_p[BLOCK];
@@ -26,6 +28,7 @@ module tb_collector_pipe64;
 
   collector_pipe64 #(.FMT(SCALE_UE6M2), .LANES(LANES), .BLOCK(BLOCK)) dut (
     .clk(clk), .clr(clr), .in_valid(in_valid), .in_data(in_data), .p_exp(p_exp), .up(up),
+    .rq_mode(rq_mode), .rq_mask(rq_mask),
     .out_valid(out_valid), .out_block(out_block), .out_p(out_p), .out_scale(out_scale),
     .out_clip(out_clip), .overflow(overflow));
 

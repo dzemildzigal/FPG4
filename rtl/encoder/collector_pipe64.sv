@@ -27,6 +27,9 @@ module collector_pipe64
     input  logic signed [ACC_W-1:0] in_data[LANES],
     input  logic signed [8:0]       p_exp,
     input  logic                    up,
+    // requantisation applied to the sixteen values of the selected block
+    input  logic [1:0]              rq_mode,
+    input  logic [ACC_W-1:0]        rq_mask,
     output logic                    out_valid,
     output logic [1:0]              out_block,
     output payload_t                out_p[BLOCK],
@@ -37,10 +40,24 @@ module collector_pipe64
 
     localparam int unsigned NBLK = LANES / BLOCK;
 
+    function automatic logic signed [ACC_W-1:0] rq_apply(
+        input logic signed [ACC_W-1:0] v,
+        input logic [1:0]              mode,
+        input logic [ACC_W-1:0]        mask
+    );
+        case (mode)
+            2'd1:    rq_apply = $signed(v & ~mask);
+            2'd2:    rq_apply = $signed({ACC_W{v[ACC_W-1]}});
+            default: rq_apply = v;
+        endcase
+    endfunction
+
     // ------------------------------------------------------------------ two full-row banks
     logic signed [ACC_W-1:0] row_buf[0:1][LANES];
     logic signed [8:0]       row_pe[0:1];
     logic                    row_up[0:1];
+    logic [1:0]              row_rq_mode[0:1];
+    logic [ACC_W-1:0]        row_rq_mask[0:1];
     logic [1:0]              full;
     logic                    wr_bank, rd_bank;
     logic [31:0]             ovf_q;
@@ -169,6 +186,8 @@ module collector_pipe64
             s5_amax <= '0;
             for (int b = 0; b < 2; b++) begin
                 row_pe[b] <= '0; row_up[b] <= 1'b0;
+                row_rq_mode[b] <= 2'd0;
+                row_rq_mask[b] <= '0;
                 for (int k = 0; k < LANES; k++) row_buf[b][k] <= '0;
             end
         end else begin
@@ -178,6 +197,8 @@ module collector_pipe64
                     for (int k = 0; k < LANES; k++) row_buf[wr_bank][k] <= in_data[k];
                     row_pe[wr_bank] <= p_exp;
                     row_up[wr_bank] <= up;
+                    row_rq_mode[wr_bank] <= rq_mode;
+                    row_rq_mask[wr_bank] <= rq_mask;
                     full[wr_bank] <= 1'b1;
                     wr_bank <= ~wr_bank;
                 end else begin
@@ -196,7 +217,7 @@ module collector_pipe64
                     s0_pe   <= row_pe[rd_bank];
                     s0_up   <= row_up[rd_bank];
                     for (int i = 0; i < BLOCK; i++)
-                        s0_val[i] <= row_buf[rd_bank][i];
+                        s0_val[i] <= rq_apply(row_buf[rd_bank][i], row_rq_mode[rd_bank], row_rq_mask[rd_bank]);
                     if (NBLK == 1) begin
                         full[rd_bank] <= 1'b0;
                         rd_bank <= ~rd_bank;
@@ -216,7 +237,8 @@ module collector_pipe64
                 s0_pe   <= row_pe[cur_bank];
                 s0_up   <= row_up[cur_bank];
                 for (int i = 0; i < BLOCK; i++)
-                    s0_val[i] <= row_buf[cur_bank][int'(cur_blk) * BLOCK + i];
+                    s0_val[i] <= rq_apply(row_buf[cur_bank][int'(cur_blk) * BLOCK + i],
+                                          row_rq_mode[cur_bank], row_rq_mask[cur_bank]);
                 if (cur_blk == 2'(NBLK - 1)) begin
                     full[cur_bank] <= 1'b0;
                     rd_bank <= ~rd_bank;

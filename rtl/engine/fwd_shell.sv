@@ -959,9 +959,10 @@ module fwd_shell
             logic [31:0]             col_pipe_overflow;
             collector_pipe64 #(.FMT(SCALE_UE6M2), .LANES(LANES), .BLOCK(BLOCK)) u_col64 (
                 .clk(clk), .clr(clr | ~w_enc_en[ctx_q]),
-                .in_valid(o_valid && feed_enc), .in_data(col_in),
+                .in_valid(o_valid && feed_enc), .in_data(o_data),
                 .p_exp(w_p_exp[ctx_q] - (w_rot[ctx_q] ? 9'sd2 : 9'sd0)),
                 .up(w_enc_up[ctx_q]),
+                .rq_mode(w_rq_mode[ctx_q]), .rq_mask(ACC_W'(w_mask[ctx_q])),
                 .out_valid(col_p_valid), .out_block(col_p_blk), .out_p(col_pipe_p),
                 .out_scale(col_pipe_scale), .out_clip(col_pipe_clip), .overflow(col_pipe_overflow));
 
