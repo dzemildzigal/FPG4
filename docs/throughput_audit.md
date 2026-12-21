@@ -264,3 +264,37 @@ Full stream gate result:
 | `tb_stream_model_l64_s2` | PASS 1,027 checks, 16 images x 64 words |
 
 `gate_stream_all3` log has zero implicit-net warnings.
+
+## Port monitor and scheduler bench (2026-12-23)
+
+`stream_mon` OOC (`syn_mon`, tag `mon`): **162 LUT, 468 FF, 0 BRAM, 0 DSP, 7.782 ns /
+13 levels**. One monitor holds fifteen 32-bit counters. Four full copies cost 648 LUT and 1,872 FF.
+The final top level keeps only the counter outputs that the board proof needs; unused outputs
+prune during synthesis.
+
+The first stream scheduler block (`rtl/stream/stream_sched.sv`) maps six logical read masters
+and three logical write masters onto the four HP ports. HP0 shares its read channel between the
+DMA activation read and weight reader 1 through `stream_rd_arb2`; HP3 shares its read channel
+between weight reader 0 and record read 1 through a second `stream_rd_arb2`; HP1 carries weight
+reader 2 on read and the DMA result write on write; HP2 carries record read 0 on read and record
+write 0 on write; HP3 carries record write 1 on write. Every port carries one `stream_mon`.
+`tb_stream_sched` passes 103 checks with all six read masters and all three write masters running
+together. Every active port reports `wasted 0`, `bubbles 0`, and `data_bpc 8.000`:
+
+| Port | Dir | Beats | Data span | Wasted | Fill | Total |
+|---|---|---:|---:|---:|---:|---:|
+| HP0 | read | 256 | 256 | 0 | 2 | 258 |
+| HP1 | read | 128 | 128 | 0 | 2 | 130 |
+| HP1 | write | 128 | 128 | 0 | 5 | 133 |
+| HP2 | read | 128 | 128 | 0 | 2 | 130 |
+| HP2 | write | 128 | 128 | 0 | 5 | 133 |
+| HP3 | read | 256 | 256 | 0 | 2 | 258 |
+| HP3 | write | 128 | 128 | 0 | 5 | 133 |
+
+Write data checks, read data checks, B responses, and all monitor byte and stall counts match.
+The scheduler with the full fifteen-counter monitor copies misses the 8.000 ns probe at
+8.355 ns; the worst path sits inside `stream_mon` (`rd_out_q_reg` to `rd_max_q_reg`). The scheduler keeps the eleven byte, busy, and stall counters; the four outstanding
+and maximum-outstanding counters stay open and prune. Trimmed scheduler OOC (`syn_sched2`, tag
+`sched`): **907 LUT, 1,558 FF, 0 BRAM, 0 DSP, 5.783 ns / 5 levels**, 0 failing endpoints, worst
+slack **+2.210 ns** at 8.000 ns. The remaining area under the 53,200 LUT device limit after
+`int25` is 2,767 LUT; this scheduler block uses 907 LUT of it.
