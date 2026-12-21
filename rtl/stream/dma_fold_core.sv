@@ -190,8 +190,8 @@ module dma_fold_core (
     end
 
     // ------------------------------------------------------------------ activation read master and FIFO
-    logic [63:0] afifo_mem [0:63];
-    logic        afifo_last[0:63];
+    (* ram_style = "distributed" *) logic [63:0] afifo_mem [0:63];
+    (* ram_style = "distributed" *) logic        afifo_last[0:63];
     logic [5:0]  afifo_wptr, afifo_rptr;
     logic [6:0]  afifo_count;
 
@@ -242,6 +242,13 @@ module dma_fold_core (
     assign m_axi_mm2s_arregion = 4'b0000;
     assign m_axi_mm2s_arvalid  = act_arvalid_q;
 
+    always_ff @(posedge clk) begin
+        if (afifo_push) begin
+            afifo_mem[afifo_wptr]  <= m_axi_mm2s_rdata;
+            afifo_last[afifo_wptr] <= ((act_recv_q + 32'd1) == act_total_q);
+        end
+    end
+
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             afifo_wptr       <= 6'd0;
@@ -278,9 +285,7 @@ module dma_fold_core (
         end else begin
             // FIFO push and pop
             if (afifo_push) begin
-                afifo_mem[afifo_wptr]  <= m_axi_mm2s_rdata;
-                afifo_last[afifo_wptr] <= ((act_recv_q + 32'd1) == act_total_q);
-                afifo_wptr             <= afifo_wptr + 6'd1;
+                afifo_wptr <= afifo_wptr + 6'd1;
                 if (m_axi_mm2s_rresp != 2'b00) act_err_q <= 1'b1;
             end
             if (afifo_pop)
@@ -327,12 +332,13 @@ module dma_fold_core (
     end
 
     // ------------------------------------------------------------------ result write master and FIFO
-    logic [63:0] rfifo_mem [0:63];
+    (* ram_style = "distributed" *) logic [63:0] rfifo_mem [0:63];
     logic [5:0]  rfifo_wptr, rfifo_rptr;
     logic [6:0]  rfifo_count;
 
     logic        res_active_q, res_done_q, res_err_q;
-    logic [31:0] res_addr_q, res_total_q, res_recv_q, res_assigned_q, res_sent_q;
+    logic [31:0] res_addr_q, res_total_q, res_recv_q, res_left_q, res_sent_q;
+    logic        res_in_done_q;
     logic [15:0] res_bursts_q;
     logic [3:0]  res_out_q;
     logic        res_awvalid_q;
@@ -344,14 +350,12 @@ module dma_fold_core (
     logic [12:0] res_page_left;
     logic [9:0]  res_beats4k;
     logic [7:0]  res_len_c;
-    logic [31:0] res_remaining;
     always_comb begin
-        res_remaining  = res_total_q - res_assigned_q;
-        res_page_left  = 13'd4096 - {1'b0, res_addr_q[11:0]};
-        res_beats4k    = res_page_left[12:3];
-        res_len_c      = MAX_BURST;
-        if (res_remaining < {24'd0, MAX_BURST})
-            res_len_c = res_remaining[7:0];
+        res_page_left = 13'd4096 - {1'b0, res_addr_q[11:0]};
+        res_beats4k   = res_page_left[12:3];
+        res_len_c     = MAX_BURST;
+        if (!(|res_left_q[31:6]))
+            res_len_c = {1'b0, res_left_q[5:0]};
         if (res_beats4k < {2'b00, res_len_c})
             res_len_c = res_beats4k[7:0];
         if (res_len_c == 8'd0)
@@ -360,7 +364,7 @@ module dma_fold_core (
 
     wire rfifo_full  = (rfifo_count == 7'd64);
     wire rfifo_empty = (rfifo_count == 7'd0);
-    assign s_axis_s2mm_tready = res_active_q && !rfifo_full && (res_recv_q < res_total_q);
+    assign s_axis_s2mm_tready = res_active_q && !rfifo_full && !res_in_done_q;
     wire rfifo_push = s_axis_s2mm_tvalid && s_axis_s2mm_tready;
     assign m_axi_s2mm_wvalid = res_w_active_q && !rfifo_empty;
     assign m_axi_s2mm_wdata  = rfifo_mem[rfifo_rptr];
@@ -371,11 +375,11 @@ module dma_fold_core (
     wire res_aw_fire = res_awvalid_q && m_axi_s2mm_awready;
     wire res_b_fire  = m_axi_s2mm_bvalid && m_axi_s2mm_bready;
 
-    wire res_issue_ok = !res_awvalid_q && !res_w_active_q &&
-                        (res_assigned_q < res_total_q) &&
+    wire res_left_done = (res_left_q == 32'd0);
+    wire res_left_small16 = (res_left_q[31:4] == 28'd0) && (rfifo_count >= res_left_q[6:0]);
+    wire res_issue_ok = !res_awvalid_q && !res_w_active_q && !res_left_done &&
                         (res_out_q < 4'd4) &&
-                        ((rfifo_count >= 7'd16) || (res_recv_q == res_total_q) ||
-                         ((res_remaining < 32'd16) && (rfifo_count >= res_remaining[6:0])));
+                        ((rfifo_count >= 7'd16) || res_in_done_q || res_left_small16);
 
     assign m_axi_s2mm_awaddr   = res_awaddr_q;
     assign m_axi_s2mm_awlen    = res_awlen_q;
@@ -389,6 +393,11 @@ module dma_fold_core (
     assign m_axi_s2mm_awvalid  = res_awvalid_q;
     assign m_axi_s2mm_bready   = 1'b1;
 
+    always_ff @(posedge clk) begin
+        if (rfifo_push)
+            rfifo_mem[rfifo_wptr] <= s_axis_s2mm_tdata;
+    end
+
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             rfifo_wptr      <= 6'd0;
@@ -400,7 +409,8 @@ module dma_fold_core (
             res_addr_q      <= 32'd0;
             res_total_q     <= 32'd0;
             res_recv_q      <= 32'd0;
-            res_assigned_q  <= 32'd0;
+            res_left_q      <= 32'd0;
+            res_in_done_q   <= 1'b0;
             res_sent_q      <= 32'd0;
             res_bursts_q    <= 16'd0;
             res_out_q       <= 4'd0;
@@ -419,7 +429,8 @@ module dma_fold_core (
             res_addr_q      <= res_base_q;
             res_total_q     <= res_beats_q;
             res_recv_q      <= 32'd0;
-            res_assigned_q  <= 32'd0;
+            res_left_q      <= res_beats_q;
+            res_in_done_q   <= 1'b0;
             res_sent_q      <= 32'd0;
             res_bursts_q    <= 16'd0;
             res_out_q       <= 4'd0;
@@ -431,8 +442,7 @@ module dma_fold_core (
         end else begin
             // FIFO push and pop
             if (rfifo_push) begin
-                rfifo_mem[rfifo_wptr] <= s_axis_s2mm_tdata;
-                rfifo_wptr            <= rfifo_wptr + 6'd1;
+                rfifo_wptr <= rfifo_wptr + 6'd1;
             end
             if (rfifo_pop)
                 rfifo_rptr <= rfifo_rptr + 6'd1;
@@ -443,14 +453,16 @@ module dma_fold_core (
             endcase
 
             if (res_active_q) begin
-                if (rfifo_push)
+                if (rfifo_push) begin
                     res_recv_q <= res_recv_q + 32'd1;
+                    if ((res_recv_q + 32'd1) == res_total_q) res_in_done_q <= 1'b1;
+                end
 
                 // AW channel
                 if (res_awvalid_q) begin
                     if (m_axi_s2mm_awready) begin
                         res_awvalid_q  <= 1'b0;
-                        res_assigned_q <= res_assigned_q + {24'd0, res_awlen_q} + 32'd1;
+                        res_left_q     <= res_left_q - {24'd0, res_awlen_q} - 32'd1;
                         res_addr_q     <= res_addr_q + ({24'd0, res_awlen_q} << 3) + 32'd8;
                         res_w_active_q <= 1'b1;
                         res_w_left_q   <= res_awlen_q + 8'd1;
@@ -482,9 +494,8 @@ module dma_fold_core (
                 if (res_b_fire && (res_out_q != 4'd0) && (m_axi_s2mm_bresp != 2'b00))
                     res_err_q <= 1'b1;
 
-                if ((res_recv_q == res_total_q) && (res_sent_q == res_total_q) &&
-                    (res_assigned_q == res_total_q) && !res_awvalid_q && !res_w_active_q &&
-                    (res_out_q == 4'd0)) begin
+                if (res_in_done_q && (res_sent_q == res_total_q) && res_left_done &&
+                    !res_awvalid_q && !res_w_active_q && (res_out_q == 4'd0)) begin
                     res_active_q <= 1'b0;
                     res_done_q   <= 1'b1;
                 end
