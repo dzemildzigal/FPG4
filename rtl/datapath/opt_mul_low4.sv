@@ -1,0 +1,325 @@
+`timescale 1ns/1ps
+
+// opt_mul_low4: low 64 bits of a signed 64x64 product with four 16x16 LUT multipliers.
+//
+// The low 64 bits of a two's-complement signed product are identical to the low 64 bits of an
+// unsigned product, so the datapath uses the magnitude and sign, splits each magnitude into four
+// 16-bit limbs, and computes only the limb pairs whose shift stays below 64 bits. Unused high
+// limbs and one-limb operands collapse to one group, so the common narrow products run at one
+// product per clock. Wider products take two or three groups on the same four multipliers.
+//
+// Stage 0 captures absolute operands, limb counts, sign and tag. Stage A selects the limb pairs
+// for the current group and computes four 32-bit products. Stage B aligns, sums, applies the
+// sign and returns the low 64 bits with the tag.
+
+module opt_mul_low4 (
+    input  logic                     clk,
+    input  logic                     clr,
+    input  logic                     req_valid,
+    output logic                     req_ready,
+    input  logic signed [63:0]       req_a,
+    input  logic signed [63:0]       req_b,
+    input  logic [3:0]               req_tag,
+    input  logic [31:0]              req_md,
+    output logic                     rsp_valid,
+    output logic signed [63:0]       rsp_p,
+    output logic [3:0]               rsp_tag,
+    output logic [31:0]              rsp_md
+);
+
+    function automatic logic [63:0] abs64(input logic signed [63:0] x);
+        abs64 = x[63] ? (~$unsigned(x) + 64'd1) : $unsigned(x);
+    endfunction
+
+    function automatic logic [2:0] nlimbs(input logic [63:0] x);
+        if (|x[63:48])      nlimbs = 3'd4;
+        else if (|x[47:32]) nlimbs = 3'd3;
+        else if (|x[31:16]) nlimbs = 3'd2;
+        else if (|x[15:0])  nlimbs = 3'd1;
+        else                nlimbs = 3'd0;
+    endfunction
+
+    function automatic logic [15:0] limb(input logic [63:0] x, input logic [1:0] k);
+        case (k)
+            2'd0: limb = x[15:0];
+            2'd1: limb = x[31:16];
+            2'd2: limb = x[47:32];
+            default: limb = x[63:48];
+        endcase
+    endfunction
+
+    // Four {i,j} pair slots in a 16-bit schedule word, slot k at bits [4k+3:4k].
+    function automatic logic [15:0] pair_sched(input logic [1:0] mode, input logic [1:0] grp);
+        logic [15:0] s;
+        s = 16'hFFFF;
+        if (mode == 2'd0) begin
+            // one-limb right operand: (0,0),(1,0),(2,0),(3,0)
+            s[3:0]   = {2'd0, 2'd0};
+            s[7:4]   = {2'd1, 2'd0};
+            s[11:8]  = {2'd2, 2'd0};
+            s[15:12] = {2'd3, 2'd0};
+        end else if (mode == 2'd1) begin
+            // one-limb left operand: (0,0),(0,1),(0,2),(0,3)
+            s[3:0]   = {2'd0, 2'd0};
+            s[7:4]   = {2'd0, 2'd1};
+            s[11:8]  = {2'd0, 2'd2};
+            s[15:12] = {2'd0, 2'd3};
+        end else begin
+            case (grp)
+                2'd0: begin
+                    s[3:0]   = {2'd0, 2'd0};
+                    s[7:4]   = {2'd0, 2'd1};
+                    s[11:8]  = {2'd1, 2'd0};
+                    s[15:12] = {2'd1, 2'd1};
+                end
+                2'd1: begin
+                    s[3:0]   = {2'd2, 2'd0};
+                    s[7:4]   = {2'd2, 2'd1};
+                    s[11:8]  = {2'd3, 2'd0};
+                    s[15:12] = {2'd0, 2'd2};
+                end
+                default: begin
+                    s[3:0]   = {2'd1, 2'd2};
+                    s[7:4]   = {2'd0, 2'd3};
+                    s[11:8]  = {2'd3, 2'd3};
+                    s[15:12] = {2'd3, 2'd3};
+                end
+            endcase
+        end
+        pair_sched = s;
+    endfunction
+
+    function automatic logic pair_ok(input logic [1:0] pi, input logic [1:0] pj,
+                                     input logic [2:0] la, input logic [2:0] lb);
+        pair_ok = ({1'b0, pi} < {1'b0, la}) && ({1'b0, pj} < {1'b0, lb}) &&
+                  (({1'b0, pi} + {1'b0, pj}) < 3'd4);
+    endfunction
+
+    function automatic logic group_has(input logic [1:0] grp,
+                                       input logic [2:0] la, input logic [2:0] lb);
+        logic [15:0] s;
+        logic [1:0] pi, pj;
+        logic any;
+        s = pair_sched(2'd2, grp);
+        any = 1'b0;
+        for (int k = 0; k < 4; k++) begin
+            pi = s[k*4+2 +: 2];
+            pj = s[k*4 +: 2];
+            if (pair_ok(pi, pj, la, lb)) any = 1'b1;
+        end
+        group_has = any;
+    endfunction
+
+    // ---------------------------------------------------------------- input decode
+    logic [63:0] in_abs_a, in_abs_b;
+    logic [2:0]  in_la, in_lb;
+    logic [1:0]  in_mode;
+    logic        in_sign, in_g1, in_g2;
+
+    always_comb begin
+        in_abs_a = abs64(req_a);
+        in_abs_b = abs64(req_b);
+        in_la    = nlimbs(in_abs_a);
+        in_lb    = nlimbs(in_abs_b);
+        in_sign  = req_a[63] ^ req_b[63];
+        if (in_lb <= 3'd1)      in_mode = 2'd0;
+        else if (in_la <= 3'd1) in_mode = 2'd1;
+        else                    in_mode = 2'd2;
+        in_g1 = (in_mode == 2'd2) && group_has(2'd1, in_la, in_lb);
+        in_g2 = (in_mode == 2'd2) && group_has(2'd2, in_la, in_lb);
+    end
+
+    // ---------------------------------------------------------------- stage 0
+    logic        s0_vld, s0_busy, s0_first, s0_last, s0_sign, s0_has1, s0_has2;
+    logic [1:0]  s0_mode, s0_grp;
+    logic [2:0]  s0_la, s0_lb;
+    logic [63:0] s0_abs_a, s0_abs_b;
+    logic [3:0]  s0_tag;
+    logic [31:0] s0_md;
+
+    assign req_ready = !s0_busy;
+
+    always_ff @(posedge clk) begin
+        if (clr) begin
+            s0_vld <= 1'b0;
+            s0_busy <= 1'b0;
+            s0_first <= 1'b0;
+            s0_last <= 1'b0;
+            s0_sign <= 1'b0;
+            s0_has1 <= 1'b0;
+            s0_has2 <= 1'b0;
+            s0_mode <= 2'd0;
+            s0_grp <= 2'd0;
+            s0_la <= 3'd0;
+            s0_lb <= 3'd0;
+            s0_abs_a <= 64'd0;
+            s0_abs_b <= 64'd0;
+            s0_tag <= 4'd0;
+            s0_md <= 32'd0;
+        end else if (!s0_busy) begin
+            if (req_valid) begin
+                s0_vld   <= 1'b1;
+                s0_abs_a <= in_abs_a;
+                s0_abs_b <= in_abs_b;
+                s0_la    <= in_la;
+                s0_lb    <= in_lb;
+                s0_mode  <= in_mode;
+                s0_sign  <= in_sign;
+                s0_tag   <= req_tag;
+                s0_md    <= req_md;
+                s0_grp   <= 2'd0;
+                s0_first <= 1'b1;
+                s0_last  <= !(in_g1 || in_g2);
+                s0_has1  <= in_g1;
+                s0_has2  <= in_g2;
+                s0_busy  <= in_g1 || in_g2;
+            end else begin
+                s0_vld <= 1'b0;
+            end
+        end else begin
+            // The current group is consumed by stage A at this edge; load the next one.
+            s0_vld   <= 1'b1;
+            s0_first <= 1'b0;
+            if ((s0_grp == 2'd0) && s0_has1) begin
+                s0_grp  <= 2'd1;
+                s0_last <= !s0_has2;
+                s0_busy <= s0_has2;
+            end else if (((s0_grp == 2'd0) && !s0_has1 && s0_has2) ||
+                         ((s0_grp == 2'd1) && s0_has2)) begin
+                s0_grp  <= 2'd2;
+                s0_last <= 1'b1;
+                s0_busy <= 1'b0;
+            end else begin
+                s0_last <= 1'b1;
+                s0_busy <= 1'b0;
+            end
+        end
+    end
+
+    // ---------------------------------------------------------------- stage P: limb pair select
+    logic [15:0] sched_p;
+    logic [15:0] p_opa_c [4], p_opb_c [4];
+    logic [1:0]  p_sh_c [4];
+    logic [15:0] p_opa [4], p_opb [4];
+    logic [1:0]  p_sh [4];
+    logic        p_vld, p_first, p_last, p_sign;
+    logic [3:0]  p_tag;
+    logic [31:0] p_md;
+
+    always_comb begin
+        logic [1:0] pi, pj;
+        logic ok;
+        sched_p = pair_sched(s0_mode, s0_grp);
+        for (int k = 0; k < 4; k++) begin
+            pi = sched_p[k*4+2 +: 2];
+            pj = sched_p[k*4 +: 2];
+            ok = s0_vld && pair_ok(pi, pj, s0_la, s0_lb);
+            p_opa_c[k] = ok ? limb(s0_abs_a, pi) : 16'd0;
+            p_opb_c[k] = ok ? limb(s0_abs_b, pj) : 16'd0;
+            p_sh_c[k]  = ok ? (pi + pj) : 2'd0;
+        end
+    end
+
+    always_ff @(posedge clk) begin
+        if (clr) begin
+            p_vld <= 1'b0;
+            p_first <= 1'b0;
+            p_last <= 1'b0;
+            p_sign <= 1'b0;
+            p_tag <= 4'd0;
+            p_md <= 32'd0;
+            for (int k = 0; k < 4; k++) begin
+                p_opa[k] <= 16'd0;
+                p_opb[k] <= 16'd0;
+                p_sh[k] <= 2'd0;
+            end
+        end else begin
+            p_vld <= s0_vld;
+            if (s0_vld) begin
+                p_first <= s0_first;
+                p_last  <= s0_last;
+                p_sign  <= s0_sign;
+                p_tag   <= s0_tag;
+                p_md    <= s0_md;
+                for (int k = 0; k < 4; k++) begin
+                    p_opa[k] <= p_opa_c[k];
+                    p_opb[k] <= p_opb_c[k];
+                    p_sh[k]  <= p_sh_c[k];
+                end
+            end
+        end
+    end
+
+    // ---------------------------------------------------------------- stage A: four 16x16 products
+    logic        a_vld, a_first, a_last, a_sign;
+    logic [3:0]  a_tag;
+    logic [31:0] a_md;
+    logic [31:0] a_p [4];
+    logic [1:0]  a_sh [4];
+
+    always_ff @(posedge clk) begin
+        if (clr) begin
+            a_vld <= 1'b0;
+            a_first <= 1'b0;
+            a_last <= 1'b0;
+            a_sign <= 1'b0;
+            a_tag <= 4'd0;
+            a_md <= 32'd0;
+            for (int k = 0; k < 4; k++) begin
+                a_p[k] <= 32'd0;
+                a_sh[k] <= 2'd0;
+            end
+        end else begin
+            a_vld <= p_vld;
+            if (p_vld) begin
+                a_first <= p_first;
+                a_last  <= p_last;
+                a_sign  <= p_sign;
+                a_tag   <= p_tag;
+                a_md    <= p_md;
+                for (int k = 0; k < 4; k++) begin
+                    a_p[k]  <= p_opa[k] * p_opb[k];
+                    a_sh[k] <= p_sh[k];
+                end
+            end
+        end
+    end
+
+    // ---------------------------------------------------------------- stage B: align, add, sign
+    logic [63:0] term [4];
+    logic [63:0] sum01, sum23, gsum, acc_next;
+    logic [63:0] acc_q;
+
+    always_comb begin
+        for (int k = 0; k < 4; k++) begin
+            term[k] = 64'(a_p[k]) << (16 * a_sh[k]);
+        end
+        sum01 = term[0] + term[1];
+        sum23 = term[2] + term[3];
+        gsum  = sum01 + sum23;
+        acc_next = (a_first ? 64'd0 : acc_q) + gsum;
+    end
+
+    always_ff @(posedge clk) begin
+        if (clr) begin
+            rsp_valid <= 1'b0;
+            rsp_p <= 64'sd0;
+            rsp_tag <= 4'd0;
+            rsp_md <= 32'd0;
+            acc_q <= 64'd0;
+        end else begin
+            rsp_valid <= 1'b0;
+            if (a_vld) begin
+                if (a_last) begin
+                    rsp_valid <= 1'b1;
+                    rsp_p <= a_sign ? -$signed(acc_next) : $signed(acc_next);
+                    rsp_tag <= a_tag;
+                    rsp_md <= a_md;
+                end else begin
+                    acc_q <= acc_next;
+                end
+            end
+        end
+    end
+
+endmodule
