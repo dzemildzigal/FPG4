@@ -52,20 +52,17 @@ module collector_pipe64
         endcase
     endfunction
 
-    // ------------------------------------------------------------------ two full-row banks
-    logic signed [ACC_W-1:0] row_buf[0:1][LANES];
-    logic signed [8:0]       row_pe[0:1];
-    logic                    row_up[0:1];
-    logic [1:0]              row_rq_mode[0:1];
-    logic [ACC_W-1:0]        row_rq_mask[0:1];
-    logic [1:0]              full;
-    logic                    wr_bank, rd_bank;
+    // ------------------------------------------------------------------ direct row drain (no row store)
+    // The row stays on in_data until the next row arrives (out_path holds its output registers), so the
+    // scheduler reads the four blocks directly and emits one block per clock. A row that arrives while a
+    // previous row is still draining is counted as an overflow.
     logic [31:0]             ovf_q;
-
-    // scheduler
-    logic                    running;
-    logic                    cur_bank;
+    logic                    active;
     logic [1:0]              cur_blk;
+    logic signed [8:0]       act_pe;
+    logic                    act_up;
+    logic [1:0]              act_rq_mode;
+    logic [ACC_W-1:0]        act_rq_mask;
 
     // ------------------------------------------------------------------ block pipeline
     logic                    v0;
@@ -161,12 +158,12 @@ module collector_pipe64
 
     always_ff @(posedge clk) begin
         if (clr) begin
-            full     <= 2'b00;
-            wr_bank  <= 1'b0;
-            rd_bank  <= 1'b0;
-            running  <= 1'b0;
-            cur_bank <= 1'b0;
-            cur_blk  <= 2'd0;
+            active      <= 1'b0;
+            cur_blk     <= 2'd0;
+            act_pe      <= '0;
+            act_up      <= 1'b0;
+            act_rq_mode <= 2'd0;
+            act_rq_mask <= '0;
             v0 <= 1'b0; v1 <= 1'b0; v2 <= 1'b0; v3 <= 1'b0; v4 <= 1'b0; v5 <= 1'b0;
             ovf_q <= 32'd0;
             s0_blk <= '0; s0_last <= 1'b0; s0_pe <= '0; s0_up <= 1'b0;
@@ -184,69 +181,48 @@ module collector_pipe64
             for (int i = 0; i < 4; i++) m3_q[i] <= '0;
             for (int i = 0; i < 2; i++) m4_q[i] <= '0;
             s5_amax <= '0;
-            for (int b = 0; b < 2; b++) begin
-                row_pe[b] <= '0; row_up[b] <= 1'b0;
-                row_rq_mode[b] <= 2'd0;
-                row_rq_mask[b] <= '0;
-                for (int k = 0; k < LANES; k++) row_buf[b][k] <= '0;
-            end
         end else begin
-            // ---------------------------------------------------------------- input row capture
+            // ---------------------------------------------------------------- scheduler: one block per clock
             if (in_valid) begin
-                if (!full[wr_bank]) begin
-                    for (int k = 0; k < LANES; k++) row_buf[wr_bank][k] <= in_data[k];
-                    row_pe[wr_bank] <= p_exp;
-                    row_up[wr_bank] <= up;
-                    row_rq_mode[wr_bank] <= rq_mode;
-                    row_rq_mask[wr_bank] <= rq_mask;
-                    full[wr_bank] <= 1'b1;
-                    wr_bank <= ~wr_bank;
-                end else begin
-                    ovf_q <= ovf_q + 32'd1;
-                end
-            end
-
-            // ---------------------------------------------------------------- scheduler: one block per clock, no gap
-            if (!running) begin
-                if (full[rd_bank]) begin
-                    // Feed block zero on this clock and start the walk. A separate start state cost one clock per
-                    // row and made the loop slower than the four-clock tile cadence.
+                if (!active) begin
                     v0 <= 1'b1;
                     s0_blk  <= 2'd0;
                     s0_last <= (NBLK == 1);
-                    s0_pe   <= row_pe[rd_bank];
-                    s0_up   <= row_up[rd_bank];
+                    s0_pe   <= p_exp;
+                    s0_up   <= up;
                     for (int i = 0; i < BLOCK; i++)
-                        s0_val[i] <= rq_apply(row_buf[rd_bank][i], row_rq_mode[rd_bank], row_rq_mask[rd_bank]);
+                        s0_val[i] <= rq_apply(in_data[i], rq_mode, rq_mask);
+                    act_pe      <= p_exp;
+                    act_up      <= up;
+                    act_rq_mode <= rq_mode;
+                    act_rq_mask <= rq_mask;
                     if (NBLK == 1) begin
-                        full[rd_bank] <= 1'b0;
-                        rd_bank <= ~rd_bank;
+                        active  <= 1'b0;
                         cur_blk <= 2'd0;
                     end else begin
-                        running  <= 1'b1;
-                        cur_bank <= rd_bank;
-                        cur_blk  <= 2'd1;
+                        active  <= 1'b1;
+                        cur_blk <= 2'd1;
                     end
                 end else begin
-                    v0 <= 1'b0;
+                    // A new row arrived before the four-block walk finished: drop it and count it.
+                    ovf_q <= ovf_q + 32'd1;
                 end
-            end else begin
+            end else if (active) begin
                 v0 <= 1'b1;
                 s0_blk  <= cur_blk;
                 s0_last <= (cur_blk == 2'(NBLK - 1));
-                s0_pe   <= row_pe[cur_bank];
-                s0_up   <= row_up[cur_bank];
+                s0_pe   <= act_pe;
+                s0_up   <= act_up;
                 for (int i = 0; i < BLOCK; i++)
-                    s0_val[i] <= rq_apply(row_buf[cur_bank][int'(cur_blk) * BLOCK + i],
-                                          row_rq_mode[cur_bank], row_rq_mask[cur_bank]);
+                    s0_val[i] <= rq_apply(in_data[int'(cur_blk) * BLOCK + i], act_rq_mode, act_rq_mask);
                 if (cur_blk == 2'(NBLK - 1)) begin
-                    full[cur_bank] <= 1'b0;
-                    rd_bank <= ~rd_bank;
-                    running <= 1'b0;
+                    active  <= 1'b0;
                     cur_blk <= 2'd0;
                 end else begin
                     cur_blk <= cur_blk + 2'd1;
                 end
+            end else begin
+                v0 <= 1'b0;
             end
 
             // ---------------------------------------------------------------- pipeline stage 1: magnitudes/signs
