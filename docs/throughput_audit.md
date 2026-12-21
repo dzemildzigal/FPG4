@@ -67,6 +67,7 @@ bottleneck and fails the audit.
 | `out_path64` | 64 parallel add/saturate/ReLU outputs, one row per clock | 32 rows at one per clock, 2,080 checks | 4,609 LUT, 6,227 FF, 0 DSP, 0 BRAM |
 | `bias_read64` | 4-bank bias store with 64-value parallel cache output | 192 checks, base switch reload proven | 44 LUT, 3,098 FF, 0 DSP, 4 BRAM; 3.737 ns / 3 levels |
 | `collector_pipe64` with requantisation | block-level requantisation in the 16-value pipeline (fwd_shell mux removed) | `tb_collector_pipe64`, stream models, auto controller, out_stream pass | 9,440 LUT, 16,515 FF, 0 DSP, 0 BRAM; 6.677 ns / 6 levels; direct row drain added afterwards removes the 6,144-bit row store |
+| `collector_pipe64` requant folded into magnitude/sign | mode/mask applied in `mag_rq`/`sgn_rq`; modes 0, 1, 2 bench added | `tb_collector_pipe64` 40 rows / 160 blocks / 2,880 checks, 0 failures | 6,765 LUT, 10,325 FF, 0 DSP, 0 BRAM; 6.685 ns / 6 levels |
 | `dma_fold_core` | custom AXI4-MM stream read and write masters with 64-entry distributed-RAM FIFOs, INCR bursts up to 64 beats, four outstanding | `tb_dma_fold` 926 checks, 0 failures (read and write 300 beats, 4 KB page splits, stalls) | 884 LUT (710 logic + 174 distributed RAM), 648 FF, 0 DSP, 0 BRAM; 7.702 ns / 9 levels at the 8 ns gate |
 
 The `enc_block_pipe` timing fix registers the scale code before `quant_shift`; the old single-clock path ran the whole
@@ -92,3 +93,24 @@ wide design is still 8,003 LUT over the device before any optimizer rewrite. The
 bitstream before the wide path used 48,953 LUT and routed at +0.086 ns. The current design cannot be
 routed on the 7z020 without a further measured LUT reduction of about 11,000 LUT to stay below the
 50,400 LUT congestion point.
+
+
+## On-chip activation loop contract (2026-12-21)
+
+The requantisation path serves the layer-to-layer activation loop, not only inference. It must stay in the RTL:
+
+- `out_path64` sends raw `o_data` (bias added, saturation and ReLU applied) to the output stream and to
+  `auto_ctrl` logit capture.
+- The encoder path sends the requantised copy (point difference `d = p_next - p_exp`: clear low `d` bits, or
+  sign-fill when `d >= 48`) into `enc_block_pipe`.
+- The encoded activation block goes to the on-chip store (`tile_we` / `st_we` in `fwd_shell`, landing in
+  `act_store` through `train_s2`). The next layer reads that store at `ac_base_eff`. No DDR activation write
+  or read occurs between layers.
+- Training uses the same forward loop. Its backward pass reads the stored forward activation records and
+  masks from the same on-chip store.
+- `collector_pipe64` applies the requantisation inside its first block stage (`mag_rq`, `sgn_rq`). Moving the
+  mask in from the old `fwd_shell` mux changed no stored value and removed no loop.
+
+Area changes must preserve this loop and its output values. The loop is the reason a wide layer can run while
+the DDR stream serves weights; the throughput target is to overlap the loop with maximum DDR traffic so the
+only wait is on the DDR FIFOs.
