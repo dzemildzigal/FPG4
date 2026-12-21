@@ -63,7 +63,7 @@ bottleneck and fails the audit.
 | Block | Function | Gate result | OOC area (first run) |
 |---|---|---|---|
 | `enc_block_pipe` | one 16-value block per clock, both formats | UE6M2 2,304 checks; UE5M3 2,304 checks; 0 failures | 4,045 LUT, 4,650 FF, 0 DSP, 0 BRAM; 6.685 ns / 6 levels at the 8 ns gate |
-| `collector_pipe64` | 64-lane row capture, block split, pipelined max, encoder feed | 32 rows / 128 blocks at 4-clock row cadence, 2,304 checks | measured in the serial OOC batch |
+| `collector_pipe64` | 64-lane row capture, block split, pipelined max, encoder feed | 32 rows / 128 blocks at 4-clock row cadence, 2,304 checks | 8,061 LUT, 16,394 FF, 0 DSP, 0 BRAM; 6.677 ns / 6 levels at the 8 ns gate |
 | `out_path64` | 64 parallel add/saturate/ReLU outputs, one row per clock | 32 rows at one per clock, 2,080 checks | 4,609 LUT, 6,227 FF, 0 DSP, 0 BRAM |
 | `bias_read64` | 4-bank bias store with 64-value parallel cache output | 192 checks, base switch reload proven | integration pending |
 
@@ -71,6 +71,6 @@ The `enc_block_pipe` timing fix registers the scale code before `quant_shift`; t
 `scale_snap` ladder plus the shift adder in one clock. The out_path64 cleanup removes the middle sum register and keeps
 the two-stage sum/activate pipeline.
 
-The combined wide streaming building blocks need roughly 9,000-11,000 LUT before the read-out store integration.
+The combined wide streaming building blocks need 16,715 LUT before the read-out store integration. The collector is the largest block because it stores two complete 64-value rows (8,192 register bits) and holds the 16 parallel magnitude units and the maximum tree.
 That is more than the 4,247 LUT free in the board-proven bitstream. The next required area step is therefore removing
 the Xilinx AXI DMA IP block and the aux microcode optimizer from the wide path while adding the compact optimizer.
