@@ -865,8 +865,38 @@ module fwd_shell
     assign o_ser_idx   = out_ser_idx;
     always_comb for (int k = 0; k < 4; k++) o_ser_data[k] = out_ser_data[k];
 
+    // Common encoder handshake. The small path and the old wide path drive these from `enc_share`; the
+    // 64-lane path drives them directly from the pipelined collector and its encoder.
+    logic                     enc_done;
+    payload_t                 enc_p[BLOCK];
+    scale_t                   enc_scale_now;
+    logic                     enc_clip_now;
+    logic [BLOCK-1:0]         enc_msk_now;
+    logic                     wide_busy;
+    logic                     col_full, col_start, col_send;
+    logic [1:0]               col_groups;
+    logic signed [ACC_W-1:0]  col_q[BLOCK];
+    logic                     col_qs[BLOCK];
+    logic [BLOCK-1:0]         col_qpos;
+    logic                     col_amax_ok;
+
+    // THE REQUANTISATION BETWEEN LAYERS. See the long note kept with the old wide path below.
+    logic signed [ACC_W-1:0] col_in[LANES];
+    always_comb begin
+        for (int k = 0; k < LANES; k++) begin
+            case (w_rq_mode[ctx_q])
+                2'd1:    col_in[k] = $signed(o_data[k] & ~w_mask[ctx_q]);
+                2'd2:    col_in[k] = $signed({ACC_W{o_data[k][ACC_W-1]}});
+                default: col_in[k] = o_data[k];
+            endcase
+        end
+    end
+
+    logic                     feed_enc;
+    assign feed_enc = w_enc_en[ctx_q] && !(model_en && run_last_q);
+
     generate
-        if (LANES <= 4) begin : g_bias_narrow
+        if (LANES <= 4) begin : g_small
             logic signed [ACC_W-1:0] bias_grp_zero[4];
             always_comb for (int k = 0; k < 4; k++) bias_grp_zero[k] = '0;
             acc_store #(.AW(AW), .LANES(LANES), .DEPTH(BIAS_DEPTH), .DISTRIB(1'b1)) u_bias (
@@ -877,9 +907,125 @@ module fwd_shell
                 .bias(bias_rd), .bias_grp(bias_grp_zero), .acc(acc_rd),
                 .o_valid(o_valid), .o_addr(o_addr_out), .o_data(o_data),
                 .ser_valid(out_ser_valid), .ser_idx(out_ser_idx), .ser_data(out_ser_data));
-        end else begin : g_bias_wide
-            // FOUR BLOCK-RAM BANKS, EACH 256 WORDS BY 48 BITS. Bank b holds lanes with lane[1:0] == b.
-            // One address reads four bias values for a lane group, matching the four shared read-out paths.
+            collector #(.LANES(LANES), .BLOCK(BLOCK)) u_col (
+                .clk(clk), .clr(clr | ~w_enc_en[ctx_q]), .rot(1'b0), .v_valid(o_valid && feed_enc), .v_data(col_in),
+                .q(col_q), .qs(col_qs), .qpos(col_qpos),
+                .amax(sh_amax_mag), .amax_ok(col_amax_ok), .amax_take(sh_enc_amax_take), .amax_done(sh_amax_done),
+                .max_start(sh_max_start), .max_valid(sh_max_valid), .max_last(sh_max_last), .max_v(sh_max_v),
+                .mag_now(sh_mag_now),
+                .full(col_full), .start(col_start), .done(sh_enc_done), .send(col_send),
+                .groups(col_groups), .drops(enc_drops));
+
+            assign sh_enc_p_exp   = w_p_exp[ctx_q] - (w_rot[ctx_q] ? 9'sd2 : 9'sd0);
+            assign sh_enc_start   = col_start;
+            assign sh_enc_up      = w_enc_up[ctx_q];
+            assign sh_enc_amax    = sh_amax_mag;
+            assign sh_enc_amax_ok = col_amax_ok;
+            assign sh_max_clr     = clr | ~w_enc_en[ctx_q];
+            always_comb begin
+                for (int k = 0; k < BLOCK; k++) begin
+                    sh_enc_v[k]  = col_q[k];
+                    sh_enc_vs[k] = col_qs[k];
+                end
+            end
+            always_comb for (int k = 0; k < BLOCK; k++) enc_p[k] = sh_enc_p[k];
+            assign enc_scale_now = sh_enc_scale;
+            assign enc_clip_now  = sh_enc_clip;
+            assign enc_msk_now   = col_qpos;
+            assign enc_done      = sh_enc_done;
+            assign wide_busy     = 1'b0;
+            assign enc_hold      = col_full;
+            assign enc_clips     = 32'd0;
+        end else if (LANES == 64) begin : g_wide64
+            // The 64-lane streaming path: parallel bias cache, parallel read-out, pipelined collector and
+            // encoder. All blocks advance at one row per request; the collector accepts the full row in one
+            // clock and emits four blocks on four consecutive clocks.
+            logic signed [ACC_W-1:0] bias64[LANES];
+            logic                    bias64_ready, bias64_loading;
+            bias_read64 #(.LANES(LANES)) u_bias64 (
+                .clk(clk), .clr(clr),
+                .wr_en(bw_lane_we), .wr_addr(11'(bw_lane_addr)), .wr_idx(bw_lane_idx), .wr_data(bw_lane_data),
+                .read_base(11'(o_addr_in + w_bias_base[ctx_q])),
+                .bias(bias64), .ready(bias64_ready), .loading(bias64_loading));
+            out_path64 #(.AW(AW), .LANES(LANES)) u_out64 (
+                .clk(clk), .clr(clr), .relu_en(w_relu[ctx_q]), .req(req_d), .req_addr(o_addr),
+                .bias(bias64), .acc(acc_rd), .o_valid(o_valid), .o_addr(o_addr_out), .o_data(o_data));
+
+            logic                    col_p_valid;
+            logic [1:0]              col_p_blk;
+            payload_t                col_pipe_p[BLOCK];
+            scale_t                  col_pipe_scale;
+            logic                    col_pipe_clip;
+            logic [31:0]             col_pipe_overflow;
+            collector_pipe64 #(.FMT(SCALE_UE6M2), .LANES(LANES), .BLOCK(BLOCK)) u_col64 (
+                .clk(clk), .clr(clr | ~w_enc_en[ctx_q]),
+                .in_valid(o_valid && feed_enc), .in_data(col_in),
+                .p_exp(w_p_exp[ctx_q] - (w_rot[ctx_q] ? 9'sd2 : 9'sd0)),
+                .up(w_enc_up[ctx_q]),
+                .out_valid(col_p_valid), .out_block(col_p_blk), .out_p(col_pipe_p),
+                .out_scale(col_pipe_scale), .out_clip(col_pipe_clip), .overflow(col_pipe_overflow));
+
+            // Count rows that entered the collector and have not emitted their last block. This
+            // keeps the layer boundary quiet until every block is written.
+            logic [7:0] wide_rows_out;
+            logic wide_row_in, wide_row_done;
+            assign wide_row_in   = o_valid && feed_enc;
+            assign wide_row_done = col_p_valid && (col_p_blk == 2'd3);
+            always_ff @(posedge clk) begin
+                if (clr || !w_enc_en[ctx_q]) wide_rows_out <= 8'd0;
+                else begin
+                    case ({wide_row_in, wide_row_done})
+                        2'b10: wide_rows_out <= wide_rows_out + 8'd1;
+                        2'b01: if (wide_rows_out != 8'd0) wide_rows_out <= wide_rows_out - 8'd1;
+                        default: ;
+                    endcase
+                end
+            end
+
+            assign wide_busy     = (wide_rows_out != 8'd0) || wide_row_in || col_p_valid;
+            assign enc_done      = col_p_valid;
+            always_comb for (int k = 0; k < BLOCK; k++) enc_p[k] = col_pipe_p[k];
+            assign enc_scale_now = col_pipe_scale;
+            assign enc_clip_now  = col_pipe_clip;
+            assign enc_msk_now   = '0;
+            assign enc_hold      = 1'b0;
+            assign enc_clips     = 32'd0;
+            assign enc_drops     = col_pipe_overflow;
+
+            assign col_full   = 1'b0;
+            assign col_start  = 1'b0;
+            assign col_send   = 1'b0;
+            assign col_groups = 2'd0;
+            always_comb begin
+                for (int k = 0; k < BLOCK; k++) begin
+                    col_q[k]  = '0;
+                    col_qs[k] = 1'b0;
+                end
+            end
+            assign col_qpos      = '0;
+            assign col_amax_ok   = 1'b0;
+            assign out_ser_valid = 1'b0;
+            assign out_ser_idx   = 8'd0;
+            always_comb for (int k = 0; k < 4; k++) out_ser_data[k] = '0;
+
+            assign sh_enc_p_exp   = w_p_exp[ctx_q] - (w_rot[ctx_q] ? 9'sd2 : 9'sd0);
+            assign sh_enc_start   = 1'b0;
+            assign sh_enc_up      = w_enc_up[ctx_q];
+            assign sh_enc_amax    = '0;
+            assign sh_enc_amax_ok = 1'b0;
+            assign sh_max_start   = 1'b0;
+            assign sh_max_valid   = 1'b0;
+            assign sh_max_last    = 1'b0;
+            assign sh_max_clr     = 1'b1;
+            always_comb begin
+                for (int k = 0; k < BLOCK; k++) begin
+                    sh_enc_v[k]  = '0;
+                    sh_enc_vs[k] = 1'b0;
+                end
+                for (int k = 0; k < 4; k++) sh_max_v[k] = '0;
+            end
+        end else begin : g_wide_old
+            // The old four-lane read-out path is kept for the intermediate lane counts (8, 16, 32).
             localparam int unsigned BIAS_FLAT_AW = 10;
             localparam int unsigned BIAS_LSH     = $clog2(LANES);
             localparam int unsigned BIAS_NG      = LANES / 4;
@@ -902,9 +1048,6 @@ module fwd_shell
             always_comb for (int k = 0; k < LANES; k++) bias_zero[k] = '0;
             assign wr_flat = BIAS_FLAT_AW'({bw_lane_addr, {BIAS_LSH{1'b0}}}) |
                              BIAS_FLAT_AW'(bw_lane_idx);
-            // NO RESET ON THE READ REGISTER. A reset here keeps the four 48-bit values in slice flip-flops
-            // instead of the block RAM output registers, and that added 192 flip-flops to an already full
-            // device (placement missed by seven slices at build_l64u).
             always_ff @(posedge clk) begin
                 if (bw_lane_we) begin
                     case (wr_flat[1:0])
@@ -945,89 +1088,7 @@ module fwd_shell
                 .bias(bias_zero), .bias_grp(bias_grp_q), .acc(acc_rd),
                 .o_valid(o_valid), .o_addr(o_addr_out), .o_data(o_data),
                 .ser_valid(out_ser_valid), .ser_idx(out_ser_idx), .ser_data(out_ser_data));
-        end
-    endgenerate
 
-
-    // ------------------------------------------------------------------ the encoder: sixteen answers become one block
-    // WHERE THE COLLECTOR TAPS. `o_valid` is the way out telling the caller that four activated answers are on `o_data`.
-    // That is the same strobe the stream uses, so the collector adds no timing of its own. Four groups of four make the
-    // sixteen values the encoder needs, and one block covers exactly one image when the layer has sixteen outputs.
-    //
-    // THE ORDER IS THE ARRIVAL ORDER. Group zero fills slots 0 to 3, group one fills 4 to 7, and so on. The bench proves
-    // the order by feeding a second encoder the same sixteen values and comparing what landed in the memory.
-    //
-    // THE LIMIT, AND IT IS A REAL ONE. The collector takes four groups, which is sixteen answers, and it does not know
-    // where one image ends. So the encoder is only correct when the layer has EXACTLY SIXTEEN OUTPUTS: `d_n` of sixteen
-    // and `d_acc_words` of four. With eight outputs the block would hold the last eight answers of one image and the
-    // first eight of the next, and the scale would cover both. The processing system must refuse to raise `enc_en` for
-    // any other width. A ten output class layer is padded to sixteen and that is fine, a thirteen output layer is not.
-    // ------------------------------------------------------------------ the tap's select
-    // THE ENCODER IS THE LOOPBACK CONVERTER AND THAT IS THE ONLY REASON IT EXISTS. A layer's answers are forty eight
-    // bit sums, the lanes take four bit codes with a scale, and the store read path returns codes. So a layer's output
-    // cannot become another layer's input without passing through a quantiser. That is the encoder's job, and it is
-    // also the reason the LAST layer must not use it: nothing loops back from the last layer. Its block is written to
-    // the tile memory and no consumer ever reads it, and the read out pays for it in stalls while it is made.
-    //
-    // THE SELECT IS THE RUN'S OWN LAST FLAG, not the descriptor's live one. The collector taps the WALK, and the walk
-    // happens after the run has finished, when the descriptor's live value may already be the next layer's (faults 63,
-    // 64 and 65 are one fault: every wire that names WHICH run is in flight must come from the run).
-    //
-    // ONE LAYER IN ONE RUN IS NOT THE SAME AS THE LAST LAYER OF A MODEL. In one layer mode `model_en` is low and there
-    // is no next layer either way, but that path has its own measured numbers and this select leaves them alone.
-    logic                     feed_enc;
-    assign feed_enc = w_enc_en[ctx_q] && !(model_en && run_last_q);
-
-    logic                     col_full, col_start, col_send, enc_done;
-    logic [BLOCK-1:0]         col_qpos;
-    logic signed [ACC_W-1:0]  col_q[BLOCK];
-    // THE SIGNS TRAVEL BESIDE THE MAGNITUDES. The collector computes |v| on arrival and keeps the sign, so the
-    // quantiser has no magnitude circuit of its own. One bit per value, sixteen in all.
-    logic                     col_qs[BLOCK];
-    logic [1:0]               col_groups;
-    // THE MAXIMUM IS MEASURED BY THE SHARED MAXIMUM UNIT (`enc_share`) WHILE THE COLLECTOR WAITS FOR THE READ OUT.
-    // `col_amax_ok` says it is final. The encoder's `amax_take` says it copied it, which is what lets the collector
-    // clear the flag without racing a fast read out.
-    logic                     col_amax_ok;
-
-    // THE REQUANTISATION BETWEEN LAYERS. The integer model moves a layer's answers to the NEXT layer's point before
-    // it encodes them (`fixp_train.forward_int`: `requant(a, p_prev, p, fmt)`), and for an increasing point that is an
-    // arithmetic right shift, which truncates. The encoder here encodes at THIS layer's point, and the reader's scale
-    // carries the point difference, so the codes are already right except for the bits the shift drops: a value that
-    // sits exactly on a payload midpoint after the drop rounds the other way. Measured on the board (image 122 of the
-    // MNIST test set): y = 30722, point 60 to 62, the dropped bits made 30720 exactly three quarters of the scale, the
-    // tie rule took the lower code and the fabric, without the drop, took the upper one. So drop the bits here:
-    // clearing the low d bits of a two's complement value is exactly `(y >>> d) << d` at any sign, and encoding that at
-    // the old point is bit for bit encoding `y >>> d` at the new point (`rtl-plan` 5.89 option two).
-    // A DECREASING POINT NEEDS NOTHING: the shift is a left shift, the ratio to the scale is unchanged, and the reader
-    // divides it out. A shift of forty eight or more leaves only the sign, which is what the arithmetic shift gives.
-    logic signed [ACC_W-1:0] col_in[LANES];
-    always_comb begin
-        for (int k = 0; k < LANES; k++) begin
-            case (w_rq_mode[ctx_q])
-                2'd1:    col_in[k] = $signed(o_data[k] & ~w_mask[ctx_q]);
-                2'd2:    col_in[k] = $signed({ACC_W{o_data[k][ACC_W-1]}});
-                default: col_in[k] = o_data[k];
-            endcase
-        end
-    end
-
-    generate
-        if (LANES <= 4) begin : g_col_small
-            collector #(.LANES(LANES), .BLOCK(BLOCK)) u_col (
-                .clk(clk), .clr(clr | ~w_enc_en[ctx_q]), .rot(1'b0), .v_valid(o_valid && feed_enc), .v_data(col_in),
-                .q(col_q), .qs(col_qs), .qpos(col_qpos),
-                .amax(sh_amax_mag), .amax_ok(col_amax_ok), .amax_take(sh_enc_amax_take), .amax_done(sh_amax_done),
-                .max_start(sh_max_start), .max_valid(sh_max_valid), .max_last(sh_max_last), .max_v(sh_max_v),
-                .mag_now(sh_mag_now),
-                .full(col_full), .start(col_start), .done(sh_enc_done), .send(col_send),
-                .groups(col_groups), .drops(enc_drops));
-        end else begin : g_col_wide
-            // THE SERIAL STREAM BYPASSED THE REQUANTISATION MASK AND THAT IS THE IMAGE 122 FAULT AGAIN.
-            // In the narrow path `col_in[k]` masks the parallel answer before the collector sees it. The wide
-            // collector took the raw `out_ser_data`, so a value that sits on a payload midpoint after the
-            // point shift rounded the other way. Apply the same mask to the serial value here. The stream
-            // that leaves to `out_stream` stays raw: the last layer has no next point and must not be masked.
             logic signed [ACC_W-1:0] col_ser_in[4];
             always_comb begin
                 for (int k = 0; k < 4; k++) begin
@@ -1047,33 +1108,29 @@ module fwd_shell
                 .mag_now(sh_mag_now),
                 .full(col_full), .start(col_start), .done(sh_enc_done), .send(col_send),
                 .groups(col_groups), .drops(enc_drops));
+
+            assign sh_enc_p_exp   = w_p_exp[ctx_q] - (w_rot[ctx_q] ? 9'sd2 : 9'sd0);
+            assign sh_enc_start   = col_start;
+            assign sh_enc_up      = w_enc_up[ctx_q];
+            assign sh_enc_amax    = sh_amax_mag;
+            assign sh_enc_amax_ok = col_amax_ok;
+            assign sh_max_clr     = clr | ~w_enc_en[ctx_q];
+            always_comb begin
+                for (int k = 0; k < BLOCK; k++) begin
+                    sh_enc_v[k]  = col_q[k];
+                    sh_enc_vs[k] = col_qs[k];
+                end
+            end
+            always_comb for (int k = 0; k < BLOCK; k++) enc_p[k] = sh_enc_p[k];
+            assign enc_scale_now = sh_enc_scale;
+            assign enc_clip_now  = sh_enc_clip;
+            assign enc_msk_now   = col_qpos;
+            assign enc_done      = sh_enc_done;
+            assign wide_busy     = 1'b0;
+            assign enc_hold      = col_full;
+            assign enc_clips     = 32'd0;
         end
     endgenerate
-
-    // THE COLLECTOR'S BLOCK, ITS MAXIMUM AND THE ENCODER'S ANSWER GO OUT TO `enc_share`, which holds the one
-    // `enc_block` and the one `amax16p` for the whole chip. This side never draws, so the seed bus there is tied off.
-    assign sh_enc_p_exp   = w_p_exp[ctx_q] - (w_rot[ctx_q] ? 9'sd2 : 9'sd0);
-    assign sh_enc_start   = col_start;
-    assign sh_enc_up      = w_enc_up[ctx_q];
-    assign sh_enc_amax    = sh_amax_mag;
-    assign sh_enc_amax_ok = col_amax_ok;
-    assign sh_max_clr     = clr | ~w_enc_en[ctx_q];
-    always_comb begin
-        for (int k = 0; k < BLOCK; k++) begin
-            sh_enc_v[k]  = col_q[k];
-            sh_enc_vs[k] = col_qs[k];
-        end
-    end
-
-    payload_t enc_p[BLOCK];
-    scale_t   enc_scale_now;
-    logic     enc_clip_now;
-    always_comb begin
-        for (int k = 0; k < BLOCK; k++) enc_p[k] = sh_enc_p[k];
-    end
-    assign enc_scale_now = sh_enc_scale;
-    assign enc_clip_now  = sh_enc_clip;
-    assign enc_done      = sh_enc_done;
 
     // THE BLOCK IS HELD UNTIL IT LANDS. `enc_done` latches the encoder's answer and raises `enc_pend`. `enc_we` clears
     // the pend and advances the address, so a block is written exactly once and the next one goes to the next address.
@@ -1081,10 +1138,6 @@ module fwd_shell
     logic [15:0] enc_blocks_q, enc_groups_q;
     logic        enc_lost_q;
 
-    // A GROUP IS COUNTED WHEN IT IS ACCEPTED, so `groups` times one quarter of the block is the number of blocks the
-    // collector should have produced. Without it a shortfall is a number with no cause: the first board run reported
-    // sixty four blocks where the read out offered five hundred and twelve groups, and there was no counter that could
-    // say whether the groups never arrived or were refused.
     always_ff @(posedge clk) begin
         if (clr)                              enc_groups_q <= 16'd0;
         else if (o_valid && feed_enc && !col_full) enc_groups_q <= enc_groups_q + 16'd1;
@@ -1102,25 +1155,6 @@ module fwd_shell
             enc_addr_q   <= '0;
             run_enc_base <= '0;
         end else begin
-            // EVERY LAYER OF A MODEL WRITES ITS BLOCKS FROM ITS OWN BASE, so the block index restarts at a layer start.
-            // It is safe to clear here because a run only starts when the boundary is quiet, and quiet means no finished
-            // block is waiting, so no write can be lost to the clear.
-            // THIS RUN'S ENCODER BASE, LATCHED WHEN THE RUN STARTS. The descriptor moves at a layer boundary and a
-            // block lands after the boundary is quiet, so reading the base at landing time works only because of that
-            // gate. Latching it here means the block's address is a fact of the run and not of the clock it lands on.
-            // THE BASE IS TRACKED WHILE THE ENCODER HAS NOTHING IN FLIGHT, AND FROZEN WHILE IT HAS. Fault four was a
-            // block that took its address from a descriptor that had already moved, and the gate that saved it was the
-            // layer boundary. This register makes the address a fact of the block instead: `enc_pend` is high from the
-            // first gathered group to the landing write, so the base cannot move under a block, and the boundary waits
-            // for `enc_pend` to fall, so the base cannot move after one either. Tracking on `!enc_pend` and not on
-            // `run_start` is what keeps a hand fed block, which no run starts, addressed where the driver put it.
-            // THE IMAGE'S OWN ENCODER REGION. Two layers of the same image write four blocks each from their own bases,
-            // and the next image writes on top of them: with one image in flight nothing is lost, and with two the block
-            // the next layer reads belongs to the other image. The region offset is the image's own, and the multiply is
-            // by a constant so it is a shift and not a DSP48.
-            // THE RUN'S OWN ENCODER BASE WHILE A RUN IS IN FLIGHT, and the live one when none is: a block fed by hand has
-            // no run of its own, and freezing the base for it was fault 46b's shape a second time, measured here as a
-            // hand fed block landing at address eight while the bench had asked for one thousand.
             if (!enc_pend) run_enc_base <= seq_busy ? run_enc_q
                                                     : (enc_base + (AW'(acc_region[slot]) * AW'(ENC_RGN)));
             if (run_start && model_en) enc_idx <= '0;
@@ -1129,14 +1163,13 @@ module fwd_shell
                 enc_idx    <= enc_idx + 1'b1;
             end
             if (enc_done) begin
-                enc_addr_q   <= run_enc_base + enc_idx;
-                // A BLOCK THAT LANDS ON AN UNWRITTEN ONE IS LOST, AND IT IS COUNTED. If the host is streaming into the
-                // same memory the write port can be busy for the whole of the next block, and the new block would
-                // overwrite the old one in `enc_block` with nothing to show for it.
-                if (enc_pend_q) enc_lost_q <= 1'b1;
+                // When a block lands on the same clock the previous one is written, give the new
+                // block the next index rather than the one just used.
+                enc_addr_q   <= run_enc_base + (enc_we ? (enc_idx + 1'b1) : enc_idx);
+                if (enc_pend_q && !enc_we) enc_lost_q <= 1'b1;
                 for (int i = 0; i < BLOCK; i++) enc_block[i] <= enc_p[i];
                 enc_scale    <= enc_scale_now;
-                enc_msk      <= col_qpos;
+                enc_msk      <= enc_msk_now;
                 enc_pend_q   <= 1'b1;
                 enc_blocks_q <= enc_blocks_q + 16'd1;
             end
@@ -1144,26 +1177,15 @@ module fwd_shell
     end
 
     assign enc_blocks = {16'd0, enc_blocks_q};
-    assign enc_clips  = 32'd0;
     assign enc_lost   = {31'd0, enc_lost_q};
-    assign enc_hold   = col_full;
 
-    // THE ENCODER'S OWN WORKING CLOCKS. `col_full` says the collector holds a block and `enc_pend_q` says a finished one
-    // is waiting to be written, and NEITHER is true between the handover and the finished block. That gap is the whole
-    // of `enc_block`'s work: measure the magnitude, snap the scale, quantise sixteen values. The layer loop read the two
-    // counters above and nothing else, so it was free to move the boundary on during precisely those clocks.
     logic enc_running;
     always_ff @(posedge clk) begin
         if (clr)            enc_running <= 1'b0;
         else if (enc_done)  enc_running <= 1'b0;
         else if (col_start) enc_running <= 1'b1;
     end
-    // `ENC_PEND` MEANS "THE ENCODER HAS WORK THAT HAS NOT LANDED", and the collector's half filled block counts. It used
-    // to mean only "a finished block is waiting to be written", which was false in the three clocks between the last
-    // value arriving and the encoder finishing. The layer loop reads this to decide when the boundary is quiet, so that
-    // gap let the boundary move on with a block still in flight. Measured: the block then landed under the next layer's
-    // descriptor, at address nought.
-    assign enc_pend   = enc_pend_q | enc_running | (w_enc_en[ctx_q] & (col_full | (col_groups != 2'd0)));
+    assign enc_pend   = wide_busy | enc_pend_q | enc_running | (w_enc_en[ctx_q] & (col_full | (col_groups != 2'd0)));
 
     // THE LANE'S OWN FIRST SUM. The store read back is the accumulator store, which is one stage later. This takes the
     // lane array's output on its first write, so a wrong number here is the lane and a right number here is the store.

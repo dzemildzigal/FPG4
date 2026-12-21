@@ -109,8 +109,8 @@ module out_stream
     localparam int unsigned LIDXW = (LANES > 2) ? $clog2(LANES) : 1;
     localparam int unsigned NPAIR = (LANES >= 2) ? (LANES / 2) : 1;
     localparam int unsigned PIDXW = (NPAIR > 1) ? $clog2(NPAIR) : 1;
-    localparam int unsigned PBUF_N = (LANES > 4) ? NPAIR : (2 * NPAIR);
-    localparam int unsigned PBUF_B1 = (LANES > 4) ? 0 : NPAIR;
+    localparam int unsigned PBUF_N = 2 * NPAIR;
+    localparam int unsigned PBUF_B1 = NPAIR;
     logic [LIDXW-1:0]   lane;             // which word pair is on the stream
     // THE SECOND ANSWER SLOT. One request goes out while the previous address is still being sent, so its answer arrives
     // before there is a send path free for it. `ans` holds it, and `req_out` says one request is in the air so a second
@@ -121,12 +121,6 @@ module out_stream
     // LANES/2 beats. The next answer can land while the previous send is still running; a
     // pending flag marks one completed next answer in the FIFO.
     logic [63:0]        pbuf[0:PBUF_N-1];
-    // WIDE GROUP FIFO. Each entry holds four lanes (two 64-bit beats); LANES/2 entries hold two addresses.
-    // Read and write pointers wrap at LANES/2 (a power of two for the lane counts built).
-    localparam int unsigned FDEPTH = (LANES > 4) ? (LANES / 2) : 1;
-    (* ram_style = "distributed" *) logic [127:0] fifo[0:FDEPTH-1];
-    logic [127:0]      fifo_rd;
-    logic [LIDXW-1:0]  wr_ptr, rd_ptr;
     logic               early_now, load_wait, load_any;
     logic               load_bank0, load_bank1;
     // THE ADDRESS THAT BELONGS TO THE ANSWER ON ITS WAY, WHICH IS NOT THE ADDRESS BEING SENT. `o_addr_in` feeds the bias
@@ -171,8 +165,7 @@ module out_stream
     assign pair_idx   = PIDXW'(lane >> 1);
     assign stream_idx = send_bank ? LIDXW'(int'(NPAIR) + int'(pair_idx)) : LIDXW'(pair_idx);
     wire [LIDXW-1:0] mux_idx = stream_idx;
-    assign fifo_rd = fifo[int'(rd_ptr)];
-    assign m_data     = (LANES > 4) ? (lane[1] ? fifo_rd[127:64] : fifo_rd[63:0]) : pbuf[int'(mux_idx)];
+    assign m_data     = pbuf[int'(mux_idx)];
 
     // `tlast` IS COMBINATIONAL, BECAUSE IT MUST BE TRUE ON THE SAME CLOCK AS THE WORD IT MARKS. Registered, it rose one
     // clock after the final word, which is the clock `m_valid` had already gone low, so the DMA channel never saw a last
@@ -184,9 +177,8 @@ module out_stream
     assign load_any   = early_now || load_wait;
     assign load_bank0 = load_any && send_bank;
     assign load_bank1 = load_any && !send_bank;
-    // For LANES > 4 the serial FIFO carries the data and the old register bank is unused.
-    wire load_eff0 = (LANES > 4) ? 1'b0 : load_bank0;
-    wire load_eff1 = (LANES > 4) ? 1'b0 : load_bank1;
+    wire load_eff0 = load_bank0;
+    wire load_eff1 = load_bank1;
 
     always_ff @(posedge clk) begin
         if (clr) begin
@@ -329,30 +321,6 @@ module out_stream
 
     assign o_addr_in = req_in;
     assign busy  = (st != IDLE);
-
-    // THE WIDE GROUP FIFO. One serial group carries four lanes and writes two 64-bit pairs. The stream
-    // emits the low pair on the first beat and the high pair on the second beat, so the read pointer advances
-    // only after the high pair is taken.
-    always_ff @(posedge clk) begin
-        if (clr) begin
-            wr_ptr <= '0;
-            rd_ptr <= '0;
-        end else if (start && (st == IDLE)) begin
-            wr_ptr <= '0;
-            rd_ptr <= '0;
-        end else if (LANES > 4) begin
-            if (ser_valid) begin
-                fifo[int'(wr_ptr)] <= { {ser_data[3][31:0], ser_data[2][31:0]},
-                                        {ser_data[1][31:0], ser_data[0][31:0]} };
-                if (int'(wr_ptr) == int'(FDEPTH - 1)) wr_ptr <= '0;
-                else                                  wr_ptr <= wr_ptr + 1'b1;
-            end
-            if ((st == SEND) && m_valid && m_ready && lane[1]) begin
-                if (int'(rd_ptr) == int'(FDEPTH - 1)) rd_ptr <= '0;
-                else                                  rd_ptr <= rd_ptr + 1'b1;
-            end
-        end
-    end
 
     // THE ANSWER BUFFER. Each beat loads from fixed slices of o_data. LANES <= 4 keeps two banks.
     always_ff @(posedge clk) begin

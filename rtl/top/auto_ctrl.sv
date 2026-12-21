@@ -25,12 +25,8 @@ module auto_ctrl (
     output logic        auto_fwd_clr,
     input  logic        fwd_done,
     input  logic        eng_last,
-    input  logic        ser_valid,
-    input  logic [7:0]  ser_idx,
-    input  logic [47:0] ser_d0,
-    input  logic [47:0] ser_d1,
-    input  logic [47:0] ser_d2,
-    input  logic [47:0] ser_d3,
+    input  logic        row_valid,
+    input  logic signed [47:0] row_d[16],
 
     // stage-2 completion and start pulse
     input  logic        train_done,
@@ -110,11 +106,12 @@ module auto_ctrl (
     logic [31:0] lossmem [0:15];
     logic [47:0] zb0_q, zb1_q, zb2_q, zb3_q;
     logic [31:0] dz_q;
+    logic signed [47:0] row_q[0:15];
+    logic        cap_wr_active;
+    logic [1:0]  cap_wr_grp;
 
     logic [3:0]  cap_img;
     logic        cap_done;
-    logic        z_we;
-    logic [5:0]  z_waddr;
     logic [5:0]  zb_raddr;
     logic        host_rd_mode;
     logic [2:0]  step_grp;
@@ -126,8 +123,8 @@ module auto_ctrl (
     logic [7:0]  wait_q;
 
     // ------------------------------------------------------------------ capture the last-layer logits
-    assign z_we    = ser_valid && eng_last && (ser_idx < 8'd16);
-    assign z_waddr = {cap_img, ser_idx[3:2]};
+    // The wide read-out delivers all sixteen logits in one clock. A row holding register
+    // then writes the four groups into the four block-RAM banks on four following clocks.
     assign host_rd_mode = (st == S_IDLE) || (st == S_DONE);
 
     // During S_SM_LOAD the synchronous logit read is issued one group ahead of its use: the group
@@ -142,11 +139,11 @@ module auto_ctrl (
     end
 
     always_ff @(posedge clk) begin
-        if (z_we) begin
-            zb0[z_waddr] <= ser_d0;
-            zb1[z_waddr] <= ser_d1;
-            zb2[z_waddr] <= ser_d2;
-            zb3[z_waddr] <= ser_d3;
+        if (cap_wr_active) begin
+            zb0[{cap_img, cap_wr_grp}] <= row_q[4*int'(cap_wr_grp) + 0];
+            zb1[{cap_img, cap_wr_grp}] <= row_q[4*int'(cap_wr_grp) + 1];
+            zb2[{cap_img, cap_wr_grp}] <= row_q[4*int'(cap_wr_grp) + 2];
+            zb3[{cap_img, cap_wr_grp}] <= row_q[4*int'(cap_wr_grp) + 3];
         end
         zb0_q <= zb0[zb_raddr];
         zb1_q <= zb1[zb_raddr];
@@ -264,6 +261,9 @@ module auto_ctrl (
             done_q <= 1'b0;
             cap_img <= 4'd0;
             cap_done <= 1'b0;
+            cap_wr_active <= 1'b0;
+            cap_wr_grp <= 2'd0;
+            for (int i = 0; i < 16; i++) row_q[i] <= 48'sd0;
             img_idx <= 4'd0;
             step_q <= 6'd0;
             dz_k <= 4'd0;
@@ -290,11 +290,19 @@ module auto_ctrl (
                 endcase
             end
 
-            // capture on the last layer's serial readout
-            if (st == S_FWD_WAIT) begin
-                if (ser_valid && eng_last && (ser_idx == 8'd60)) begin
+            // capture a full 16-lane row, then write its four groups into the banks
+            if ((st == S_FWD_WAIT) && row_valid && eng_last && !cap_wr_active && !cap_done) begin
+                for (int i = 0; i < 16; i++) row_q[i] <= row_d[i];
+                cap_wr_active <= 1'b1;
+                cap_wr_grp    <= 2'd0;
+            end else if (cap_wr_active) begin
+                if (cap_wr_grp == 2'd3) begin
+                    cap_wr_active <= 1'b0;
+                    cap_wr_grp    <= 2'd0;
                     if (cap_img == 4'd15) cap_done <= 1'b1;
                     else                  cap_img  <= cap_img + 4'd1;
+                end else begin
+                    cap_wr_grp <= cap_wr_grp + 2'd1;
                 end
             end
 
@@ -313,6 +321,8 @@ module auto_ctrl (
                         to_cnt <= 24'd0;
                         cap_img <= 4'd0;
                         cap_done <= 1'b0;
+                        cap_wr_active <= 1'b0;
+                        cap_wr_grp <= 2'd0;
                         img_idx <= 4'd0;
                         step_q <= 6'd0;
                         dz_k <= 4'd0;
@@ -435,6 +445,8 @@ module auto_ctrl (
                         to_cnt <= 24'd0;
                         cap_img <= 4'd0;
                         cap_done <= 1'b0;
+                        cap_wr_active <= 1'b0;
+                        cap_wr_grp <= 2'd0;
                         img_idx <= 4'd0;
                         step_q <= 6'd0;
                         dz_k <= 4'd0;

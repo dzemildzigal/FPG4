@@ -970,14 +970,19 @@ module engine_top_s2
         .seed_load(go_trig), .store_sel(aux_enc_active));
 
     // ------------------------------------------------------------------ the autonomous controller
+    logic signed [47:0] auto_row[16];
+    generate
+        for (genvar a = 0; a < 16; a++) begin : g_auto_row
+            if (a < LANES) assign auto_row[a] = 48'(o_data[a]);
+            else           assign auto_row[a] = 48'sd0;
+        end
+    endgenerate
     auto_ctrl u_auto (
         .clk(clk), .clr(clr),
         .tw_we(tw_we), .aw_addr(aw_addr_q), .w_data(w_data_q),
         .auto_active(auto_active), .auto_fwd_start(auto_fwd_start), .auto_fwd_clr(auto_fwd_clr),
         .fwd_done(done), .eng_last(eng_last),
-        .ser_valid(sh_ser_valid), .ser_idx(sh_ser_idx),
-        .ser_d0(sh_ser_data[0]), .ser_d1(sh_ser_data[1]),
-        .ser_d2(sh_ser_data[2]), .ser_d3(sh_ser_data[3]),
+        .row_valid(o_valid), .row_d(auto_row),
         .train_done(t_done && !rec_busy), .auto_train_start(auto_train_start),
         .auto_aux_active(auto_aux_active), .auto_aux_we(auto_aux_we),
         .auto_aux_waddr(auto_aux_waddr), .auto_aux_wdata(auto_aux_wdata),

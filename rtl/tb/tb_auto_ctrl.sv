@@ -12,9 +12,8 @@ module tb_auto_ctrl;
     logic [31:0] w_data;
     logic        auto_active, auto_fwd_start, auto_fwd_clr, auto_train_start;
     logic        fwd_done, eng_last;
-    logic        ser_valid;
-    logic [7:0]  ser_idx;
-    logic [47:0] ser_d0, ser_d1, ser_d2, ser_d3;
+    logic        row_valid;
+    logic signed [47:0] row_d[16];
     logic        train_done;
     logic        auto_aux_active, auto_aux_we;
     logic [11:0] auto_aux_waddr, auto_aux_raddr;
@@ -32,8 +31,7 @@ module tb_auto_ctrl;
         .tw_we(tw_we), .aw_addr(aw_addr), .w_data(w_data),
         .auto_active(auto_active), .auto_fwd_start(auto_fwd_start), .auto_fwd_clr(auto_fwd_clr),
         .fwd_done(fwd_done), .eng_last(eng_last),
-        .ser_valid(ser_valid), .ser_idx(ser_idx),
-        .ser_d0(ser_d0), .ser_d1(ser_d1), .ser_d2(ser_d2), .ser_d3(ser_d3),
+        .row_valid(row_valid), .row_d(row_d),
         .train_done(train_done), .auto_train_start(auto_train_start),
         .auto_aux_active(auto_aux_active), .auto_aux_we(auto_aux_we),
         .auto_aux_waddr(auto_aux_waddr), .auto_aux_wdata(auto_aux_wdata),
@@ -197,23 +195,21 @@ module tb_auto_ctrl;
         end
     end
 
-    // ---------------------------------------------------------------- serial readout driver
-    task automatic send_group(input int img, input int g, input logic last_flag);
+    // ---------------------------------------------------------------- full-row readout driver
+    task automatic send_row(input int img, input logic last_flag);
         @(negedge clk);
-        ser_valid = 1'b1;
-        ser_idx = 8'(g * 4);
-        ser_d0 = exp_logit(img, g * 4 + 0);
-        ser_d1 = exp_logit(img, g * 4 + 1);
-        ser_d2 = exp_logit(img, g * 4 + 2);
-        ser_d3 = exp_logit(img, g * 4 + 3);
-        eng_last = last_flag;
+        row_valid = 1'b1;
+        eng_last  = last_flag;
+        for (int k = 0; k < 16; k++) row_d[k] = exp_logit(img, k);
         @(negedge clk);
-        ser_valid = 1'b0;
+        row_valid = 1'b0;
+        eng_last  = 1'b0;
     endtask
 
     initial begin
         tw_we = 0; aw_addr = 0; w_data = 0;
-        ser_valid = 0; ser_idx = 0; ser_d0 = 0; ser_d1 = 0; ser_d2 = 0; ser_d3 = 0;
+        row_valid = 0;
+        for (int k = 0; k < 16; k++) row_d[k] = 48'sd0;
         eng_last = 0;
         rd_addr = 12'h000;
         repeat (4) @(posedge clk);
@@ -239,13 +235,11 @@ module tb_auto_ctrl;
         repeat (4) @(posedge clk);
         chk(got_fwd_start, "forward start pulse seen");
 
-        // drive last-layer serial readout for 16 images, four useful groups each and sixteen groups total
+        // drive the last-layer full-row readout for 16 images
         for (int img = 0; img < BATCH; img++) begin
-            for (int g = 0; g < 16; g++) begin
-                send_group(img, g, 1'b1);
-            end
+            send_row(img, 1'b1);
+            repeat (6) @(negedge clk);
         end
-        @(negedge clk);
         eng_last = 1'b0;
         fwd_done = 1'b1;
         @(negedge clk);
