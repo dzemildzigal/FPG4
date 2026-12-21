@@ -76,3 +76,19 @@ the two-stage sum/activate pipeline.
 The combined wide streaming building blocks need 16,715 LUT before the read-out store integration. The collector is the largest block because it holds the 16 parallel magnitude units and the maximum tree.
 
 **Xilinx AXI DMA IP removed (2026-12-21).** `rtl/stream/dma_fold_bd.v` replaces the `xilinx.com:ip:axi_dma:7.1` component in `rtl/fwd.bd` at the same instance name `dma`. It exposes the same BD interface nets (`M_AXI_MM2S`, `M_AXI_S2MM`, `M_AXIS_MM2S`, `S_AXIS_S2MM`, `S_AXI_LITE`) and clock/reset pins, so the block design keeps the same HP-port wiring. The routed Xilinx IP measured 1,758 LUT / 3,342 FF; the replacement measures 884 LUT / 648 FF / 7.702 ns OOC, saving 874 LUT and 2,694 FF. Block-design validation passed with no errors or critical warnings. The host drivers (`auto_step.py`, `stream_run.py`, `stage2_run.py`, `conv_run.py`, `train_mnist.py`) use the new register map at 0x40400000: `CTRL` 0x00, `STATUS` 0x04, `ACT_BASE` 0x08, `ACT_BEATS` 0x0C, `RES_BASE` 0x10, `RES_BEATS` 0x14.
+
+
+## Integrated top after the three compliant area changes (2026-12-21)
+
+`engine_top_s2`, parameters `NLAYER=3 NLW=2 LANES=64 AW=12`, out of context, 8 ns clock, `-max_dsp 0`:
+
+| Design | LUT | FF | BRAM | DSP | Worst path |
+|---|---:|---:|---:|---:|---|
+| Before DMA fold, requant move and direct drain (`int1`) | 64,949 | 65,516 | 131 | 0 | 8.422 ns / 18 levels |
+| After all three (`int2`) | 61,203 | 59,377 | 130.5 | 0 | 8.422 ns / 18 levels |
+
+The three changes removed 3,746 LUT and 6,139 FF. The device has 53,200 LUT, so the integrated
+wide design is still 8,003 LUT over the device before any optimizer rewrite. The board-proven
+bitstream before the wide path used 48,953 LUT and routed at +0.086 ns. The current design cannot be
+routed on the 7z020 without a further measured LUT reduction of about 11,000 LUT to stay below the
+50,400 LUT congestion point.
