@@ -40,16 +40,36 @@ module collector_pipe64
 
     localparam int unsigned NBLK = LANES / BLOCK;
 
-    function automatic logic signed [ACC_W-1:0] rq_apply(
+    // Requantisation is folded into the magnitude unit at no LUT cost: the conditional
+    // negate of mag48 already uses one LUT per bit, and a five-input LUT has room for the
+    // mask and mode inputs. The sign bit is unchanged by all three requantisation modes.
+    function automatic logic sgn_rq(
         input logic signed [ACC_W-1:0] v,
         input logic [1:0]              mode,
         input logic [ACC_W-1:0]        mask
     );
-        case (mode)
-            2'd1:    rq_apply = $signed(v & ~mask);
-            2'd2:    rq_apply = $signed({ACC_W{v[ACC_W-1]}});
-            default: rq_apply = v;
+        unique case (mode)
+            2'd1:    sgn_rq = v[ACC_W-1] & ~mask[ACC_W-1];
+            2'd2:    sgn_rq = v[ACC_W-1];
+            default: sgn_rq = v[ACC_W-1];
         endcase
+    endfunction
+
+    function automatic logic [ACC_W-1:0] mag_rq(
+        input logic signed [ACC_W-1:0] v,
+        input logic [1:0]              mode,
+        input logic [ACC_W-1:0]        mask
+    );
+        logic              sm;
+        logic [ACC_W-1:0]  vm, vx;
+        sm = sgn_rq(v, mode, mask);
+        unique case (mode)
+            2'd1:    vm = v & ~mask;
+            2'd2:    vm = '0;
+            default: vm = v;
+        endcase
+        vx = (mode == 2'd2) ? '0 : (vm ^ {ACC_W{sm}});
+        mag_rq = vx + {{(ACC_W-1){1'b0}}, sm};
     endfunction
 
     // ------------------------------------------------------------------ direct row drain (no row store)
@@ -71,6 +91,8 @@ module collector_pipe64
     logic                    s0_last;
     logic signed [8:0]       s0_pe;
     logic                    s0_up;
+    logic [1:0]              s0_rq_mode;
+    logic [ACC_W-1:0]        s0_rq_mask;
 
     logic                    v1;
     logic [ACC_W-1:0]        s1_mag[BLOCK];
@@ -96,14 +118,11 @@ module collector_pipe64
     logic [ACC_W-1:0]        m4_c[2];
     logic [ACC_W-1:0]        max_c;
 
-    // magnitude units on the registered block
+    // magnitude units on the registered block, with requantisation folded in
     logic [ACC_W-1:0] mag_w[BLOCK];
-    genvar gi;
-    generate
-        for (gi = 0; gi < BLOCK; gi++) begin : g_mag
-            mag48 u_mag (.v(s0_val[gi]), .mag(mag_w[gi]));
-        end
-    endgenerate
+    always_comb begin
+        for (int i = 0; i < BLOCK; i++) mag_w[i] = mag_rq(s0_val[i], s0_rq_mode, s0_rq_mask);
+    end
 
     // max tree: one comparator level per pipeline stage
     always_comb begin
@@ -167,6 +186,7 @@ module collector_pipe64
             v0 <= 1'b0; v1 <= 1'b0; v2 <= 1'b0; v3 <= 1'b0; v4 <= 1'b0; v5 <= 1'b0;
             ovf_q <= 32'd0;
             s0_blk <= '0; s0_last <= 1'b0; s0_pe <= '0; s0_up <= 1'b0;
+            s0_rq_mode <= 2'd0; s0_rq_mask <= '0;
             s1_blk <= '0; s1_last <= 1'b0; s1_pe <= '0; s1_up <= 1'b0;
             s2_blk <= '0; s2_last <= 1'b0; s2_pe <= '0; s2_up <= 1'b0;
             s3_blk <= '0; s3_last <= 1'b0; s3_pe <= '0; s3_up <= 1'b0;
@@ -190,8 +210,10 @@ module collector_pipe64
                     s0_last <= (NBLK == 1);
                     s0_pe   <= p_exp;
                     s0_up   <= up;
+                    s0_rq_mode <= rq_mode;
+                    s0_rq_mask <= rq_mask;
                     for (int i = 0; i < BLOCK; i++)
-                        s0_val[i] <= rq_apply(in_data[i], rq_mode, rq_mask);
+                        s0_val[i] <= in_data[i];
                     act_pe      <= p_exp;
                     act_up      <= up;
                     act_rq_mode <= rq_mode;
@@ -213,8 +235,10 @@ module collector_pipe64
                 s0_last <= (cur_blk == 2'(NBLK - 1));
                 s0_pe   <= act_pe;
                 s0_up   <= act_up;
+                s0_rq_mode <= act_rq_mode;
+                s0_rq_mask <= act_rq_mask;
                 for (int i = 0; i < BLOCK; i++)
-                    s0_val[i] <= rq_apply(in_data[int'(cur_blk) * BLOCK + i], act_rq_mode, act_rq_mask);
+                    s0_val[i] <= in_data[int'(cur_blk) * BLOCK + i];
                 if (cur_blk == 2'(NBLK - 1)) begin
                     active  <= 1'b0;
                     cur_blk <= 2'd0;
@@ -231,7 +255,7 @@ module collector_pipe64
                 s1_blk <= s0_blk; s1_last <= s0_last; s1_pe <= s0_pe; s1_up <= s0_up;
                 for (int i = 0; i < BLOCK; i++) begin
                     s1_mag[i] <= mag_w[i];
-                    s1_sgn[i] <= s0_val[i][ACC_W-1];
+                    s1_sgn[i] <= sgn_rq(s0_val[i], s0_rq_mode, s0_rq_mask);
                 end
             end
 

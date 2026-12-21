@@ -38,12 +38,15 @@ module tb_collector_pipe64;
   scale_t sc_mem[0:MAXB-1];
   payload_t p_mem[0:MAXB-1][BLOCK];
   logic cl_mem[0:MAXB-1];
+  logic [1:0] rqm_mem[0:MAXB-1];
+  logic [ACC_W-1:0] rqk_mem[0:MAXB-1];
   int nblocks = 0;
   int blocks_per_row = 4;
   int checks = 0, errors = 0, out_rows = 0, out_blks = 0;
+  int blk_total = 0, rows_total = 0;
 
-  int fd, pe_i, u_i, cl_i;
-  logic [47:0] raw;
+  int fd, pe_i, u_i, cl_i, m_i;
+  logic [47:0] raw, msk_raw;
   logic [7:0] ws; logic [3:0] wc;
   string line;
 
@@ -99,6 +102,8 @@ module tb_collector_pipe64;
       pe_mem[nblocks] = 9'(pe_i);
       up_mem[nblocks] = u_i[0];
       cl_mem[nblocks] = cl_i[0];
+      rqm_mem[nblocks] = 2'd0;
+      rqk_mem[nblocks] = '0;
       nblocks++;
     end
     $fclose(fd);
@@ -130,7 +135,75 @@ module tb_collector_pipe64;
       errors++;
       $display("FAIL: overflow %0d", overflow);
     end
-    if (errors == 0) $display(" PASS: COLLECTOR_PIPE64, %0d rows, %0d blocks, %0d checks, 0 failures", out_rows, out_blks, checks);
+    blk_total = out_blks;
+    rows_total = out_rows;
+
+    // Phase 2: requantisation modes 1 and 2, and mode 0 with a nonzero mask.
+    // The fixture holds raw inputs and expected outputs computed by fixp_train.requant + fixp.payload_codes.
+    out_rows = 0; out_blks = 0; nblocks = 0;
+    fd = $fopen("tb/vec_collector_rq.txt", "r");
+    if (fd == 0) begin $display("FAIL: cannot open rq vector"); $fatal(1); end
+    while ($fscanf(fd, "%d", m_i) == 1 && nblocks < MAXB) begin
+      if ($fscanf(fd, "%h", msk_raw) != 1) break;
+      if ($fscanf(fd, "%d", pe_i) != 1) break;
+      if ($fscanf(fd, "%d", u_i) != 1) break;
+      for (int i = 0; i < BLOCK; i++) begin
+        if ($fscanf(fd, "%h", raw) != 1) begin $display("FAIL: short rq vector"); $fatal(1); end
+        val_mem[nblocks][i] = $signed(raw);
+      end
+      if ($fscanf(fd, "%h", ws) != 1) begin $display("FAIL: no rq scale"); $fatal(1); end
+      sc_mem[nblocks] = ws;
+      for (int i = 0; i < BLOCK; i++) begin
+        if ($fscanf(fd, "%h", wc) != 1) begin $display("FAIL: no rq code"); $fatal(1); end
+        p_mem[nblocks][i] = wc[3:0];
+      end
+      if ($fscanf(fd, "%d", cl_i) != 1) begin $display("FAIL: no rq clip"); $fatal(1); end
+      pe_mem[nblocks] = 9'(pe_i);
+      up_mem[nblocks] = u_i[0];
+      cl_mem[nblocks] = cl_i[0];
+      rqm_mem[nblocks] = 2'(m_i);
+      rqk_mem[nblocks] = ACC_W'(msk_raw);
+      nblocks++;
+    end
+    $fclose(fd);
+    if (nblocks != 32) begin $display("FAIL: rq blocks %0d", nblocks); $fatal(1); end
+
+    repeat (4) @(posedge clk);
+    for (int r = 0; r < nblocks / blocks_per_row; r++) begin
+      for (int b = 1; b < blocks_per_row; b++) begin
+        if (pe_mem[r*blocks_per_row + b] !== pe_mem[r*blocks_per_row] ||
+            up_mem[r*blocks_per_row + b] !== up_mem[r*blocks_per_row] ||
+            rqm_mem[r*blocks_per_row + b] !== rqm_mem[r*blocks_per_row] ||
+            rqk_mem[r*blocks_per_row + b] !== rqk_mem[r*blocks_per_row]) begin
+          $display("FAIL: rq row %0d is not uniform", r);
+          $fatal(1);
+        end
+      end
+      p_exp = pe_mem[r*blocks_per_row];
+      up = up_mem[r*blocks_per_row];
+      rq_mode = rqm_mem[r*blocks_per_row];
+      rq_mask = rqk_mem[r*blocks_per_row];
+      for (int b = 0; b < blocks_per_row; b++) begin
+        for (int k = 0; k < BLOCK; k++) in_data[b*BLOCK + k] = val_mem[r*blocks_per_row + b][k];
+      end
+      in_valid = 1'b1;
+      @(negedge clk);
+      in_valid = 1'b0;
+      repeat (3) @(negedge clk);
+    end
+    repeat (80) @(negedge clk);
+
+    if (out_blks != nblocks) begin
+      errors++;
+      $display("FAIL: rq output blocks %0d want %0d", out_blks, nblocks);
+    end
+    if (overflow != 0) begin
+      errors++;
+      $display("FAIL: rq overflow %0d", overflow);
+    end
+    blk_total += out_blks;
+    rows_total += out_rows;
+    if (errors == 0) $display(" PASS: COLLECTOR_PIPE64, %0d rows, %0d blocks, %0d checks, 0 failures", rows_total, blk_total, checks);
     else             $display("FAIL: COLLECTOR_PIPE64 %0d failures of %0d", errors, checks);
     $finish;
   end
