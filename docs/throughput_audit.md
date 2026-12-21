@@ -87,12 +87,16 @@ The combined wide streaming building blocks need 16,715 LUT before the read-out 
 |---|---:|---:|---:|---:|---|
 | Before DMA fold, requant move and direct drain (`int1`) | 64,949 | 65,516 | 131 | 0 | 8.422 ns / 18 levels |
 | After all three (`int2`) | 61,203 | 59,377 | 130.5 | 0 | 8.422 ns / 18 levels |
+| After folding requantisation into the magnitude/sign unit (`int3`) | 58,929 | 59,422 | 131 | 0 | 8.422 ns / 18 levels |
 
-The three changes removed 3,746 LUT and 6,139 FF. The device has 53,200 LUT, so the integrated
-wide design is still 8,003 LUT over the device before any optimizer rewrite. The board-proven
-bitstream before the wide path used 48,953 LUT and routed at +0.086 ns. The current design cannot be
-routed on the 7z020 without a further measured LUT reduction of about 11,000 LUT to stay below the
-50,400 LUT congestion point.
+The three changes removed 3,746 LUT and 6,139 FF. The requantisation fold removed a further 2,274 LUT
+(`int2` to `int3`) and kept the same worst path, 8.422 ns / 18 levels. The device has 53,200 LUT, so the
+integrated wide design is still 5,729 LUT over the device and 8,529 LUT over the 50,400 LUT congestion
+point before any optimizer rewrite. The board-proven bitstream before the wide path used 48,953 LUT and
+routed at +0.086 ns.
+
+`AreaOptimized_high` on `int2` measured 58,860 LUT, 59,358 FF, 131 BRAM, 0 DSP, but 10.427 ns / 17 levels.
+It did not close the gap or the timing, so the build does not use it.
 
 
 ## On-chip activation loop contract (2026-12-21)
