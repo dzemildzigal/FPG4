@@ -1,0 +1,76 @@
+# Throughput audit: the path to a DDR3-bound 64-lane engine
+
+**Rule.** The only backpressure allowed in the PL is the DDR3 path. Every internal stage must accept and
+produce data at or above the lane-array rate. A stall inside the PL is a fault to fix.
+
+## The DDR ceiling
+
+At 100 MHz the target is 2.1 GB/s, which is 21 bytes per clock. The three 64-bit HP ports give 2.4 GB/s
+raw peak. The lane data path is 64 lanes x 48 bits = 384 bytes per clock raw, 18.3 times the DDR ceiling.
+
+## Current bottlenecks, measured from the RTL and board runs
+
+| Stage | Current rate | Needed rate | Status |
+|---|---:|---:|---|
+| DDR weight loader, three HP ports | 1.738 GB/s (17.38 B/clk) | 2.1 GB/s (21 B/clk) | close, long bursts and outstanding requests next |
+| Lane array | 64 lanes, one block per clock | 64 lanes | matches |
+| Read-out arithmetic | 4 lanes/clock (groups of four) | 64 lanes/clock | **fault** |
+| Bias read for wide path | 4 values/clock, 16 clocks per vector | 64 values/clock | **fault** |
+| Streaming collector | 4 values/clock capture, 16 clocks per row | 64 values/clock capture | **fault** |
+| Block encoder | one block / 21 clocks (0.76 values/clock) | one block/clock = 16 values/clock average | **fault** |
+| Output stream | 4 values/clock through group FIFO | 64 values/clock capture | **fault** |
+| Softmax / backward | host-window and aux microcode | DDR streams | later phases |
+
+The block encoder is the worst current stage: one block takes 21 clocks, which is 16 values / 21 clocks =
+0.76 values per clock, or about 4.6 bytes/clock at 48 bits. That is four and a half times below DDR.
+
+## Build order
+
+1. **`enc_block_pipe`** - one fully feed-forward block encoder, one block every clock (16 values/clock,
+   96 bytes/clock raw at 48-bit values). This removes the encoder bottleneck for the worst wide layer
+   (K=64, four blocks per four-clock tile).
+2. **64-wide out_path** - 64 parallel bias-add, saturate and ReLU paths, registered once. Capture all 64
+   results in one clock.
+3. **64-wide collector** - ping-pong register banks capture all 64 results in one clock; feed four blocks
+   per tile to the encoder pipeline, one block per clock.
+4. **Wide bias cache** - load the current layer's 64 bias values into a register bank during the layer
+   run; the read-out reads all 64 biases in one clock. Never serialize bias reads per tile.
+5. **64-wide out_stream** - capture the full 64-lane result vector per address and send it over the
+   AXI4-Stream output path without the four-lane group FIFO.
+6. **Test every stage with a zero-wait source and sink**; record offered and accepted values per clock.
+   Any stage below line rate is a fault.
+7. **DDR burst masters** - keep AXI4-MM on every HP port, remove the Xilinx AXI DMA soft IP, use long
+   bursts and several outstanding requests with ping-pong BRAM FIFOs.
+8. **Compact optimizer and autonomous job controller** - finish the training path after the streaming
+   path is clean, then run the full wide MNIST proof.
+
+## Counter set for the board
+
+- `lane_active_cycles`: clocks the 64-lane array consumed a block.
+- `lane_wait_input_ddr`: clocks the lane array waited on an empty input FIFO.
+- `lane_wait_output_ddr`: clocks the lane array waited on a full output/tile FIFO.
+- `drain_wait_ddr`: clocks the drain/collector waited on the DDR write FIFO.
+- `enc_in_valid_cycles`: clocks the encoder received a block.
+- `enc_stall_internal`: clocks the encoder was idle while a block waited inside the PL.
+- Per HP port: bytes requested, bytes granted, bursts in flight, channel busy cycles.
+
+A memory-bandwidth-bound run shows DDR channels near their measured limit and lane wait cycles on the
+DDR boundary FIFOs. Any lane wait with an empty internal path and free DDR capacity is an internal
+bottleneck and fails the audit.
+
+## First measured building blocks (2026-12-21)
+
+| Block | Function | Gate result | OOC area (first run) |
+|---|---|---|---|
+| `enc_block_pipe` | one 16-value block per clock, both formats | UE6M2 2,304 checks; UE5M3 2,304 checks; 0 failures | 4,045 LUT, 4,650 FF, 0 DSP, 0 BRAM; 6.685 ns / 6 levels at the 8 ns gate |
+| `collector_pipe64` | 64-lane row capture, block split, pipelined max, encoder feed | 32 rows / 128 blocks at 4-clock row cadence, 2,304 checks | measured in the serial OOC batch |
+| `out_path64` | 64 parallel add/saturate/ReLU outputs, one row per clock | 32 rows at one per clock, 2,080 checks | 4,609 LUT, 6,227 FF, 0 DSP, 0 BRAM |
+| `bias_read64` | 4-bank bias store with 64-value parallel cache output | 192 checks, base switch reload proven | integration pending |
+
+The `enc_block_pipe` timing fix registers the scale code before `quant_shift`; the old single-clock path ran the whole
+`scale_snap` ladder plus the shift adder in one clock. The out_path64 cleanup removes the middle sum register and keeps
+the two-stage sum/activate pipeline.
+
+The combined wide streaming building blocks need roughly 9,000-11,000 LUT before the read-out store integration.
+That is more than the 4,247 LUT free in the board-proven bitstream. The next required area step is therefore removing
+the Xilinx AXI DMA IP block and the aux microcode optimizer from the wide path while adding the compact optimizer.

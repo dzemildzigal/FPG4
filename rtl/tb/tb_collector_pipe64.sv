@@ -1,0 +1,134 @@
+`timescale 1ns/1ps
+
+// tb_collector_pipe64: feed 64-value rows at the worst wide tile cadence (one row every four clocks),
+// check four encoded blocks per row in lane order against vec_enc_block.txt.
+module tb_collector_pipe64;
+  import fpg4_pkg::*;
+  localparam int LANES = 64;
+  localparam int BLOCK = 16;
+  localparam int MAXB = 256;
+  localparam int MAXROW = 64;
+
+  logic clk = 1'b0;
+  always #5 clk = ~clk;
+
+  logic clr = 1'b1;
+  logic in_valid = 1'b0;
+  logic signed [ACC_W-1:0] in_data[LANES];
+  logic signed [8:0] p_exp = '0;
+  logic up = 1'b0;
+  logic out_valid;
+  logic [1:0] out_block;
+  payload_t out_p[BLOCK];
+  scale_t out_scale;
+  logic out_clip;
+  logic [31:0] overflow;
+
+  collector_pipe64 #(.FMT(SCALE_UE6M2), .LANES(LANES), .BLOCK(BLOCK)) dut (
+    .clk(clk), .clr(clr), .in_valid(in_valid), .in_data(in_data), .p_exp(p_exp), .up(up),
+    .out_valid(out_valid), .out_block(out_block), .out_p(out_p), .out_scale(out_scale),
+    .out_clip(out_clip), .overflow(overflow));
+
+  logic signed [ACC_W-1:0] val_mem[0:MAXB-1][BLOCK];
+  logic signed [8:0] pe_mem[0:MAXB-1];
+  logic up_mem[0:MAXB-1];
+  scale_t sc_mem[0:MAXB-1];
+  payload_t p_mem[0:MAXB-1][BLOCK];
+  logic cl_mem[0:MAXB-1];
+  int nblocks = 0;
+  int blocks_per_row = 4;
+  int checks = 0, errors = 0, out_rows = 0, out_blks = 0;
+
+  int fd, pe_i, u_i, cl_i;
+  logic [47:0] raw;
+  logic [7:0] ws; logic [3:0] wc;
+  string line;
+
+  // output checker: each output block index maps to the global block number row*4 + block
+  always @(posedge clk) begin
+    if (!clr && out_valid) begin
+      int base;
+      base = out_rows * blocks_per_row + int'(out_block);
+      if (base >= nblocks) begin
+        errors++;
+        $display("FAIL: extra output block %0d", base);
+      end else begin
+        checks++;
+        if (out_scale !== sc_mem[base]) begin
+          errors++;
+          if (errors < 20) $display("FAIL: block %0d scale got %0h want %0h", base, out_scale, sc_mem[base]);
+        end
+        checks++;
+        if (out_clip !== cl_mem[base]) begin
+          errors++;
+          if (errors < 20) $display("FAIL: block %0d clip got %0b want %0b", base, out_clip, cl_mem[base]);
+        end
+        for (int k = 0; k < BLOCK; k++) begin
+          checks++;
+          if (out_p[k] !== p_mem[base][k]) begin
+            errors++;
+            if (errors < 20) $display("FAIL: block %0d code %0d got %0h want %0h", base, k, out_p[k], p_mem[base][k]);
+          end
+        end
+        out_blks++;
+        if (out_block == 2'(blocks_per_row - 1)) out_rows++;
+      end
+    end
+  end
+
+  initial begin
+    for (int k = 0; k < LANES; k++) in_data[k] = '0;
+    fd = $fopen("tb/vec_enc_block.txt", "r");
+    if (fd == 0) begin $display("FAIL: cannot open vector"); $fatal(1); end
+    while ($fscanf(fd, "%d", pe_i) == 1 && nblocks < MAXB) begin
+      if ($fscanf(fd, "%d", u_i) != 1) break;
+      for (int i = 0; i < BLOCK; i++) begin
+        if ($fscanf(fd, "%h", raw) != 1) begin $display("FAIL: short vector"); $fatal(1); end
+        val_mem[nblocks][i] = $signed(raw);
+      end
+      if ($fscanf(fd, "%h", ws) != 1) begin $display("FAIL: no scale"); $fatal(1); end
+      sc_mem[nblocks] = ws;
+      for (int i = 0; i < BLOCK; i++) begin
+        if ($fscanf(fd, "%h", wc) != 1) begin $display("FAIL: no code"); $fatal(1); end
+        p_mem[nblocks][i] = wc[3:0];
+      end
+      if ($fscanf(fd, "%d", cl_i) != 1) begin $display("FAIL: no clip"); $fatal(1); end
+      pe_mem[nblocks] = 9'(pe_i);
+      up_mem[nblocks] = u_i[0];
+      cl_mem[nblocks] = cl_i[0];
+      nblocks++;
+    end
+    $fclose(fd);
+    if (nblocks != 128) begin $display("FAIL: blocks %0d", nblocks); $fatal(1); end
+
+    repeat (4) @(posedge clk);
+    @(negedge clk);
+    clr = 1'b0;
+
+    // 32 rows of 64 values = 128 blocks. One row every four clocks (worst wide tile cadence).
+    for (int r = 0; r < nblocks / blocks_per_row; r++) begin
+      p_exp = pe_mem[r*blocks_per_row];
+      up = up_mem[r*blocks_per_row];
+      for (int b = 0; b < blocks_per_row; b++) begin
+        for (int k = 0; k < BLOCK; k++) in_data[b*BLOCK + k] = val_mem[r*blocks_per_row + b][k];
+      end
+      in_valid = 1'b1;
+      @(negedge clk);
+      in_valid = 1'b0;
+      repeat (3) @(negedge clk);
+    end
+    repeat (80) @(negedge clk);
+
+    if (out_blks != nblocks) begin
+      errors++;
+      $display("FAIL: output blocks %0d want %0d", out_blks, nblocks);
+    end
+    if (overflow != 0) begin
+      errors++;
+      $display("FAIL: overflow %0d", overflow);
+    end
+    if (errors == 0) $display(" PASS: COLLECTOR_PIPE64, %0d rows, %0d blocks, %0d checks, 0 failures", out_rows, out_blks, checks);
+    else             $display("FAIL: COLLECTOR_PIPE64 %0d failures of %0d", errors, checks);
+    $finish;
+  end
+endmodule
