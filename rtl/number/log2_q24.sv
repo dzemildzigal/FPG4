@@ -13,24 +13,24 @@
 // `exp2_rom` decreases and its difference is signed and negative. Two tables, two directions, and a block that shared
 // one interpolator between them would be wrong in exactly one of them.
 //
-// SIX STAGES, AND EVERY ONE OF THEM CAME FROM A MEASUREMENT. The first version was combinational from `x` to `y` and
+// SEVEN STAGES, AND EVERY ONE OF THEM CAME FROM A MEASUREMENT. The first version was combinational from `x` to `y` and
 // the out of context synthesis reported 39.1 ns. Each stage below removed a measured fault of the one before it:
 //
 //   1  the cascade     | was built from sixty four bit comparators: 26 carry chains in one path
 //   2  coarse shift    | the variable mantissa shift was split into a multiple-of-four stage
 //   3  fine shift/idx  | a 0..3 shift feeds the table index and interpolation weight
 //   4  the table read  | fed the interpolation straight out of the block memory: 13.4 ns with 13 carry chains
-//   5  the multiply    | twenty five by eight in one clock did not fit; here it is two halves of four bits
-//   6  join and answer | the product join and the two thirty two bit adds share the last clock
+//   5  partial product | each 17 by 4 multiply is split into two 17 by 2 multiplies
+//   6  combine halves  | the two 17 by 2 products join into the 21 bit p_lo and p_hi values
+//   7  join and answer | the product join and the two thirty two bit adds share the last clock
 //
 // A LOGARITHM THAT DOES NOT FIT A CLOCK DOES NOT NEED TO. The loss is a reported number: it never enters `dz` and no
-// gradient waits for it. Six clocks of latency for two logarithms cost eleven clocks in a row of ninety nine, against
-// an engine that spends a hundred and ninety nine clocks on an image.
+// gradient waits for it. Seven clocks of latency for two logarithms cost twelve clocks in the loss stage.
 
 module log2_q24 (
     input  logic        clk,
     input  logic [63:0] x,       // strictly positive
-    output logic [31:0] y        // log2(x) in Q24, six clocks after `x`
+    output logic [31:0] y        // log2(x) in Q24, seven clocks after `x`
 );
 
     // ------------------------------------------------------------------ stage one: the top bit
@@ -74,7 +74,7 @@ module log2_q24 (
     // ------------------------------------------------------------------ stage two: the mantissa, split in two
     // The variable shift was the worst path (7.101 ns): b_q fed a six-bit barrel shift and the
     // ROM address. This version splits the shift into a multiple-of-four stage and a 0..3
-    // stage, and merges the product join with the final answer so the latency stays six clocks.
+    // stage; the multiply uses two pipeline stages, so the latency is seven clocks.
     logic        left_c;
     logic [5:0]  mag_c;
     logic [63:0] x_mid_c;
@@ -133,7 +133,7 @@ module log2_q24 (
         b_r   <= b_mid_q;
     end
 
-    // ------------------------------------------------------------------ stage three: the table read
+    // ------------------------------------------------------------------ stage four: the table read
     logic [41:0] pair_w;
     logic [16:0] diff_w;
     logic [24:0] t0_w;
@@ -153,18 +153,30 @@ module log2_q24 (
         b_r2   <= b_r;
     end
 
-    // ------------------------------------------------------------------ stage four: the multiply, in halves
-    // TWENTY FIVE BY EIGHT IN ONE CLOCK WAS 11.272 ns ON ITS OWN, with eleven carry chains in the path. Two four bit
-    // halves are about half the depth each and they run in parallel, so this stage is one four bit multiply.
-    logic [20:0] p_lo, p_hi;
+    // ------------------------------------------------------------------ stage five: partial products
+    // TWENTY FIVE BY EIGHT IN ONE CLOCK WAS 11.272 ns ON ITS OWN. Two four bit halves reduced that stage to
+    // 4.300 ns at the 8.000 ns probe, and the 17 by 4 multiply still missed 4.000 ns by 0.300 ns. Each 17 by 4
+    // multiply now runs as two 17 by 2 partial products; the next stage joins the two partial products.
+    logic [18:0] pl_lo, pl_hi, ph_lo, ph_hi;
     logic [31:0] base_r;
     always_ff @(posedge clk) begin
-        p_lo   <= diff_r * w_r2[3:0];
-        p_hi   <= diff_r * w_r2[7:4];
+        pl_lo  <= diff_r * w_r2[1:0];
+        pl_hi  <= diff_r * w_r2[3:2];
+        ph_lo  <= diff_r * w_r2[5:4];
+        ph_hi  <= diff_r * w_r2[7:6];
         base_r <= (32'(b_r2) << 24) + 32'({7'd0, t0_r});
     end
 
-    // ------------------------------------------------------------------ stage six: join the halves and answer
+    // ------------------------------------------------------------------ stage six: join each pair
+    logic [20:0] p_lo, p_hi;
+    logic [31:0] base_r2;
+    always_ff @(posedge clk) begin
+        p_lo    <= {2'b0, pl_lo} + {2'b0, pl_hi, 2'b0};
+        p_hi    <= {2'b0, ph_lo} + {2'b0, ph_hi, 2'b0};
+        base_r2 <= base_r;
+    end
+
+    // ------------------------------------------------------------------ stage seven: join the halves and answer
     // The joined product is (p_lo + (p_hi << 4)) >> 8. Split out the low byte carry and add
     // the three remaining operands with one carry-save level and one 32-bit adder, so the
     // path has one carry chain and not two.
@@ -174,7 +186,7 @@ module log2_q24 (
     always_comb begin
         lo4_sum = {1'b0, p_lo[7:4]} + {1'b0, p_hi[3:0]};
         lo_carry = lo4_sum[4];
-        csa_x = base_r;
+        csa_x = base_r2;
         csa_y = {19'd0, p_lo[20:8]};
         csa_z = {15'd0, p_hi[20:4]};
         csa_s = csa_x ^ csa_y ^ csa_z;

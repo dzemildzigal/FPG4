@@ -274,8 +274,8 @@ module opt_iter
     logic [31:0]        lg_y;
     (* ram_style = "distributed" *) logic [31:0] lg_mem [0:N-1];
     logic [4:0]         lg_idx_q;
-    logic [5:0]         lg_pv;
-    logic [3:0]         lg_pi[0:5];
+    logic [6:0]         lg_pv;
+    logic [3:0]         lg_pi[0:6];
     log2_q24 u_log (.clk(clk), .x(lg_x), .y(lg_y));
 
     logic signed [8:0] dec_sh_w, dec_sh_new;
@@ -537,19 +537,19 @@ module opt_iter
                 end
                 S_LG_INIT: begin
                     lg_idx_q <= 5'd0;
-                    lg_pv <= 6'd0;
+                    lg_pv <= 7'd0;
                     st <= S_LG_RUN;
                 end
                 S_LG_RUN: begin
-                    for (int k = 5; k > 0; k--) begin
+                    for (int k = 6; k > 0; k--) begin
                         lg_pv[k] <= lg_pv[k-1];
                         lg_pi[k] <= lg_pi[k-1];
                     end
                     lg_pv[0] <= (lg_idx_q < 5'(N));
                     lg_pi[0] <= lg_idx_q[3:0];
                     if (lg_idx_q < 5'(N)) lg_idx_q <= lg_idx_q + 5'd1;
-                    if (lg_pv[5]) lg_mem[lg_pi[5]] <= lg_y;
-                    if ((lg_idx_q == 5'(N)) && (lg_pv == 6'd0)) st <= S_A_INIT;
+                    if (lg_pv[6]) lg_mem[lg_pi[6]] <= lg_y;
+                    if ((lg_idx_q == 5'(N)) && (lg_pv == 7'd0)) st <= S_A_INIT;
                 end
 
                 // ================================================================ adam_delta

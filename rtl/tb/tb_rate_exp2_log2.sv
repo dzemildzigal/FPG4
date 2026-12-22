@@ -1,6 +1,6 @@
 `timescale 1ns/1ps
 // tb_rate_exp2_log2: continuous 250 MHz stream measurements for the scalar nonlinear helpers.
-// log2_q24 takes one 64-bit input every clock and returns a 32-bit answer six clocks later.
+// log2_q24 takes one 64-bit input every clock and returns a 32-bit answer seven clocks later.
 // exp2_neg_pipe takes one 32-bit key every clock and returns a 31-bit mantissa ten clocks later.
 // Both pipelines run 10000 consecutive beats with zero gaps.
 
@@ -23,14 +23,14 @@ module tb_rate_exp2_log2;
 
     logic lvalid_in = 1'b0;
     logic evalid_in = 1'b0;
-    logic [5:0] lv;
+    logic [6:0] lv;
     logic [9:0] ev;
     always_ff @(posedge clk) begin
         if (clr) begin
-            lv <= 6'd0;
+            lv <= 7'd0;
             ev <= 10'd0;
         end else begin
-            lv <= {lv[4:0], lvalid_in};
+            lv <= {lv[5:0], lvalid_in};
             ev <= {ev[8:0], evalid_in};
         end
     end
@@ -49,7 +49,7 @@ module tb_rate_exp2_log2;
 
     always @(negedge clk) begin
         if (!clr) begin
-            if (lv[5]) begin
+            if (lv[6]) begin
                 if (lbeats == 0) lfirst = cyc;
                 llast = cyc;
                 lbeats = lbeats + 1;

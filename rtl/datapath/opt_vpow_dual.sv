@@ -7,11 +7,11 @@
 // units in parallel. Both outputs match two opt_vpow instances with sign 0 and sign 1 exactly.
 //
 // Pipeline (fixed latency, one request every clock):
-//   0..5   log2_q24 stages
-//   6      register the Q24 logarithm plus exponent
-//   7a     register the two signed half-power logarithms
-//   7b     register the two exp2 keys and result exponents
-//   8..18  two exp2_neg_pipe paths (ten clocks each)
+//   log2_q24           seven clocks
+//   Q24 log + exp       one clock
+//   half-power log      one clock
+//   exp2 key + re       one clock
+//   exp2_neg_pipe       ten clocks
 // The result exponent, tag, and valid flag shift beside the two exponential paths.
 
 module opt_vpow_dual
@@ -31,7 +31,7 @@ module opt_vpow_dual
     output logic [3:0]               out_tag
 );
 
-    localparam int unsigned LOG_LAT = 6;
+    localparam int unsigned LOG_LAT = 7;
     localparam int unsigned EXP_LAT = 10;
 
     logic [63:0] x;
@@ -63,7 +63,7 @@ module opt_vpow_dual
         end
     end
 
-    // ------------------------------------------------------------------ stage 6: Q24 logarithm plus exponent
+    // ------------------------------------------------------------------ register the Q24 logarithm plus exponent
     logic signed [39:0] L24_c;
     always_comb begin
         L24_c = 40'(L0) + (40'(ve_d[LOG_LAT-1]) <<< 24);
