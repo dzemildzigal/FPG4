@@ -88,6 +88,9 @@ module weight_axi_rd
     assign beat_last  = beat_valid && ((recv_q + 32'd1) == total_q);
     assign m_axi_rready = active_q && beat_ready;
 
+    wire ar_hs = arvalid_q && m_axi_arready;
+    wire rl_hs = m_axi_rvalid && m_axi_rready && m_axi_rlast;
+
     assign busy   = active_q;
     assign done   = done_q;
     assign beats  = recv_q;
@@ -146,7 +149,6 @@ module weight_axi_rd
                 if (arvalid_q) begin
                     if (m_axi_arready) begin
                         arvalid_q    <= 1'b0;
-                        out_q        <= out_q + OW'(1);
                         bursts_q     <= bursts_q + 32'd1;
                         issue_left_q <= issue_left_q - (16'(arlen_q) + 16'd1);
                         // L = arlen + 1; byte step = L << 3, no multiply.
@@ -162,18 +164,23 @@ module weight_axi_rd
                 if (m_axi_rvalid && m_axi_rready) begin
                     recv_q <= recv_q + 32'd1;
                     if (m_axi_rresp != 2'b00) err_q <= 1'b1;
-                    if (m_axi_rlast) begin
-                        if (out_q != '0) out_q <= out_q - OW'(1);
-                        // The last response of the last burst closes the transfer. This does not
-                        // depend on the diagnostic recv/total counters, so synthesis drops them when
-                        // beats and beat_last are unconnected.
-                        if ((out_q == OW'(1)) && (issue_left_q == 16'd0) && !arvalid_q) begin
-                            active_q  <= 1'b0;
-                            done_q    <= 1'b1;
-                            arvalid_q <= 1'b0;
-                        end
+                    // The last response of the last burst closes the transfer. This does not
+                    // depend on the diagnostic recv/total counters, so synthesis drops them when
+                    // beats and beat_last are unconnected.
+                    if (m_axi_rlast && (out_q == OW'(1)) && (issue_left_q == 16'd0) && !arvalid_q) begin
+                        active_q  <= 1'b0;
+                        done_q    <= 1'b1;
+                        arvalid_q <= 1'b0;
                     end
                 end
+
+                // Outstanding burst count. An AR handshake and an R last beat can occur on
+                // the same clock. Handle both together so neither update hides the other.
+                case ({ar_hs, rl_hs})
+                    2'b10: out_q <= out_q + OW'(1);
+                    2'b01: out_q <= out_q - OW'(1);
+                    default: ;
+                endcase
             end
         end
     end

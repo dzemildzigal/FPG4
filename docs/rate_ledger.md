@@ -49,6 +49,14 @@ The current `tile_reencode` walks one scalar value per clock inside a serial sta
 
 `exp2_neg_pipe` passes **10,000 exact-match checks** against the combinational `exp2_neg`. OOC at the 8.000 ns probe: **470 LUT, 720 FF, 0 DSP, 2 BRAM, 4.959 ns / 9 levels**. The worst path is now the 33-bit subtract `t1 - t0` (8 CARRY4 cells). It meets 8.000 ns and misses 4.000 ns by 0.959 ns; the measured fix is to split that subtract into low-16 and high-17 halves with a registered borrow.
 
+`stream_top` integration passes `tb_stream_top` with **207 checks** and zero bubbles on every active physical port in three phases:
+
+- Full engine weight load: 255 tiles, weight readers 0, 1 and 2 on HP3, HP0 and HP1. Each port transfers **1530 beats, span 1530, bubbles 0**.
+- Record read pair: 256 records, channel 0 on HP2 and channel 1 on HP3. Each port transfers **4096 beats, span 4096, bubbles 0**.
+- All four ports together: record pair (4096 beats per channel), DMA activation read (64 beats) and a 4-tile weight load (24 beats per weight port). Per-port beats/spans are HP0 88, HP1 24, HP2 4096, HP3 4120, all with **bubbles 0**; all four ports overlap for 24 clocks.
+
+The wrapper test found and fixed one fault in `weight_axi_rd`: an AR handshake and an R-last beat can occur on the same clock. Two separate assignments to `out_q` hid one update, so the reader closed early at the first burst boundary under zero-wait memory. One combined case update now counts both events.
+
 ## Components with no rate bench yet
 
 These components need a Phase 1 bench and a ledger row:
@@ -59,5 +67,6 @@ These components need a Phase 1 bench and a ledger row:
 - `opt_shift_fast`, `opt_bitlen_fast`, `opt_mul_low4`, `opt_compact`.
 - `lane_feeder`.
 - `out_stream` block path and request overlap (the new `out_stream512` passes; integration into the top is pending).
+- `axis_block_asm` beat input: a 4096-beat DMA stream through the module showed 1,575 input stall cycles because a 17-byte block boundary that falls inside an 8-byte beat forces a beat bubble. Add a continuous-beat rate test and remove the bubble with an extra beat slot.
 
 Each bench uses the continuous source and sink rule from `docs/general_engine.md` and prints one `RATE` line.
