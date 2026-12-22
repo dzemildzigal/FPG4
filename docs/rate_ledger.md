@@ -23,7 +23,8 @@ A component passes the **general engine floor** when its internal stream reaches
 | `tile_reencode` forward tile codec | 72 bit | 9.000 B/clk | 0.240 | 0.060 | **FAIL**: 16 beats, span 601, gaps 585, stalls 270 | **FAIL** | `tb_rate_codec` |
 | `opt_vpow` request stream | 56 bit | 7.000 B/clk | 7.000 | 1.750 | PASS: 10000 beats, span 10000, gaps 0, fixed latency 8 clocks | **FAIL** | `tb_rate_vpow` |
 | `out_path64` block stream | 784 bit | 98.000 B/clk | 98.000 | 24.500 | PASS: 1024 beats, span 1024, gaps 0, one row every 4 clocks, fixed latency 2 clocks | PASS | `tb_rate_out_path64` |
-| `collector_pipe64` block stream | 73 bit | 9.125 B/clk | 9.125 | 2.281 | PASS: 1024 blocks, span 1024, gaps 0, block order exact, fixed latency 16 clocks | **FAIL** | `tb_rate_collector64` |
+| `collector_pipe64` block stream | 73 bit | 9.125 B/clk | 9.125 | 2.281 | PASS: 1024 blocks, span 1024, gaps 0, block order exact, fixed latency 24 clocks | **FAIL** | `tb_rate_collector64` |
+| `collector_row64` four-block row stream (new) | 512 bit output | 64.000 B/clk | 64.000 | 16.000 | PASS: 10000 beats, span 10000, gaps 0, stalls 0, four 16-value blocks match references, fixed latency 24 clocks | **PASS** | `tb_rate_collector_row` |
 | `out_stream` 64-bit stream | 64 bit | 8.000 B/clk | 6.741 | 1.685 | **FAIL**: 8192 beats, span 9722, gaps 1530, internal stalls 0 | **FAIL** | `tb_rate_out_stream` |
 | `out_stream512` wide stream (new) | 512 bit | 64.000 B/clk | 64.000 | 16.000 | PASS: 1024 beats, span 1024, gaps 0, data and final marker exact, stalls 0; integrated in `engine_top_s2` for LANES=64 | PASS | `tb_rate_out_stream512`, `tb_stream_model_l64_s2` |
 | `out_stream_wide` 64-bit result port | 64 bit | 8.000 B/clk | 8.000 input-span | 2.000 | PASS: 2048 beats, span 2048, gaps 0, lane order exact, final marker once | DDR port boundary | `tb_out_stream_wide` |
@@ -37,6 +38,17 @@ A component passes the **general engine floor** when its internal stream reaches
 | `dma_fold_core` result writer (integrated HP1) | 64 bit | 8.000 B/clk | 8.000 | 2.000 | PASS: 1024 beats, span 1024, bubbles 0 in `stream_top` write phase; `tb_dma_fold` 926 checks | DDR port boundary | `tb_dma_fold`, `tb_stream_top` |
 | `log2_q24` scalar logarithm | 32 bit output | 4.000 B/clk | 4.000 | 1.000 | PASS line rate: 10000 beats, span 10000, gaps 0, fixed latency 7 clocks | **FAIL** floor | `tb_rate_exp2_log2`, `tb_log2` |
 | `exp2_neg_pipe` scalar exponential | 31 bit output | 3.875 B/clk | 3.875 | 0.969 | PASS line rate: 10000 beats, span 10000, gaps 0, exact match, fixed latency 10 clocks | **FAIL** floor | `tb_rate_exp2_log2`, `tb_exp2_neg_pipe` |
+
+`collector_row64` runs four `collector_pipe64` instances in parallel, one per 16-value block of a 64-lane row, and emits one 512-bit row vector every clock. Bits 0..291 hold four 73-bit block records: payload codes [63:0], scale [71:64], clip [72] at bit `b*73` for block `b`; bits 292..511 are zero. Measured: **10,000 beats, span 10,000, gaps 0, stalls 0, 64.000 B/clk = 16.000 GB/s at 250 MHz**, fixed latency **24 clocks** (`tb_rate_collector_row`). The row vector meets the 512-bit plan row and the 10 GB/s general floor.
+
+The encoder path was retimed across several OOC syntheses of `collector_row64`:
+
+- baseline `crow`: **18,236 LUT, 41,289 FF, 0 DSP, 0 BRAM, 6.427 ns / 6 levels**. The critical path was the shift-control net fanning out to sixteen quantisers.
+- `sft_rep` (`keep`) and `max_fanout` experiments failed to improve the path (`crow2` 6.427 ns / 6 levels, `crow3` 6.875 ns / 8 levels) and were reverted.
+- `norm_window` replaced the six-stage 2:1 barrel shift with three 2-bit 4-way stages, and the left shift with two 4-way stages (`crow5` 16,679 LUT). Splitting `scale_snap` stage two moved the path to payload quantiser (`crow6` 6.135 ns / 5 levels) and then to encoder stage B (`crow10` 5.174 ns / 4 levels).
+- `scale_snap` gained an input register and moved the zero-block detect onto the registered amax (`crow13` 4.758 ns / 4 levels).
+- `norm_window` gained `PIPE = 2` for `payload_quant` (registering the second right-shift stage and the first left-shift stage) and `PIPE = 1` for `scale_snap`; encoder stage B split into scale register, raw shift register, and clamp/decode register.
+- final **`crow14`**: **22,043 LUT, 49,478 FF, 0 DSP, 0 BRAM, 3.749 ns / 3 levels**, which meets the 4.000 ns probe with **0.251 ns** margin. Latency grew from 15 to 24 clocks; the rate stayed at **one row per clock = 16.000 GB/s** with zero gaps and zero stalls.
 
 `tile_reencode` baseline from `tb_rate_codec` at 250 MHz:
 

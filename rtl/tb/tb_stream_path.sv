@@ -196,7 +196,8 @@ module tb_stream_path;
         while (!seq_done) @(posedge clk);
         repeat (2) @(posedge clk);
         chk(seq_fires == 8'(8 * MC * KB), $sformatf("fires %0d", seq_fires));
-        chk(busy_cycles == 8 * MC * KB + 7, $sformatf("clocks %0d, want %0d", busy_cycles, 8 * MC * KB + 7));
+        // One start clock, one block-fill clock, seven lane-marker clocks and one done clock.
+        chk(busy_cycles == 8 * MC * KB + 8, $sformatf("clocks %0d, want %0d", busy_cycles, 8 * MC * KB + 8));
 
         // Read every accumulator word and compare against the MAG formula.
         for (int m = 0; m < MC; m++) begin

@@ -196,7 +196,7 @@ module tb_stream_lanes16;
         while (!seq_done) @(posedge clk);
         repeat (2) @(posedge clk);
         chk(seq_fires == 8'((NC / LANES) * MC * KB), $sformatf("fires %0d", seq_fires));
-        chk(busy_cycles == (NC / LANES) * MC * KB + 7, $sformatf("clocks %0d, want %0d", busy_cycles, (NC / LANES) * MC * KB + 7));
+        chk(busy_cycles == (NC / LANES) * MC * KB + 8, $sformatf("clocks %0d, want %0d", busy_cycles, (NC / LANES) * MC * KB + 8));
 
         // Read every accumulator word and compare against the MAG formula.
         for (int m = 0; m < MC; m++) begin

@@ -7,13 +7,13 @@
 // finishes (the worst wide layer takes four clocks per tile), so the streaming path needs a block every clock.
 //
 // This block is a pure feed-forward pipeline:
-//   stage A  scale_snap, three clocks (it already accepts one block every clock)
-//   stage B  quant_shift registered once, alongside the sixteen magnitudes and signs
-//   stage C  sixteen payload_quant units in parallel, four clocks
+//   stage A  scale_snap, eight clocks (it already accepts one block every clock)
+//   stage B  scale register, raw shift register, clamp and decode register, three clocks
+//   stage C  sixteen payload_quant units in parallel, six clocks
 //
 // The inputs and outputs are the same contract as `enc_block` for STOCH=0: the caller already supplies
 // amax (the maximum magnitude of the block). There is no backpressure: `in_valid` may be high every clock.
-// The output order is the input order. Latency is nine clocks; throughput is one block per clock.
+// The output order is the input order. Latency is seventeen clocks; throughput is one block per clock.
 `timescale 1ns/1ps
 
 module enc_block_pipe
@@ -37,7 +37,7 @@ module enc_block_pipe
 );
 
     // ------------------------------------------------------------------ stage A: scale snap and delay the block
-    localparam int unsigned SNAP_LAT = 3;
+    localparam int unsigned SNAP_LAT = 8;
     scale_t              snap_code;
     logic                snap_valid;
 
@@ -82,19 +82,37 @@ module enc_block_pipe
         end
     end
 
-    // ------------------------------------------------------------------ stage B: scale register, then shared shift
-    // Two clocks, not one. `scale_snap` presents its code combinationally after its last register, so feeding
-    // that code through `quant_shift` into `sft_q` in the same clock put the whole scale ladder plus the shift
-    // adder on one path (measured 10.323 ns at the 8 ns gate). Register the code first, then compute the shift.
-    logic                    valid_s1;
-    scale_t                  scale_s1;
+    // ------------------------------------------------------------------ stage B: scale register, raw shift, decode
+    // Three clocks: register the scale code, then form the raw 12-bit shift and register it,
+    // then clamp to seven bits and register the decode controls. Spreading the two carry chains
+    // and the decode keeps the whole path under one 4 ns clock.
+    localparam int unsigned QM   = (FMT == SCALE_UE6M2) ? 2 : 3;
+    localparam int signed   QSH0 = (FMT == SCALE_UE6M2) ? 33 : 18;
+
+    logic                    valid_s1, valid_s2;
+    scale_t                  scale_s1, scale_s2;
     logic signed [8:0]       pe_s1;
     logic signed [ACC_W-1:0] v_s1[LANES];
     logic                    vs_s1[LANES];
+    logic signed [ACC_W-1:0] v_s2[LANES];
+    logic                    vs_s2[LANES];
 
-    logic signed [6:0]       sft_c;
-    quant_shift #(.FMT(FMT)) u_qsh (
-        .p_exp(pe_s1), .code(scale_s1), .sft(sft_c));
+    logic signed [11:0] sh_raw_c;
+    assign sh_raw_c = signed'({6'd0, (12'(scale_s1) >> QM)}) + signed'(QSH0 - pe_s1);
+
+    logic signed [11:0] sh_raw_q;
+    logic signed [6:0]  sft_c;
+    assign sft_c = (sh_raw_q > 12'sd63) ? 7'sd63 : (sh_raw_q < -12'sd63) ? -7'sd63 : 7'(sh_raw_q);
+
+    logic       nw_left_c, nw_big_c;
+    logic [5:0] nw_d_c, nw_dl_c;
+    assign nw_left_c = sft_c[6];
+    assign nw_d_c    = nw_left_c ? 6'd0 : sft_c[5:0];
+    assign nw_dl_c   = 6'(-sft_c);
+    assign nw_big_c  = |nw_dl_c[5:4];
+
+    logic       nw_left, nw_big;
+    logic [5:0] nw_d, nw_dl;
 
     logic                    valid_q;
     logic signed [6:0]       sft_q;
@@ -107,12 +125,20 @@ module enc_block_pipe
             valid_s1 <= 1'b0;
             scale_s1 <= '0;
             pe_s1    <= '0;
+            valid_s2 <= 1'b0;
+            sh_raw_q <= '0;
+            scale_s2 <= '0;
             valid_q  <= 1'b0;
             sft_q    <= '0;
+            nw_left  <= 1'b0;
+            nw_d     <= '0;
+            nw_dl    <= '0;
+            nw_big   <= 1'b0;
             scale_q  <= '0;
             for (int k = 0; k < LANES; k++) begin
                 v_s1[k] <= '0; vs_s1[k] <= 1'b0;
-                v_q[k]  <= '0; vs_q[k] <= 1'b0;
+                v_s2[k] <= '0; vs_s2[k] <= 1'b0;
+                v_q[k]  <= '0; vs_q[k]  <= 1'b0;
             end
         end else begin
             valid_s1 <= snap_valid;
@@ -125,13 +151,27 @@ module enc_block_pipe
                 end
             end
 
-            valid_q <= valid_s1;
+            valid_s2 <= valid_s1;
             if (valid_s1) begin
-                sft_q   <= sft_c;
-                scale_q <= scale_s1;
+                sh_raw_q <= sh_raw_c;
+                scale_s2 <= scale_s1;
                 for (int k = 0; k < LANES; k++) begin
-                    v_q[k]  <= v_s1[k];
-                    vs_q[k] <= vs_s1[k];
+                    v_s2[k]  <= v_s1[k];
+                    vs_s2[k] <= vs_s1[k];
+                end
+            end
+
+            valid_q <= valid_s2;
+            if (valid_s2) begin
+                sft_q   <= sft_c;
+                nw_left <= nw_left_c;
+                nw_d    <= nw_d_c;
+                nw_dl   <= nw_dl_c;
+                nw_big  <= nw_big_c;
+                scale_q <= scale_s2;
+                for (int k = 0; k < LANES; k++) begin
+                    v_q[k]  <= v_s2[k];
+                    vs_q[k] <= vs_s2[k];
                 end
             end
         end
@@ -157,21 +197,19 @@ module enc_block_pipe
     assign tb14 = (WW'(thr_n) << 4) - (WW'(thr_n) << 1);
     assign tb20 = (WW'(thr_n) << 4) + (WW'(thr_n) << 2);
     assign tb24 = (WW'(thr_n) << 4) + (WW'(thr_n) << 3);
-    logic [8*WW-1:0] thr_q;
+    logic [8*WW-1:0] thr_q, thr_qd, thr_qdd;
     always_ff @(posedge clk) begin
-        if (clr) thr_q <= '0;
-        else if (valid_q) thr_q <= {tb24, tb20, tb14, tb10, tb7, tb5, tb3, tb1};
+        if (clr) begin
+            thr_q   <= '0;
+            thr_qd  <= '0;
+            thr_qdd <= '0;
+        end else begin
+            if (valid_q) thr_q <= {tb24, tb20, tb14, tb10, tb7, tb5, tb3, tb1};
+            thr_qd  <= thr_q;
+            thr_qdd <= thr_qd;
+        end
     end
 
-    // The shift controls are the same for all sixteen quantisers. Decode them once here and
-    // pass them to the quantisers; each norm_window then skips its own shift-control decode.
-    logic       nw_left;
-    logic [5:0] nw_d, nw_dl;
-    logic       nw_big;
-    assign nw_left = sft_q[6];
-    assign nw_d    = nw_left ? 6'd0 : sft_q[5:0];
-    assign nw_dl   = 6'(-sft_q);
-    assign nw_big  = |nw_dl[5:4];
 
     // ------------------------------------------------------------------ stage C: sixteen quantisers, one clock per block
     payload_t pq[LANES];
@@ -183,14 +221,14 @@ module enc_block_pipe
             payload_quant #(.FMT(FMT), .STOCH(1'b0), .SHARE_THR(1'b1), .PRE_CTL(1'b1)) u_quant (
                 .clk(clk), .in_valid(valid_q), .en_sr(1'b0), .sft(sft_q),
                 .nw_left(nw_left), .nw_d(nw_d), .nw_dl(nw_dl), .nw_big(nw_big),
-                .mag(ACC_W'(v_q[q])), .sign(vs_q[q]), .code(scale_q), .thr_pack(thr_q), .draw(16'd0),
+                .mag(ACC_W'(v_q[q])), .sign(vs_q[q]), .code(scale_q), .thr_pack(thr_qdd), .draw(16'd0),
                 .p(pq[q]), .clip(pclip[q]), .nan(pnan[q]), .out_valid(pq_valid[q]));
         end
     endgenerate
 
     // The quantiser has four pipeline clocks. Delay the scale and valid by the same amount so every output
     // block leaves with its own scale and its own clip flag.
-    localparam int unsigned OUT_LAT = 4;
+    localparam int unsigned OUT_LAT = 6;
     (* shreg_extract = "no" *) scale_t scale_d[0:OUT_LAT-1];
     (* shreg_extract = "no" *) logic   valid_d[0:OUT_LAT-1];
 

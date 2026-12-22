@@ -1,7 +1,7 @@
 // payload_quant.sv
 //
-// One building block: ONE value and the scale code of its block go in, and the 4 bit payload code comes out, two
-// clocks later. No multiplier, no division.
+// One building block: ONE value and the scale code of its block go in, and the 4 bit payload code comes out,
+// six clocks later. No multiplier, no division.
 //
 // WHY TWO STAGES. Combinational it measured 12.315 ns over 23 levels, which does not meet an eight nanosecond
 // clock. The chain is the shift, the comparisons and the count, and one register between the window and the
@@ -110,8 +110,8 @@ module payload_quant
     // threshold. This keeps the normaliser and all seven comparators narrower than the old 11-bit form.
     logic [WW-1:0] win;
     logic          sticky, high;
-    norm_window #(.WIN_W(WW), .PRE_CTL(PRE_CTL)) u_win (
-        .x(mag), .sft(sft), .pre_left(nw_left), .pre_d(nw_d), .pre_dl(nw_dl), .pre_big(nw_big),
+    norm_window #(.WIN_W(WW), .PRE_CTL(PRE_CTL), .PIPE(2), .SAT(1'b1)) u_win (
+        .clk(clk), .x(mag), .sft(sft), .pre_left(nw_left), .pre_d(nw_d), .pre_dl(nw_dl), .pre_big(nw_big),
         .win(win), .sticky(sticky), .high(high));
 
     // THE FRACTION IS A SMALL SHIFT OF A 64-BIT WORD, NOT A 128-BIT MASK. frac16 is the low sixteen bits of
@@ -134,6 +134,31 @@ module payload_quant
         end
     end
 
+    // ---------------------------------------------------------------- metadata for the pipelined window
+    // norm_window PIPE=2 registers two internal shift stages and presents its outputs two clocks
+    // after the inputs. Delay the block metadata by those two clocks so the window and its
+    // metadata meet at the stage-one register.
+    scale_t       m1_code, m2_code;
+    logic         m1_sign, m2_sign, m1_valid, m2_valid;
+    logic [15:0]  m1_frac, m1_draw, m2_frac, m2_draw;
+    logic         m1_nz, m2_nz;
+
+    always_ff @(posedge clk) begin
+        m1_code  <= code;
+        m1_sign  <= sign;
+        m1_frac  <= frac16_w;
+        m1_nz    <= frac_nz_w;
+        m1_draw  <= draw;
+        m1_valid <= in_valid;
+
+        m2_code  <= m1_code;
+        m2_sign  <= m1_sign;
+        m2_frac  <= m1_frac;
+        m2_nz    <= m1_nz;
+        m2_draw  <= m1_draw;
+        m2_valid <= m1_valid;
+    end
+
     // ---------------------------------------------------------------- the register between the two stages
     logic [WW-1:0] r_win;
     logic        r_sticky;
@@ -143,14 +168,14 @@ module payload_quant
     logic        r_nz;
 
     always_ff @(posedge clk) begin
-        if (in_valid) begin
-            r_win    <= high ? {WW{1'b1}} : win;
+        if (m2_valid) begin
+            r_win    <= win;
             r_sticky <= sticky;
-            r_code   <= code;
-            r_sign   <= sign;
-            r_frac   <= frac16_w;
-            r_nz     <= frac_nz_w;
-            r_draw   <= draw;
+            r_code   <= m2_code;
+            r_sign   <= m2_sign;
+            r_frac   <= m2_frac;
+            r_nz     <= m2_nz;
+            r_draw   <= m2_draw;
             r_valid  <= 1'b1;
         end
         else r_valid <= 1'b0;

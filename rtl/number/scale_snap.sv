@@ -1,7 +1,10 @@
 // scale_snap.sv
 //
 // One building block: the largest magnitude of a block goes in, and the 8 bit scale code of that block comes out
-// four clocks later. No multiplier, no division.
+// eight clocks later. The input has its own register, the normaliser is pipelined after its first shift stage,
+// the side test and window select have their own register stage, and the exponent sum and final code each have
+// their own register. No clock holds the full shifter, the rung count, and the code arithmetic. No multiplier,
+// no division.
 //
 // WHERE IT SITS. This is spec 4.4 step 2, the scale choice. `amax16` finds the largest |v| of the block and this
 // block turns it into the code whose scale puts that magnitude at six payload units, because the payload codes
@@ -51,13 +54,27 @@ module scale_snap
     input  logic [ACC_W-1:0]        amax,       // the largest magnitude of the block, unsigned
     input  logic                    up,         // 0 = nearest to amax/6, 1 = at or above amax/6
     output scale_t                  code,       // the 8 bit scale code, 255 is never produced
-    output logic                    out_valid   // 1 three clocks after in_valid
+    output logic                    out_valid   // 1 eight clocks after in_valid
 );
 
     localparam int unsigned M    = (FMT == SCALE_UE6M2) ? 2 : 3;
     localparam int unsigned NCOD = 1 << M;                  // 4 or 8 rungs inside one exponent step
     localparam int signed  SH0   = (FMT == SCALE_UE6M2) ? 35 : 20;   // off - bias - M
     localparam int signed  G     = (FMT == SCALE_UE6M2) ? 4 : 5;     // floor(log2(6 * 2^M))
+
+    // ================================================================== stage zero: input register
+    // The encoder shares its amax input with an external source through a mux. Register the
+    // input here so that mux and the octave tree sit in different clocks.
+    logic [ACC_W-1:0]  r_amax0;
+    logic signed [8:0] r_pe0;
+    logic              r_up0, r_v0;
+
+    always_ff @(posedge clk) begin
+        r_amax0 <= amax;
+        r_pe0   <= p_exp;
+        r_up0   <= up;
+        r_v0    <= in_valid;
+    end
 
     // ================================================================== stage one: the octave of amax
     // A balanced tree, not a chain. The chain over forty eight bits was fifteen levels deep on its own.
@@ -69,14 +86,14 @@ module scale_snap
     logic [1:0]  w2;
     logic [3:0]  o8, o4, o2, o1;            // four bits each, because eight does not fit in three
 
-    assign gor[0] = |amax[15:0];
-    assign gor[1] = |amax[31:16];
-    assign gor[2] = |amax[47:32];
+    assign gor[0] = |r_amax0[15:0];
+    assign gor[1] = |r_amax0[31:16];
+    assign gor[2] = |r_amax0[47:32];
 
     always_comb begin
-        if (gor[2])      begin gsel = 3'd2; gwin = amax[47:32]; end
-        else if (gor[1]) begin gsel = 3'd1; gwin = amax[31:16]; end
-        else             begin gsel = 3'd0; gwin = amax[15:0];  end
+        if (gor[2])      begin gsel = 3'd2; gwin = r_amax0[47:32]; end
+        else if (gor[1]) begin gsel = 3'd1; gwin = r_amax0[31:16]; end
+        else             begin gsel = 3'd0; gwin = r_amax0[15:0];  end
     end
 
     always_comb begin
@@ -102,15 +119,14 @@ module scale_snap
     logic signed [8:0]       r_pe, r_pe2;
     (* shreg_extract = "no" *) logic signed [8:0] r_pe3;
     logic                    r_up, r_v1;
-    logic                    r_z1, r_z2;    // an all zero block, carried down the pipeline beside its own value
+    logic                    r_z2;          // an all zero block, carried down the pipeline beside its own value
 
     always_ff @(posedge clk) begin
-        r_amax <= amax;
+        r_amax <= r_amax0;
         r_b    <= b;
-        r_pe   <= p_exp;
-        r_up   <= up;
-        r_v1   <= in_valid;
-        r_z1   <= (amax == '0);
+        r_pe   <= r_pe0;
+        r_up   <= r_up0;
+        r_v1   <= r_v0;
     end
 
     // ================================================================== stage two: the window with two room bits
@@ -127,14 +143,46 @@ module scale_snap
     logic        fst, fhi;
     // `high` is always zero here: the shift is the position of amax's own top bit, so the top bit of the window is
     // bit ten by construction. The testbench checks it.
-    norm_window u_win (.x(r_amax), .sft(sft10), .pre_left(1'b0), .pre_d(6'd0), .pre_dl(6'd0), .pre_big(1'b0),
-                       .win(fw), .sticky(fst), .high(fhi));
+    norm_window #(.PIPE(1'b1), .SAT(1'b0)) u_win (
+        .clk(clk), .x(r_amax), .sft(sft10), .pre_left(1'b0), .pre_d(6'd0), .pre_dl(6'd0), .pre_big(1'b0),
+        .win(fw), .sticky(fst), .high(fhi));
+
+    // ---------------------------------------------------------------- pipeline delay and stage two A register
+    // norm_window PIPE=1 registers its first shift stage and presents fw/fst one clock after r_amax/r_b.
+    // Delay the block metadata by that same clock, then register fw/fst before the side compare.
+    logic [5:0]        m_b;
+    logic signed [8:0] m_pe;
+    logic              m_up, m_v, m_z;
+    logic [10:0]       r_fw;
+    logic              r_fst, r_up2a, r_v2a, r_z2a;
+    logic [5:0]        r_b2a;
+    logic signed [8:0] r_pe2a;
+
+    always_ff @(posedge clk) begin
+        m_b  <= r_b;
+        m_pe <= r_pe;
+        m_up <= r_up;
+        m_v  <= r_v1;
+        m_z  <= (r_amax == '0);
+    end
+    always_ff @(posedge clk) begin
+        r_fw   <= fw;
+        r_fst  <= fst;
+        r_b2a  <= m_b;
+        r_pe2a <= m_pe;
+        r_up2a <= m_up;
+        r_v2a  <= m_v;
+        r_z2a  <= m_z;
+    end
+
+    logic signed [6:0] b7b;
+    assign b7b = 7'(r_b2a);
 
     logic fb;
-    assign fb = (fw >= 11'd1536);                            // the step range bottom on the upper side
+    assign fb = (r_fw >= 11'd1536);                          // the step range bottom on the upper side
 
     logic signed [6:0] sh;                                   // the shift of the chosen scale
-    assign sh = b7 - 7'(G) - (fb ? 7'sd0 : 7'sd1);
+    assign sh = b7b - 7'(G) - (fb ? 7'sd0 : 7'sd1);
 
     // t = sh - b + 8, a constant once the format and the side are known: 4 or 3 for UE6M2, 3 or 2 for UE5M3.
     logic [2:0] t;
@@ -144,14 +192,14 @@ module scale_snap
     logic       low, stw;
     always_comb begin
         case (t)
-            3'd2: begin win = 10'(fw >> 2); low = |fw[1:0]; end
-            3'd3: begin win = 10'(fw >> 3); low = |fw[2:0]; end
-            default: begin win = 10'(fw >> 4); low = |fw[3:0]; end
+            3'd2: begin win = 10'(r_fw >> 2); low = |r_fw[1:0]; end
+            3'd3: begin win = 10'(r_fw >> 3); low = |r_fw[2:0]; end
+            default: begin win = 10'(r_fw >> 4); low = |r_fw[3:0]; end
         endcase
     end
-    assign stw = fst | low;
+    assign stw = r_fst | low;
 
-    // ---------------------------------------------------------------- the register after stage two
+    // ---------------------------------------------------------------- the register after stage two B
     logic [9:0]       r_win;
     logic             r_stw, r_up2, r_v2;
     logic signed [6:0] r_sh;
@@ -160,10 +208,10 @@ module scale_snap
         r_win  <= win;
         r_stw  <= stw;
         r_sh   <= sh;
-        r_pe2  <= r_pe;
-        r_up2  <= r_up;
-        r_v2   <= r_v1;
-        r_z2   <= r_z1;
+        r_pe2  <= r_pe2a;
+        r_up2  <= r_up2a;
+        r_v2   <= r_v2a;
+        r_z2   <= r_z2a;
     end
 
     // ================================================================== stage three: the rungs and the code
@@ -227,15 +275,26 @@ module scale_snap
         r_z3    <= r_z2;
     end
 
-    assign out_valid = r_v3;
+    // ---------------------------------------------------------------- stage four: exponent sum
+    // The exponent sum and the final code arithmetic each have their own register. The old path
+    // ran from r_pe3 through two adders, the clamp and the encoder input mux in one clock.
+    logic signed [10:0] e;
+    assign e = 11'(r_sh3) - 11'(SH0) + 11'(r_pe3) + 11'(r_carry);
+
+    logic signed [10:0] r_e;
+    logic [2:0]         r_man4;
+    logic               r_z4, r_v4;
+    always_ff @(posedge clk) begin
+        r_e    <= e;
+        r_man4 <= r_man;
+        r_z4   <= r_z3;
+        r_v4   <= r_v3;
+    end
 
     logic        carry;
     logic [2:0]  man;                                       // the mantissa field of the code
     assign carry = r_carry;
     assign man   = r_man;
-
-    logic signed [10:0] e;                                  // the exponent field before saturation
-    assign e = 11'(r_sh3) - 11'(SH0) + 11'(r_pe3) + 11'(carry);
 
     // The code is the exponent field above the mantissa, `code = e * 2^M + man`. An exponent field of zero is a
     // legal field, so only a field BELOW zero saturates at zero; anything past 254 saturates at 254. Code 255 is
@@ -247,12 +306,26 @@ module scale_snap
     // sixteen steps up. Measured on the encoder bench, block 41: code 0x10 where the model says 0x00.
     // It matters because `layer_point` SKIPS blocks whose code is zero, so a dead block with a live code drags the
     // point of the whole layer with it.
+    // The mantissa fits exactly M bits (0..NCOD-1), so the low M bits of r_e << M are
+    // zero and the mantissa occupies them. The sum is an OR and needs no carry chain.
     logic [14:0] raw;
-    assign raw = r_z3 ? 15'd0 : ((e < 11'sd0) ? 15'd0 : (15'(e) << M) + 15'(man));
+    assign raw = (r_z4 || r_e[10]) ? 15'd0
+                                   : ((15'(r_e) << M) | 15'(r_man4[M-1:0]));
 
+    logic [7:0] code_w;
     always_comb begin
-        if (raw > 15'd254) code = 8'd254;
-        else               code = 8'(raw);
+        if (raw > 15'd254) code_w = 8'd254;
+        else               code_w = 8'(raw);
     end
+
+    // ---------------------------------------------------------------- stage five: the code register
+    logic [7:0] r_code;
+    logic       r_v5;
+    always_ff @(posedge clk) begin
+        r_code <= code_w;
+        r_v5   <= r_v4;
+    end
+    assign out_valid = r_v5;
+    always_comb code = scale_t'(r_code);
 
 endmodule

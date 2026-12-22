@@ -14,17 +14,21 @@ module tb_norm_window
   logic        [10:0]      win;
   logic                    sticky, high;
 
-  norm_window dut (.x(x), .sft(sft), .pre_left(1'b0), .pre_d(6'd0), .pre_dl(6'd0), .pre_big(1'b0),
+  norm_window dut (.clk(1'b0), .x(x), .sft(sft), .pre_left(1'b0), .pre_d(6'd0), .pre_dl(6'd0), .pre_big(1'b0),
                    .win(win), .sticky(sticky), .high(high));
 
   int          fd, n, vsft, vsticky, vhigh, checks = 0, fails = 0;
   logic [47:0] vx, vwin;
+  string       line;
 
   initial begin
     fd = $fopen(VEC, "r");
     if (fd == 0) $fatal(1, "%s: cannot open %s. Run it from the rtl/ directory.", NAME, VEC);
     while (!$feof(fd)) begin
-      n = $fscanf(fd, "%h %d %h %d %d\n", vx, vsft, vwin, vsticky, vhigh);
+      line = "";
+      if ($fgets(line, fd) == 0) break;
+      if (line.len() >= 2 && line[0] == "/" && line[1] == "/") continue;
+      n = $sscanf(line, "%h %d %h %d %d\n", vx, vsft, vwin, vsticky, vhigh);
       if (n == 5) begin
         x   = vx;
         sft = signed'(7'(vsft));

@@ -66,13 +66,15 @@ module tb_tile_addr;
     acc_store #(.AW(16), .LANES(LANES), .DEPTH(65536)) u_acc (
         .clk(clk), .wr_en(acc_we), .wr_addr(AW'(acc_addr)), .wr_data('{default:'0}),
         .rd_en(1'b0), .rd_addr('0), .rd_data());
-    // THE LANE'S MARKER, MODELLED AT ITS OWN DEPTH: six clocks after the last block of an element.
-    logic [5:0] last_d;
+    // THE LANE'S MARKER, MODELLED AT ITS OWN DEPTH: seven clocks after the last block of an element.
+    // The depth must match forward_seq's LAST_DLY = 7, or acc_last arrives one clock before last_pend
+    // and the done condition never sees both high together.
+    logic [6:0] last_d;
     always_ff @(posedge clk) begin
         if (clr) last_d <= '0;
-        else     last_d <= {last_d[4:0], lane_last};
+        else     last_d <= {last_d[5:0], lane_last};
     end
-    assign acc_last = last_d[5];
+    assign acc_last = last_d[6];
 
     // ---- the expectation, from the same three counters the walk uses
     logic [AW-1:0] qa, qw[LANES];
@@ -98,6 +100,7 @@ module tb_tile_addr;
         repeat (2) @(posedge clk);
         start = 1'b1;
         @(posedge clk);
+        @(negedge clk);
         start = 1'b0;
 
         for (int t = 0; t < 4000 && !done; t++) @(posedge clk);

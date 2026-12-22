@@ -8,7 +8,8 @@
 // pipelined comparator tree, and the block encoder produces the scale and sixteen payload codes.
 //
 // Throughput: one full 64-value row every four clocks (the worst wide layer's tile rate); one encoded block
-// per clock. Latency is pipeline depth; output blocks leave in lane order 0..3, block 0 first.
+// per clock. Latency is pipeline depth; output blocks leave in lane order 0..3, block 0 first. One
+// activation register separates the activation saturation from the magnitude negate.
 //
 // Forward rotation is not in this block. The wide training model uses rot=False; rotation remains in the old
 // collector_wide path until the rotated wide path is moved to the same width.
@@ -103,6 +104,15 @@ module collector_pipe64
     logic [1:0]              s0_rq_mode;
     logic [ACC_W-1:0]        s0_rq_mask;
 
+    logic                    v0a;
+    logic signed [ACC_W-1:0] s_act_q[BLOCK];
+    logic [1:0]              s0a_blk;
+    logic                    s0a_last;
+    logic signed [8:0]       s0a_pe;
+    logic                    s0a_up;
+    logic [1:0]              s0a_rq_mode;
+    logic [ACC_W-1:0]        s0a_rq_mask;
+
     logic                    v1;
     logic [ACC_W-1:0]        s1_mag[BLOCK];
     logic                    s1_sgn[BLOCK];
@@ -127,15 +137,17 @@ module collector_pipe64
     logic [ACC_W-1:0]        m4_c[2];
     logic [ACC_W-1:0]        max_c;
 
-    // activation and requantisation on the registered raw block
-    logic signed [ACC_W-1:0] s_act[BLOCK];
-    logic [ACC_W-1:0] mag_w[BLOCK];
-    logic             sgn_w[BLOCK];
+    // activation and requantisation on the registered raw block. The activation saturation and
+    // the magnitude conditional negate sit in different clocks: the saturation has its own
+    // register s_act_q, and the magnitude stage starts from that register.
+    logic [ACC_W-1:0]       act_w[BLOCK];
+    logic [ACC_W-1:0]       mag_w[BLOCK];
+    logic                   sgn_w[BLOCK];
     always_comb begin
         for (int i = 0; i < BLOCK; i++) begin
-            s_act[i] = act_sat(s0_raw[i], s0_relu);
-            mag_w[i] = mag_rq(s_act[i], s0_rq_mode, s0_rq_mask);
-            sgn_w[i] = sgn_rq(s_act[i], s0_rq_mode, s0_rq_mask);
+            act_w[i] = ACC_W'(act_sat(s0_raw[i], s0_relu));
+            mag_w[i] = mag_rq(s_act_q[i], s0a_rq_mode, s0a_rq_mask);
+            sgn_w[i] = sgn_rq(s_act_q[i], s0a_rq_mode, s0a_rq_mask);
         end
     end
 
@@ -183,7 +195,7 @@ module collector_pipe64
     payload_t            enc_p[BLOCK];
     scale_t              enc_scale;
     logic                enc_clip;
-    localparam int unsigned ENC_LAT = 9;
+    localparam int unsigned ENC_LAT = 17;
 
     logic                    enc_in_valid;
     logic signed [8:0]       enc_in_pe;
@@ -271,17 +283,20 @@ module collector_pipe64
 
     always_ff @(posedge clk) begin
         if (clr) begin
-            v0 <= 1'b0; v1 <= 1'b0; v2 <= 1'b0; v3 <= 1'b0; v4 <= 1'b0; v5 <= 1'b0;
+            v0 <= 1'b0; v0a <= 1'b0; v1 <= 1'b0; v2 <= 1'b0; v3 <= 1'b0; v4 <= 1'b0; v5 <= 1'b0;
             ovf_q <= 32'd0;
             s0_blk <= '0; s0_last <= 1'b0; s0_pe <= '0; s0_up <= 1'b0;
             s0_rq_mode <= 2'd0; s0_rq_mask <= '0; s0_relu <= 1'b0;
+            s0a_blk <= '0; s0a_last <= 1'b0; s0a_pe <= '0; s0a_up <= 1'b0;
+            s0a_rq_mode <= 2'd0; s0a_rq_mask <= '0;
             s1_blk <= '0; s1_last <= 1'b0; s1_pe <= '0; s1_up <= 1'b0;
             s2_blk <= '0; s2_last <= 1'b0; s2_pe <= '0; s2_up <= 1'b0;
             s3_blk <= '0; s3_last <= 1'b0; s3_pe <= '0; s3_up <= 1'b0;
             s4_blk <= '0; s4_last <= 1'b0; s4_pe <= '0; s4_up <= 1'b0;
             s5_blk <= '0; s5_last <= 1'b0; s5_pe <= '0; s5_up <= 1'b0;
             for (int i = 0; i < BLOCK; i++) begin
-                s0_raw[i] <= '0; s1_mag[i] <= '0; s1_sgn[i] <= 1'b0;
+                s0_raw[i] <= '0; s_act_q[i] <= '0;
+                s1_mag[i] <= '0; s1_sgn[i] <= 1'b0;
                 s2_mag[i] <= '0; s3_mag[i] <= '0; s4_mag[i] <= '0; s5_mag[i] <= '0;
                 s2_sgn[i] <= 1'b0; s3_sgn[i] <= 1'b0; s4_sgn[i] <= 1'b0; s5_sgn[i] <= 1'b0;
             end
@@ -303,10 +318,18 @@ module collector_pipe64
                 s0_relu    <= in_relu;
             end
 
-            // ---------------------------------------------------------------- pipeline stage 1: magnitudes/signs
-            v1 <= v0;
+            // ---------------------------------------------------------------- stage 0a: activation saturation
+            v0a <= v0;
             if (v0) begin
-                s1_blk <= s0_blk; s1_last <= s0_last; s1_pe <= s0_pe; s1_up <= s0_up;
+                s0a_blk <= s0_blk; s0a_last <= s0_last; s0a_pe <= s0_pe; s0a_up <= s0_up;
+                s0a_rq_mode <= s0_rq_mode; s0a_rq_mask <= s0_rq_mask;
+                for (int i = 0; i < BLOCK; i++) s_act_q[i] <= act_w[i];
+            end
+
+            // ---------------------------------------------------------------- pipeline stage 1: magnitudes/signs
+            v1 <= v0a;
+            if (v0a) begin
+                s1_blk <= s0a_blk; s1_last <= s0a_last; s1_pe <= s0a_pe; s1_up <= s0a_up;
                 for (int i = 0; i < BLOCK; i++) begin
                     s1_mag[i] <= mag_w[i];
                     s1_sgn[i] <= sgn_w[i];
