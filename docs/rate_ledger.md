@@ -24,6 +24,7 @@ A component passes the **general engine floor** when its internal stream reaches
 | `out_path64` block stream | 784 bit | 98.000 B/clk | 98.000 | 24.500 | PASS: 1024 beats, span 1024, gaps 0, one row every 4 clocks, fixed latency 2 clocks | PASS | `tb_rate_out_path64` |
 | `collector_pipe64` block stream | 73 bit | 9.125 B/clk | 9.125 | 2.281 | PASS: 1024 blocks, span 1024, gaps 0, block order exact, fixed latency 16 clocks | **FAIL** | `tb_rate_collector64` |
 | `out_stream` 64-bit stream | 64 bit | 8.000 B/clk | 6.741 | 1.685 | **FAIL**: 8192 beats, span 9722, gaps 1530, internal stalls 0 | **FAIL** | `tb_rate_out_stream` |
+| `out_stream512` wide stream (new) | 512 bit | 64.000 B/clk | 64.000 | 16.000 | PASS: 1024 beats, span 1024, gaps 0, data and final marker exact, stalls 0 | PASS | `tb_rate_out_stream512` |
 | `lane_array64` accumulator stream | 3072 bit | 384.000 B/clk | 384.000 | 96.000 | PASS: 512 blocks, span 512, gaps 0, fixed latency 8 clocks | PASS | `tb_rate_lane_array64` |
 | `pack_unpack3` tuple stream | 192 bit | 24.000 B/clk | 24.000 | 6.000 | PASS: 768 cycles, span 768, gaps 0, 2048 records, source stalls 0 | **FAIL** | `tb_rate_pack_unpack3` |
 | `opt_vpow_dual` paired request stream | 84 bit output | 10.500 B/clk | 10.500 | 2.625 | PASS: 10000 beats, span 10000, gaps 0, both signs match two `opt_vpow` references, fixed latency 8 clocks | **FAIL** | `tb_rate_vpow_dual` |
@@ -42,6 +43,8 @@ A component passes the **general engine floor** when its internal stream reaches
 
 The current `tile_reencode` walks one scalar value per clock inside a serial state machine. It fails the line-rate test and the general engine floor. It needs a streaming tile codec design before integration.
 
+`opt_vpow_dual` OOC synthesis at the 8.000 ns probe: **2,016 LUT, 370 FF, 0 DSP, 2 BRAM, 21.234 ns / 30 levels**. Two write-through `exp2_neg` paths make the combinational path long and the block too large for direct replication to 10 GB/s. A general optimizer vector unit needs a shared or banked design, not eight copies of this block.
+
 ## Components with no rate bench yet
 
 These components need a Phase 1 bench and a ledger row:
@@ -51,6 +54,6 @@ These components need a Phase 1 bench and a ledger row:
 - `softmax_compact`.
 - `opt_shift_fast`, `opt_bitlen_fast`, `opt_mul_low4`, `opt_compact`.
 - `lane_feeder`.
-- `out_stream` block path and request overlap.
+- `out_stream` block path and request overlap (the new `out_stream512` passes; integration into the top is pending).
 
 Each bench uses the continuous source and sink rule from `docs/general_engine.md` and prints one `RATE` line.
