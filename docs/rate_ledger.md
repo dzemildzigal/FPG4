@@ -1,0 +1,52 @@
+# Rate contract ledger
+
+This ledger tracks every data component against the general engine rate contract. The contract lives in `docs/general_engine.md`.
+
+A component passes the **line-rate test** when it moves one transfer on every clock inside the active data span: `gaps == 0`, `stalls == 0`, `span == beats`, and `bpc == width_bits / 8`.
+A component passes the **general engine floor** when its internal stream reaches at least 10 GB/s at 250 MHz. A 64-bit stream reaches 2.0 GB/s at 250 MHz. A 512-bit stream reaches 16 GB/s at 250 MHz.
+
+`GB/s at 250 MHz = bytes per clock * 0.25`.
+
+## Backlog: baseline measurements before redesign
+
+| Component | Interface width | Line rate at 100 % | Measured bytes per clock | Measured GB/s at 250 MHz | Line-rate result | General floor | Evidence |
+| --- | ---: | ---: | ---: | ---: | --- | --- | --- |
+| `stream_sched` HP read/write | 64 bit | 8.000 B/clk | 8.000 | 2.000 per port | PASS in standalone bench: 7 active ports, `wasted 0`, `bubbles 0` | External HP port | `tb_stream_sched`, `tb_stream_mon` |
+| `rec_axi_wr` | 64 bit | 8.000 B/clk | 8.000 data-span | 2.000 | PASS: 1536 beats, span 1536, bubbles 0 | Port wrapper | `tb_rec_stream_rate` |
+| `rec_axi_rd` | 64 bit | 8.000 B/clk | 8.000 data-span | 2.000 | PASS: 2048 beats, span 2048, bubbles 0, consumer gaps 0 | Port wrapper | `tb_rec_stream_rate` |
+| `rec_wr_dual` aggregate | 128 bit | 16.000 B/clk | 16.000 data-span | 4.000 | PASS: both spans 1536, bubbles 0, producer stalls 0 | Below 10 GB/s | `tb_rec_wr_dual` |
+| `rec_rd_dual` aggregate | 128 bit | 16.000 B/clk | 16.000 data-span | 4.000 | PASS: both spans 2048, bubbles 0, take spans 2017 | Below 10 GB/s | `tb_rec_rd_dual` |
+| `weight_axi_rd` | 64 bit | 8.000 B/clk | 8.000 data-span | 2.000 | PASS: 4096 beats, span 4096, bubbles 0 | Port wrapper | `tb_weight_rate` |
+| `weight_merge3` aggregate | 192 bit | 24.000 B/clk | 24.000 data-span | 6.000 | PASS: 512 tuples, span 512, bubbles 0 | Below 10 GB/s | `tb_weight_rate` |
+| `stream_rd_arb2` | 64 bit | 8.000 B/clk | 8.000 data-span | 2.000 | PASS: handoff span 8, long span 512, bubbles 0 | Port wrapper | `tb_stream_rd_arb2` |
+| `tile_reencode` forward tile codec | 72 bit | 9.000 B/clk | 0.240 | 0.060 | **FAIL**: 16 beats, span 601, gaps 585, stalls 270 | **FAIL** | `tb_rate_codec` |
+| `opt_vpow` request stream | 56 bit | 7.000 B/clk | 7.000 | 1.750 | PASS: 10000 beats, span 10000, gaps 0, fixed latency 8 clocks | **FAIL** | `tb_rate_vpow` |
+| `out_path64` block stream | 784 bit | 98.000 B/clk | 98.000 | 24.500 | PASS: 1024 beats, span 1024, gaps 0, one row every 4 clocks, fixed latency 2 clocks | PASS | `tb_rate_out_path64` |
+| `collector_pipe64` block stream | 73 bit | 9.125 B/clk | 9.125 | 2.281 | PASS: 1024 blocks, span 1024, gaps 0, block order exact, fixed latency 16 clocks | **FAIL** | `tb_rate_collector64` |
+
+`tile_reencode` baseline from `tb_rate_codec` at 250 MHz:
+
+- 16 input records of 72 bits.
+- 16 output records of 72 bits.
+- Output data span 601 clocks, 585 gap clocks.
+- Source stall cycles 270.
+- Total start-to-done clocks 1030.
+- Data-span rate 0.240 bytes per clock = 0.060 GB/s at 250 MHz.
+- Line rate 9.000 bytes per clock = 2.250 GB/s at 250 MHz.
+
+The current `tile_reencode` walks one scalar value per clock inside a serial state machine. It fails the line-rate test and the general engine floor. It needs a streaming tile codec design before integration.
+
+## Components with no rate bench yet
+
+These components need a Phase 1 bench and a ledger row:
+
+- `tile_reencode` decode path and `tile_encode` encode path.
+- `collector_pipe64` row input and `enc_block_pipe` encode path.
+- `payload_quant` and `scale_snap`.
+- `softmax_compact`.
+- `log2_q24`, `exp2_neg`, `v_pow_half`.
+- `opt_shift_fast`, `opt_bitlen_fast`, `opt_mul_low4`, `opt_compact`.
+- `lane_feeder`, `lane_array`, `acc_store` read and write ports.
+- `out_stream` and `pack_unpack3`.
+
+Each bench uses the continuous source and sink rule from `docs/general_engine.md` and prints one `RATE` line.
