@@ -23,6 +23,12 @@ A component passes the **general engine floor** when its internal stream reaches
 | `opt_vpow` request stream | 56 bit | 7.000 B/clk | 7.000 | 1.750 | PASS: 10000 beats, span 10000, gaps 0, fixed latency 8 clocks | **FAIL** | `tb_rate_vpow` |
 | `out_path64` block stream | 784 bit | 98.000 B/clk | 98.000 | 24.500 | PASS: 1024 beats, span 1024, gaps 0, one row every 4 clocks, fixed latency 2 clocks | PASS | `tb_rate_out_path64` |
 | `collector_pipe64` block stream | 73 bit | 9.125 B/clk | 9.125 | 2.281 | PASS: 1024 blocks, span 1024, gaps 0, block order exact, fixed latency 16 clocks | **FAIL** | `tb_rate_collector64` |
+| `out_stream` 64-bit stream | 64 bit | 8.000 B/clk | 6.741 | 1.685 | **FAIL**: 8192 beats, span 9722, gaps 1530, internal stalls 0 | **FAIL** | `tb_rate_out_stream` |
+| `lane_array64` accumulator stream | 3072 bit | 384.000 B/clk | 384.000 | 96.000 | PASS: 512 blocks, span 512, gaps 0, fixed latency 8 clocks | PASS | `tb_rate_lane_array64` |
+| `pack_unpack3` tuple stream | 192 bit | 24.000 B/clk | 24.000 | 6.000 | PASS: 768 cycles, span 768, gaps 0, 2048 records, source stalls 0 | **FAIL** | `tb_rate_pack_unpack3` |
+| `opt_vpow_dual` paired request stream | 84 bit output | 10.500 B/clk | 10.500 | 2.625 | PASS: 10000 beats, span 10000, gaps 0, both signs match two `opt_vpow` references, fixed latency 8 clocks | **FAIL** | `tb_rate_vpow_dual` |
+| `opt_shift_pipe` shift stream | 68 bit output | 8.500 B/clk | 8.500 | 2.125 | PASS: 10000 beats, span 10000, gaps 0, fixed latency 3 clocks | **FAIL** | `tb_rate_shift_pipe` |
+| `acc_store64` read + write | 3072 bit each direction | 384.000 B/clk each | 384.000 | 96.000 | PASS: 512 reads, span 512, gaps 0; write runs at same rate every clock | PASS | `tb_rate_acc_store` |
 
 `tile_reencode` baseline from `tb_rate_codec` at 250 MHz:
 
@@ -41,12 +47,10 @@ The current `tile_reencode` walks one scalar value per clock inside a serial sta
 These components need a Phase 1 bench and a ledger row:
 
 - `tile_reencode` decode path and `tile_encode` encode path.
-- `collector_pipe64` row input and `enc_block_pipe` encode path.
 - `payload_quant` and `scale_snap`.
 - `softmax_compact`.
-- `log2_q24`, `exp2_neg`, `v_pow_half`.
 - `opt_shift_fast`, `opt_bitlen_fast`, `opt_mul_low4`, `opt_compact`.
-- `lane_feeder`, `lane_array`, `acc_store` read and write ports.
-- `out_stream` and `pack_unpack3`.
+- `lane_feeder`.
+- `out_stream` block path and request overlap.
 
 Each bench uses the continuous source and sink rule from `docs/general_engine.md` and prints one `RATE` line.
