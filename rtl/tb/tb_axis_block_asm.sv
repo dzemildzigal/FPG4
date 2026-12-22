@@ -21,7 +21,9 @@ module tb_axis_block_asm_core
 #(
     parameter int unsigned BEAT = 8,
     parameter string       NAME = "BLOCK_ASM"
-) ();
+) (
+    output logic finished
+);
 
   localparam int unsigned NBLK  = 40;                 // blocks to send
   localparam int unsigned rate_bound = (BLOCK + 1 + BEAT - 1) / BEAT + 3;
@@ -46,6 +48,12 @@ module tb_axis_block_asm_core
   logic        last_seen;
 
   int checks = 0, fails = 0;
+  logic stall_en = 1'b1;
+  int src_stalls = 0;
+  int in_beats_count = 0;
+  int first_in_cyc = -1, last_in_cyc = -1;
+  int cyc_count = 0;
+  initial finished = 1'b0;
 
   axis_block_asm #(.BEAT(BEAT)) dut (
       .clk(clk), .clr(clr),
@@ -125,9 +133,22 @@ module tb_axis_block_asm_core
   // EVERY FIFTH BLOCK IS REFUSED FOR A FEW CLOCKS. A block handed over twice, or one skipped, shows up in the comparison
   // above, so a stall can only break this block in a way the check can see.
   always @(posedge clk) begin
+    cyc_count <= cyc_count + 1;
     if (!clr) begin
       stall_every++;
-      blk_ready <= ~((stall_every % 40) > 33);
+      if (stall_en) blk_ready <= ~((stall_every % 40) > 33);
+      else          blk_ready <= 1'b1;
+      if (s_axis_tvalid && s_axis_tready) begin
+        if (in_beats_count == 0) first_in_cyc <= cyc_count;
+        last_in_cyc <= cyc_count;
+        in_beats_count <= in_beats_count + 1;
+      end
+      if (s_axis_tvalid && !s_axis_tready) src_stalls <= src_stalls + 1;
+    end else begin
+      src_stalls <= 0;
+      in_beats_count <= 0;
+      first_in_cyc <= -1;
+      last_in_cyc <= -1;
     end
   end
 
@@ -171,15 +192,71 @@ module tb_axis_block_asm_core
     $display("NOTE %s %0d blocks in %0d clocks, %0d beats, %0.2f clocks per block",
              NAME, got, clocks_for_blocks, beats, real'(clocks_for_blocks) / real'(NBLK));
 
+    // ---- Continuous-rate phase: sink always ready, source continuous. The input must take
+    // every clock with zero ready-low stalls, and the whole transfer must finish at the width rate.
+    @(negedge clk);
+    clr = 1'b1;
+    stall_en = 1'b0;
+    blk_ready = 1'b1;
+    repeat (3) @(negedge clk);
+    got = 0;
+    clr = 1'b0;
+    repeat (2) @(negedge clk);
+    t_first_blk = $time;
+    send_all();
+    while (got < NBLK && ($time - t_first_blk) < 200000) @(negedge clk);
+    clocks_for_blocks = ($time - t_first_blk) / 10;
+
+    begin
+      int ideal_beats;
+      int span_in;
+      real bpc2, gbps2;
+      ideal_beats = (NBYTE + BEAT - 1) / BEAT;
+      span_in = last_in_cyc - first_in_cyc + 1;
+
+      checks++;
+      if (got !== NBLK) begin
+        fails++;
+        $display("FAIL %s rate: got %0d blocks, want %0d", NAME, got, NBLK);
+      end
+      checks++;
+      if (in_beats_count !== ideal_beats) begin
+        fails++;
+        $display("FAIL %s rate: accepted %0d beats, want %0d", NAME, in_beats_count, ideal_beats);
+      end
+      checks++;
+      if (src_stalls !== 0) begin
+        fails++;
+        $display("FAIL %s rate: input stalls %0d, want 0", NAME, src_stalls);
+      end
+      checks++;
+      if (span_in !== in_beats_count) begin
+        fails++;
+        $display("FAIL %s rate: input span %0d, want %0d", NAME, span_in, in_beats_count);
+      end
+
+      bpc2  = (span_in > 0) ? (real'(NBYTE) / real'(span_in)) : 0.0;
+      gbps2 = bpc2 * 0.25;
+      $display("RATE axis_block_asm width_bits %0d beats %0d span %0d gaps %0d bpc %0.3f gbps %0.3f stalls %0d",
+               BEAT*8, in_beats_count, span_in, span_in - in_beats_count, bpc2, gbps2, src_stalls);
+    end
+
     if (fails == 0) $display("AXIS_BLOCK_ASM PASS: %0d blocks, %0d checks, 0 failures", NBLK, checks);
     else            $display("AXIS_BLOCK_ASM FAIL: %0d checks, %0d failures", checks, fails);
-    $finish;
+    finished = 1'b1;
   end
 
 endmodule
 
 // THE TWO WIDTHS. Eight is what the machine ships, four is the form it was first built in, and both must pass.
+// The parent waits for both cores because $finish in one core would stop the other core before it reports.
 module tb_axis_block_asm;
-  tb_axis_block_asm_core #(.BEAT(8), .NAME("BLOCK_ASM 8")) t8();
-  tb_axis_block_asm_core #(.BEAT(4), .NAME("BLOCK_ASM 4")) t4();
+  logic done8, done4;
+  tb_axis_block_asm_core #(.BEAT(8), .NAME("BLOCK_ASM 8")) t8(.finished(done8));
+  tb_axis_block_asm_core #(.BEAT(4), .NAME("BLOCK_ASM 4")) t4(.finished(done4));
+  initial begin
+    wait (done8 && done4);
+    @(posedge t8.clk);
+    $finish;
+  end
 endmodule

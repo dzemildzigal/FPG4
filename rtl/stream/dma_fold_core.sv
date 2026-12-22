@@ -346,6 +346,8 @@ module dma_fold_core (
     logic [7:0]  res_awlen_q;
     logic        res_w_active_q;
     logic [7:0]  res_w_left_q;
+    logic        res_nxt_valid_q;
+    logic [7:0]  res_nxt_left_q;
 
     logic [12:0] res_page_left;
     logic [9:0]  res_beats4k;
@@ -377,7 +379,8 @@ module dma_fold_core (
 
     wire res_left_done = (res_left_q == 32'd0);
     wire res_left_small16 = (res_left_q[31:4] == 28'd0) && (rfifo_count >= res_left_q[6:0]);
-    wire res_issue_ok = !res_awvalid_q && !res_w_active_q && !res_left_done &&
+    wire res_aw_take = res_awvalid_q && m_axi_s2mm_awready;
+    wire res_issue_ok = !res_awvalid_q && !res_nxt_valid_q && !res_left_done &&
                         (res_out_q < 4'd4) &&
                         ((rfifo_count >= 7'd16) || res_in_done_q || res_left_small16);
 
@@ -419,6 +422,8 @@ module dma_fold_core (
             res_awlen_q     <= 8'd0;
             res_w_active_q  <= 1'b0;
             res_w_left_q    <= 8'd0;
+            res_nxt_valid_q <= 1'b0;
+            res_nxt_left_q  <= 8'd0;
         end else if (start_res) begin
             rfifo_wptr      <= 6'd0;
             rfifo_rptr      <= 6'd0;
@@ -439,6 +444,8 @@ module dma_fold_core (
             res_awlen_q     <= 8'd0;
             res_w_active_q  <= 1'b0;
             res_w_left_q    <= 8'd0;
+            res_nxt_valid_q <= 1'b0;
+            res_nxt_left_q  <= 8'd0;
         end else begin
             // FIFO push and pop
             if (rfifo_push) begin
@@ -458,14 +465,14 @@ module dma_fold_core (
                     if ((res_recv_q + 32'd1) == res_total_q) res_in_done_q <= 1'b1;
                 end
 
-                // AW channel
+                // AW channel: issue descriptors as soon as a slot is free. The W channel
+                // holds the active burst and one prefetched burst, so the next AW runs while
+                // the current burst streams. This keeps W valid on every clock across bursts.
                 if (res_awvalid_q) begin
                     if (m_axi_s2mm_awready) begin
                         res_awvalid_q  <= 1'b0;
                         res_left_q     <= res_left_q - {24'd0, res_awlen_q} - 32'd1;
                         res_addr_q     <= res_addr_q + ({24'd0, res_awlen_q} << 3) + 32'd8;
-                        res_w_active_q <= 1'b1;
-                        res_w_left_q   <= res_awlen_q + 8'd1;
                         res_bursts_q   <= res_bursts_q + 16'd1;
                     end
                 end else if (res_issue_ok) begin
@@ -475,14 +482,32 @@ module dma_fold_core (
                 end
 
                 // W channel
-                if (rfifo_pop) begin
-                    res_sent_q <= res_sent_q + 32'd1;
-                    if (res_w_left_q == 8'd1) begin
-                        res_w_active_q <= 1'b0;
-                        res_w_left_q   <= 8'd0;
-                    end else begin
-                        res_w_left_q <= res_w_left_q - 8'd1;
+                if (res_w_active_q) begin
+                    if (rfifo_pop) begin
+                        res_sent_q <= res_sent_q + 32'd1;
+                        if (res_w_left_q == 8'd1) begin
+                            if (res_nxt_valid_q) begin
+                                res_w_left_q    <= res_nxt_left_q;
+                                res_nxt_valid_q <= 1'b0;
+                            end else if (res_aw_take) begin
+                                res_w_left_q    <= res_awlen_q + 8'd1;
+                            end else begin
+                                res_w_active_q <= 1'b0;
+                                res_w_left_q   <= 8'd0;
+                            end
+                        end else begin
+                            res_w_left_q <= res_w_left_q - 8'd1;
+                        end
                     end
+                end else if (res_aw_take) begin
+                    res_w_active_q <= 1'b1;
+                    res_w_left_q   <= res_awlen_q + 8'd1;
+                end
+
+                if (res_aw_take && res_w_active_q &&
+                    !(rfifo_pop && (res_w_left_q == 8'd1))) begin
+                    res_nxt_valid_q <= 1'b1;
+                    res_nxt_left_q  <= res_awlen_q + 8'd1;
                 end
 
                 // outstanding bursts and B responses
@@ -495,7 +520,8 @@ module dma_fold_core (
                     res_err_q <= 1'b1;
 
                 if (res_in_done_q && (res_sent_q == res_total_q) && res_left_done &&
-                    !res_awvalid_q && !res_w_active_q && (res_out_q == 4'd0)) begin
+                    !res_awvalid_q && !res_w_active_q && !res_nxt_valid_q &&
+                    (res_out_q == 4'd0)) begin
                     res_active_q <= 1'b0;
                     res_done_q   <= 1'b1;
                 end

@@ -1,5 +1,5 @@
 `timescale 1ns/1ps
-// tb_exp2_neg_pipe: compares the six-clock pipelined exp2_neg against the combinational exp2_neg.
+// tb_exp2_neg_pipe: compares the ten-clock pipelined exp2_neg against the combinational exp2_neg.
 // The test covers limit values, table endpoints, interpolation weights, and a deterministic pattern.
 
 module tb_exp2_neg_pipe;
@@ -14,13 +14,13 @@ module tb_exp2_neg_pipe;
     exp2_neg u_ref (.k(k), .e(e_ref));
 
     localparam int N = 10000;
-    logic [30:0] ref_pipe [0:8];
+    logic [30:0] ref_pipe [0:9];
     always_ff @(posedge clk) begin
         if (clr) begin
-            for (int d = 0; d < 9; d++) ref_pipe[d] <= 31'd0;
+            for (int d = 0; d < 10; d++) ref_pipe[d] <= 31'd0;
         end else begin
             ref_pipe[0] <= e_ref;
-            for (int d = 1; d < 9; d++) ref_pipe[d] <= ref_pipe[d-1];
+            for (int d = 1; d < 10; d++) ref_pipe[d] <= ref_pipe[d-1];
         end
     end
 
@@ -51,11 +51,11 @@ module tb_exp2_neg_pipe;
     initial begin
         repeat (4) @(posedge clk);
         @(negedge clk); clr = 1'b0;
-        for (int i = 0; i < N + 9; i++) begin
+        for (int i = 0; i < N + 10; i++) begin
             @(negedge clk);
-            if (i >= 9) begin
-                chk(e === ref_pipe[8],
-                    $sformatf("i=%0d e=%h want %h", i, e, ref_pipe[8]));
+            if (i >= 10) begin
+                chk(e === ref_pipe[9],
+                    $sformatf("i=%0d e=%h want %h", i, e, ref_pipe[9]));
             end
             if (i < N) k = next_k(i);
             else        k = 32'd0;

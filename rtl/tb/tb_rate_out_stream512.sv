@@ -21,6 +21,7 @@ module tb_rate_out_stream512;
     logic ends_packet = 1'b1;
     logic o_req;
     logic [AW-1:0] o_addr;
+    logic [AW-1:0] o_addr_in;
     logic o_valid;
     logic [1:0] o_block;
     logic signed [ACC_W:0] o_sum [BLOCK];
@@ -44,7 +45,7 @@ module tb_rate_out_stream512;
     out_stream512 #(.AW(AW), .LANES(LANES), .BLOCK(BLOCK)) dut (
         .clk(clk), .clr(clr), .stall(stall),
         .start(start), .img_n(img_n), .acc_words(acc_words), .base(base), .ends_packet(ends_packet),
-        .o_req(o_req), .o_addr(o_addr), .o_valid(o_valid), .o_blk(o_block), .o_sum(o_sum), .o_relu(o_relu),
+        .o_req(o_req), .o_addr(o_addr), .o_addr_in(o_addr_in), .o_valid(o_valid), .o_blk(o_block), .o_sum(o_sum), .o_relu(o_relu),
         .m_valid(m_valid), .m_data(m_data), .m_last(m_last), .m_ready(m_ready),
         .busy(busy), .sent(sent), .stalls(stalls), .clocks_busy(clocks_busy));
 

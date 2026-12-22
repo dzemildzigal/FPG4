@@ -286,6 +286,8 @@ module engine_top_s2
     logic [1:0]    ro_flush;
     logic          quiet_w;
     logic          out_mvalid;
+    logic [63:0]   out_mdata_w;
+    logic          out_mlast_w;
     logic          out_ok;
     logic [AW-1:0] enc_base;
     logic [31:0]   enc_blocks, enc_clips, enc_drops, enc_groups, enc_lost;
@@ -564,19 +566,41 @@ module engine_top_s2
         ro_base_q      <= model_en_eff ? eng_base : {AW{1'b0}};
         ro_tlast_q     <= ro_tlast;
     end
-    out_stream #(.AW(AW), .LANES(LANES)) u_out (
-        .clk(clk), .clr(clr),
-        .start(ro_start_q), .img_n(ro_img_n_q), .acc_words(ro_acc_words_q), .ends_packet(ro_tlast_q),
-        .base(ro_base_q),
-        .stall(enc_hold), .stalls(ro_stalls),
-        .o_req(ro_req), .o_addr(ro_addr), .o_addr_in(ro_addr_in), .o_valid(o_valid),
-        .o_blk(out_block),
-        .o_sum(out_sum_eff), .o_relu(out_relu_eff),
-        .ser_valid(sh_ser_valid), .ser_idx(sh_ser_idx), .ser_data(sh_ser_data),
-        .m_valid(out_mvalid), .m_data(m_axis_result_tdata), .m_last(m_axis_result_tlast),
-        .m_ready(auto_active ? 1'b1 : m_axis_result_tready),
-        .busy(ro_busy), .sent(ro_sent), .clocks_busy(ro_clocks_busy));
+    generate
+        if (LANES == 64) begin : g_out_wide
+            // The 64-lane path delivers one 16-value block per clock from out_path64. The wide
+            // output packer consumes that stream at line rate and sends 512-bit beats internally;
+            // the serializer presents the same 64-bit lane order on the result port.
+            logic signed [ACC_W:0] wide_sum[BLOCK];
+            always_comb for (int k = 0; k < BLOCK; k++) wide_sum[k] = out_sum_eff[k];
+            out_stream_wide #(.AW(AW), .LANES(LANES), .BLOCK(BLOCK)) u_out (
+                .clk(clk), .clr(clr),
+                .start(ro_start_q), .img_n(ro_img_n_q), .acc_words(ro_acc_words_q), .ends_packet(ro_tlast_q),
+                .base(ro_base_q),
+                .stall(enc_hold), .stalls(ro_stalls),
+                .o_req(ro_req), .o_addr(ro_addr), .o_addr_in(ro_addr_in), .o_valid(o_valid),
+                .o_blk(out_block), .o_sum(wide_sum), .o_relu(out_relu_eff),
+                .m_valid(out_mvalid), .m_data(out_mdata_w), .m_last(out_mlast_w),
+                .m_ready(auto_active ? 1'b1 : m_axis_result_tready),
+                .busy(ro_busy), .sent(ro_sent), .clocks_busy(ro_clocks_busy));
+        end else begin : g_out_narrow
+            out_stream #(.AW(AW), .LANES(LANES)) u_out (
+                .clk(clk), .clr(clr),
+                .start(ro_start_q), .img_n(ro_img_n_q), .acc_words(ro_acc_words_q), .ends_packet(ro_tlast_q),
+                .base(ro_base_q),
+                .stall(enc_hold), .stalls(ro_stalls),
+                .o_req(ro_req), .o_addr(ro_addr), .o_addr_in(ro_addr_in), .o_valid(o_valid),
+                .o_blk(out_block),
+                .o_sum(out_sum_eff), .o_relu(out_relu_eff),
+                .ser_valid(sh_ser_valid), .ser_idx(sh_ser_idx), .ser_data(sh_ser_data),
+                .m_valid(out_mvalid), .m_data(out_mdata_w), .m_last(out_mlast_w),
+                .m_ready(auto_active ? 1'b1 : m_axis_result_tready),
+                .busy(ro_busy), .sent(ro_sent), .clocks_busy(ro_clocks_busy));
+        end
+    endgenerate
 
+    assign m_axis_result_tdata  = out_mdata_w;
+    assign m_axis_result_tlast  = out_mlast_w;
     assign m_axis_result_tvalid = out_mvalid && out_ok && !auto_active;
 
     logic [NLAYER-1:0] h_rot;
