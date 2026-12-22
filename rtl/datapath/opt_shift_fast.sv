@@ -1,8 +1,10 @@
 `timescale 1ns/1ps
-// opt_shift_fast: two-stage 64-bit shift matching fpg4_pkg.shift_rn64 and rhe_shift64.
-// Stage A shifts by the high shift bits (multiples of 8); stage B shifts by the low three bits.
+// opt_shift_fast: four-stage 64-bit shift matching fpg4_pkg.shift_rn64 and rhe_shift64.
+// Stage A shifts by the high shift bits (multiples of 8); stage B shifts by the low three bits and
+// decides the rounding bit. Stage C forms the 64-bit conditional increment in two 32-bit halves;
+// stage D selects the upper half and applies the left-shift bit reversal.
 // Left shifts run in the bit-reversed domain so one right barrel serves both directions.
-// The result and done become valid two clocks after the start pulse; q stays until the next shift.
+// The result and done become valid four clocks after the start pulse; q stays until the next shift.
 module opt_shift_fast (
     input  logic               clk,
     input  logic               clr,
@@ -136,11 +138,8 @@ module opt_shift_fast (
         end
     end
 
-    assign busy = vld_q;
-    assign done = vld_q;
-
-    // ---------------------------------------------------------------- stage B (output side)
-    logic [63:0] d0, d1, d2, b3, q_d, sum_b;
+    // ---------------------------------------------------------------- stage B (low shift and round bit)
+    logic [63:0] d0, d1, d2, b3;
     logic [5:0]  pa;
     logic        last_lo, sticky_lo, last_sel, sticky_sel, up_b, fill_b;
     always_comb begin
@@ -172,24 +171,97 @@ module opt_shift_fast (
             sticky_sel = sticky_hi_q | sticky_lo;
         end
         up_b = last_sel && (sticky_sel || b3[0]);
+    end
 
-        sum_b = b3 + ((mode_q == 2'd0) ? {63'd0, last_sel} : 64'd0);
-        case (mode_q)
-            2'd0: begin
-                if (left_q) q_d = $signed(bitrev64(b3));
-                else        q_d = sign_q ? -$signed(sum_b) : $signed(sum_b);
+    logic [63:0] b3_q;
+    logic [1:0]  mode_q2;
+    logic        left_q2, sign_q2, last_sel_q2, up_q2, vld_b_q;
+    always_ff @(posedge clk) begin
+        if (clr) begin
+            b3_q       <= 64'd0;
+            mode_q2    <= 2'd0;
+            left_q2    <= 1'b0;
+            sign_q2    <= 1'b0;
+            last_sel_q2 <= 1'b0;
+            up_q2      <= 1'b0;
+            vld_b_q    <= 1'b0;
+        end else begin
+            vld_b_q <= vld_q;
+            if (vld_q) begin
+                b3_q        <= b3;
+                mode_q2     <= mode_q;
+                left_q2     <= left_q;
+                sign_q2     <= sign_q;
+                last_sel_q2 <= last_sel;
+                up_q2       <= up_b;
             end
-            2'd1: q_d = $signed(b3) + (up_b ? 64'sd1 : 64'sd0);
-            default: q_d = $signed(b3);
-        endcase
+        end
+    end
+
+    // ---------------------------------------------------------------- stage C (two 32-bit adds in parallel)
+    // The final result is base + inc, where inc is zero or one. The low 32 bits add inc; the high
+    // 32 bits add one in parallel and keep both candidates. Carry out of the low half is an AND of
+    // the low bits with inc, so the two halves do not form a 64-bit carry chain.
+    logic [63:0] base_c;
+    logic        inc_c;
+    logic [31:0] lo_c, hi0_c, hi1_c;
+    logic        carry_c, left_out_c;
+    always_comb begin
+        base_c = ((mode_q2 == 2'd0) && !left_q2 && sign_q2) ? ~b3_q : b3_q;
+        if (mode_q2 == 2'd0)
+            inc_c = left_q2 ? 1'b0 : (sign_q2 ^ last_sel_q2);
+        else if (mode_q2 == 2'd1)
+            inc_c = up_q2;
+        else
+            inc_c = 1'b0;
+        lo_c      = base_c[31:0] + {31'd0, inc_c};
+        carry_c   = inc_c && (&base_c[31:0]);
+        hi0_c     = base_c[63:32];
+        hi1_c     = base_c[63:32] + 32'd1;
+        left_out_c = (mode_q2 == 2'd0) && left_q2;
+    end
+
+    logic [31:0] lo_q2, hi0_q2, hi1_q2;
+    logic        carry_q2, left_out_q2, vld_c_q;
+    always_ff @(posedge clk) begin
+        if (clr) begin
+            lo_q2       <= 32'd0;
+            hi0_q2      <= 32'd0;
+            hi1_q2      <= 32'd0;
+            carry_q2    <= 1'b0;
+            left_out_q2 <= 1'b0;
+            vld_c_q     <= 1'b0;
+        end else begin
+            vld_c_q <= vld_b_q;
+            if (vld_b_q) begin
+                lo_q2       <= lo_c;
+                hi0_q2      <= hi0_c;
+                hi1_q2      <= hi1_c;
+                carry_q2    <= carry_c;
+                left_out_q2 <= left_out_c;
+            end
+        end
+    end
+
+    // ---------------------------------------------------------------- stage D (final select and answer)
+    logic [63:0] q_d;
+    logic        vld_d_q;
+    always_comb begin
+        if (left_out_q2) q_d = bitrev64({hi0_q2, lo_q2});
+        else             q_d = {carry_q2 ? hi1_q2 : hi0_q2, lo_q2};
     end
 
     always_ff @(posedge clk) begin
         if (clr) begin
-            q <= 64'sd0;
-        end else if (vld_q) begin
-            q <= $signed(q_d);
+            q       <= 64'sd0;
+            vld_d_q <= 1'b0;
+        end else begin
+            vld_d_q <= vld_c_q;
+            if (vld_c_q) q <= $signed(q_d);
         end
     end
+
+    assign busy = vld_d_q;
+    assign done = vld_d_q;
 
 endmodule
