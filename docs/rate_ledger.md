@@ -43,7 +43,11 @@ A component passes the **general engine floor** when its internal stream reaches
 
 The current `tile_reencode` walks one scalar value per clock inside a serial state machine. It fails the line-rate test and the general engine floor. It needs a streaming tile codec design before integration.
 
+`out_stream512` OOC synthesis at the 8.000 ns probe: **1,429 LUT, 4,235 FF, 0 DSP, 0 BRAM, 4.674 ns / 4 levels**. The path is short; one output register can remove the remaining 4.000 ns gap.
+
 `opt_vpow_dual` OOC synthesis at the 8.000 ns probe: **2,016 LUT, 370 FF, 0 DSP, 2 BRAM, 21.234 ns / 30 levels**. Two write-through `exp2_neg` paths make the combinational path long and the block too large for direct replication to 10 GB/s. A general optimizer vector unit needs a shared or banked design, not eight copies of this block.
+
+`exp2_neg_pipe` passes **10,000 exact-match checks** against the combinational `exp2_neg`. OOC at the 8.000 ns probe: **470 LUT, 720 FF, 0 DSP, 2 BRAM, 4.959 ns / 9 levels**. The worst path is now the 33-bit subtract `t1 - t0` (8 CARRY4 cells). It meets 8.000 ns and misses 4.000 ns by 0.959 ns; the measured fix is to split that subtract into low-16 and high-17 halves with a registered borrow.
 
 ## Components with no rate bench yet
 

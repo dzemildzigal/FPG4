@@ -1,0 +1,195 @@
+`timescale 1ns/1ps
+
+// exp2_neg_pipe: pipelined form of exp2_neg with the same arithmetic and the same bit-exact result.
+//
+// The combinational exp2_neg puts the ROM lookup, signed difference, 33 by 8 multiply, add, and
+// 62-bit octave shift in one path. This block splits that path across nine clocks while keeping every
+// intermediate value identical to the original expression. The multiply runs as an eight-term
+// shift-add tree: term register, pair sum, quad sum, final sum.
+
+module exp2_neg_pipe
+#(
+    parameter int unsigned OCTAVE_LIMIT = 32
+)(
+    input  logic        clk,
+    input  logic        clr,
+    input  logic [31:0] k,      // the count of 1/65536 of an octave, non negative
+    output logic [30:0] e       // 2^(-k/65536) in Q30, zero below the limit; nine clocks after k
+);
+
+    // ------------------------------------------------------------------ stage 1: input register
+    logic [31:0] k_q;
+    always_ff @(posedge clk) begin
+        if (clr) k_q <= 32'd0;
+        else     k_q <= k;
+    end
+
+    logic [8:0] hi0, hi1;
+    assign hi0 = {1'b0, k_q[15:8]};
+    assign hi1 = {1'b0, k_q[15:8]} + 9'd1;
+
+    logic [30:0] t0_c, t1_c;
+    exp2_rom u_lo (.i(hi0), .q(t0_c));
+    exp2_rom u_hi (.i(hi1), .q(t1_c));
+
+    // ------------------------------------------------------------------ stage 2: ROM and fields
+    logic [30:0] t0_q, t1_q;
+    logic [7:0]  w_q;
+    logic [15:0] whole_q;
+    always_ff @(posedge clk) begin
+        if (clr) begin
+            t0_q    <= 31'd0;
+            t1_q    <= 31'd0;
+            w_q     <= 8'd0;
+            whole_q <= 16'd0;
+        end else begin
+            t0_q    <= t0_c;
+            t1_q    <= t1_c;
+            w_q     <= k_q[7:0];
+            whole_q <= k_q[31:16];
+        end
+    end
+
+    // ------------------------------------------------------------------ stage 3: difference
+    logic signed [32:0] diff_c;
+    assign diff_c = $signed({1'b0, t1_q}) - $signed({1'b0, t0_q});
+
+    logic signed [32:0] diff_q;
+    logic [30:0]        t0_3;
+    logic [7:0]         w_3;
+    logic [15:0]        whole_3;
+    always_ff @(posedge clk) begin
+        if (clr) begin
+            diff_q  <= 33'sd0;
+            t0_3    <= 31'd0;
+            w_3     <= 8'd0;
+            whole_3 <= 16'd0;
+        end else begin
+            diff_q  <= diff_c;
+            t0_3    <= t0_q;
+            w_3     <= w_q;
+            whole_3 <= whole_q;
+        end
+    end
+
+    // ------------------------------------------------------------------ stage 4: shifted terms
+    // The 33 by 8 multiply runs as an eight-term shift-add tree: term registers, pair sums,
+    // quad sums, final sum. Each stage has one short 42-bit add path instead of one long carry chain.
+    logic signed [41:0] d42;
+    logic signed [41:0] term_c [0:7];
+    always_comb begin
+        d42 = {{9{diff_q[32]}}, diff_q};
+        for (int k = 0; k < 8; k++)
+            term_c[k] = w_3[k] ? (d42 <<< k) : 42'sd0;
+    end
+
+    logic signed [41:0] term_q [0:7];
+    logic [30:0]        t0_4;
+    logic [15:0]        whole_4;
+    always_ff @(posedge clk) begin
+        if (clr) begin
+            for (int k = 0; k < 8; k++) term_q[k] <= 42'sd0;
+            t0_4    <= 31'd0;
+            whole_4 <= 16'd0;
+        end else begin
+            for (int k = 0; k < 8; k++) term_q[k] <= term_c[k];
+            t0_4    <= t0_3;
+            whole_4 <= whole_3;
+        end
+    end
+
+    // ------------------------------------------------------------------ stage 5: pair sums
+    logic signed [42:0] pair_c [0:3];
+    logic signed [42:0] pair_q [0:3];
+    always_comb begin
+        for (int k = 0; k < 4; k++)
+            pair_c[k] = {term_q[2*k][41], term_q[2*k]} +
+                        {term_q[2*k+1][41], term_q[2*k+1]};
+    end
+
+    logic [30:0] t0_5;
+    logic [15:0] whole_5;
+    always_ff @(posedge clk) begin
+        if (clr) begin
+            for (int k = 0; k < 4; k++) pair_q[k] <= 43'sd0;
+            t0_5    <= 31'd0;
+            whole_5 <= 16'd0;
+        end else begin
+            for (int k = 0; k < 4; k++) pair_q[k] <= pair_c[k];
+            t0_5    <= t0_4;
+            whole_5 <= whole_4;
+        end
+    end
+
+    // ------------------------------------------------------------------ stage 6: quad sums
+    logic signed [42:0] quad_c [0:1];
+    logic signed [42:0] quad_q [0:1];
+    always_comb begin
+        quad_c[0] = pair_q[0] + pair_q[1];
+        quad_c[1] = pair_q[2] + pair_q[3];
+    end
+
+    logic [30:0] t0_6;
+    logic [15:0] whole_6;
+    always_ff @(posedge clk) begin
+        if (clr) begin
+            quad_q[0] <= 43'sd0;
+            quad_q[1] <= 43'sd0;
+            t0_6    <= 31'd0;
+            whole_6 <= 16'd0;
+        end else begin
+            quad_q[0] <= quad_c[0];
+            quad_q[1] <= quad_c[1];
+            t0_6    <= t0_5;
+            whole_6 <= whole_5;
+        end
+    end
+
+    // ------------------------------------------------------------------ stage 7: final sum
+    logic signed [42:0] prod_sum;
+    assign prod_sum = quad_q[0] + quad_q[1];
+
+    logic signed [41:0] prod_q;
+    logic [30:0]        t0_7;
+    logic [15:0]        whole_7;
+    always_ff @(posedge clk) begin
+        if (clr) begin
+            prod_q  <= 42'sd0;
+            t0_7    <= 31'd0;
+            whole_7 <= 16'd0;
+        end else begin
+            prod_q  <= prod_sum[41:0];
+            t0_7    <= t0_6;
+            whole_7 <= whole_6;
+        end
+    end
+
+    // ------------------------------------------------------------------ stage 5: interpolation add
+    logic signed [32:0] interp_s;
+    assign interp_s = prod_q >>> 8;
+
+    logic [30:0] interp_q;
+    logic [15:0] whole_8;
+    always_ff @(posedge clk) begin
+        if (clr) begin
+            interp_q <= 31'd0;
+            whole_8  <= 16'd0;
+        end else begin
+            interp_q <= t0_7 + interp_s[30:0];
+            whole_8  <= whole_7;
+        end
+    end
+
+    // ------------------------------------------------------------------ stage 6: octave shift and limit
+    logic [61:0] shifted_c;
+    always_comb begin
+        shifted_c = {31'd0, interp_q} >> whole_8[5:0];
+    end
+
+    always_ff @(posedge clk) begin
+        if (clr) e <= 31'd0;
+        else if (whole_8 > OCTAVE_LIMIT[15:0]) e <= 31'd0;
+        else e <= shifted_c[30:0];
+    end
+
+endmodule
