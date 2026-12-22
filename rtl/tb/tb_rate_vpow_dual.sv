@@ -55,15 +55,42 @@ module tb_rate_vpow_dual;
     int first_out_cyc = -1, last_out_cyc = -1;
     int value_errors = 0;
 
+    // Expected results arrive from the two reference units at their own fixed latency. Store them in order
+    // and compare against the DUT result stream, so the check proves value equality and stream order.
+    localparam int QN = 16384;
+    logic [30:0] exp_inv_mant [0:QN-1];
+    logic signed [10:0] exp_inv_re [0:QN-1];
+    logic [3:0] exp_inv_tag [0:QN-1];
+    logic [30:0] exp_sq_mant [0:QN-1];
+    logic signed [10:0] exp_sq_re [0:QN-1];
+    logic [3:0] exp_sq_tag [0:QN-1];
+    int exp_wr = 0;
+    int exp_rd = 0;
+
     always @(posedge clk) begin
+        if (!clr && ref_inv_valid && ref_sq_valid) begin
+            exp_inv_mant[exp_wr] <= ref_inv_mant;
+            exp_inv_re[exp_wr]   <= ref_inv_re;
+            exp_inv_tag[exp_wr]  <= ref_inv_tag;
+            exp_sq_mant[exp_wr]  <= ref_sq_mant;
+            exp_sq_re[exp_wr]    <= ref_sq_re;
+            exp_sq_tag[exp_wr]   <= ref_sq_tag;
+            exp_wr <= exp_wr + 1;
+        end
         if (!clr && out_valid) begin
             if (out_beats == 0) first_out_cyc <= cyc;
             last_out_cyc <= cyc;
-            if (!ref_inv_valid || !ref_sq_valid) value_errors <= value_errors + 1;
-            if (out_mant_inv !== ref_inv_mant || out_re_inv !== ref_inv_re || out_tag !== ref_inv_tag)
+            if (exp_rd >= exp_wr) begin
                 value_errors <= value_errors + 1;
-            if (out_mant_sq !== ref_sq_mant || out_re_sq !== ref_sq_re || out_tag !== ref_sq_tag)
-                value_errors <= value_errors + 1;
+            end else begin
+                if (out_mant_inv !== exp_inv_mant[exp_rd] || out_re_inv !== exp_inv_re[exp_rd] ||
+                    out_tag !== exp_inv_tag[exp_rd])
+                    value_errors <= value_errors + 1;
+                if (out_mant_sq !== exp_sq_mant[exp_rd] || out_re_sq !== exp_sq_re[exp_rd] ||
+                    out_tag !== exp_sq_tag[exp_rd])
+                    value_errors <= value_errors + 1;
+                exp_rd <= exp_rd + 1;
+            end
             out_beats <= out_beats + 1;
         end
     end
