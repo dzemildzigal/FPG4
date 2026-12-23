@@ -250,12 +250,62 @@ module opt_mul_low4 (
         end
     end
 
-    // ---------------------------------------------------------------- stage A: four 16x16 products
+    // ---------------------------------------------------------------- stage M1: 8x8 partial products
+    // Each 16x16 product is four unsigned 8x8 products. The partials are registered before the
+    // 32-bit join so one 16x16 multiply does not sit in one clock.
+    logic        m1_vld, m1_first, m1_last, m1_sign;
+    logic [3:0]  m1_tag;
+    logic [31:0] m1_md;
+    logic [15:0] m1_p0 [4], m1_p1 [4], m1_p2 [4], m1_p3 [4];
+    logic [1:0]  m1_sh [4];
+
+    always_ff @(posedge clk) begin
+        if (clr) begin
+            m1_vld <= 1'b0;
+            m1_first <= 1'b0;
+            m1_last <= 1'b0;
+            m1_sign <= 1'b0;
+            m1_tag <= 4'd0;
+            m1_md <= 32'd0;
+            for (int k = 0; k < 4; k++) begin
+                m1_p0[k] <= 16'd0; m1_p1[k] <= 16'd0;
+                m1_p2[k] <= 16'd0; m1_p3[k] <= 16'd0;
+                m1_sh[k] <= 2'd0;
+            end
+        end else begin
+            m1_vld <= p_vld;
+            if (p_vld) begin
+                m1_first <= p_first;
+                m1_last  <= p_last;
+                m1_sign  <= p_sign;
+                m1_tag   <= p_tag;
+                m1_md    <= p_md;
+                for (int k = 0; k < 4; k++) begin
+                    m1_p0[k] <= 16'(p_opa[k][7:0])  * 16'(p_opb[k][7:0]);
+                    m1_p1[k] <= 16'(p_opa[k][15:8]) * 16'(p_opb[k][7:0]);
+                    m1_p2[k] <= 16'(p_opa[k][7:0])  * 16'(p_opb[k][15:8]);
+                    m1_p3[k] <= 16'(p_opa[k][15:8]) * 16'(p_opb[k][15:8]);
+                    m1_sh[k] <= p_sh[k];
+                end
+            end
+        end
+    end
+
+    // ---------------------------------------------------------------- stage A: join the 8x8 partials
     logic        a_vld, a_first, a_last, a_sign;
     logic [3:0]  a_tag;
     logic [31:0] a_md;
     logic [31:0] a_p [4];
     logic [1:0]  a_sh [4];
+
+    logic [31:0] m_t01 [4], m_t23 [4], m_sum [4];
+    always_comb begin
+        for (int k = 0; k < 4; k++) begin
+            m_t01[k] = 32'(m1_p0[k]) + (32'(m1_p1[k]) << 8);
+            m_t23[k] = (32'(m1_p2[k]) << 8) + (32'(m1_p3[k]) << 16);
+            m_sum[k] = m_t01[k] + m_t23[k];
+        end
+    end
 
     always_ff @(posedge clk) begin
         if (clr) begin
@@ -270,54 +320,110 @@ module opt_mul_low4 (
                 a_sh[k] <= 2'd0;
             end
         end else begin
-            a_vld <= p_vld;
-            if (p_vld) begin
-                a_first <= p_first;
-                a_last  <= p_last;
-                a_sign  <= p_sign;
-                a_tag   <= p_tag;
-                a_md    <= p_md;
+            a_vld <= m1_vld;
+            if (m1_vld) begin
+                a_first <= m1_first;
+                a_last  <= m1_last;
+                a_sign  <= m1_sign;
+                a_tag   <= m1_tag;
+                a_md    <= m1_md;
                 for (int k = 0; k < 4; k++) begin
-                    a_p[k]  <= p_opa[k] * p_opb[k];
-                    a_sh[k] <= p_sh[k];
+                    a_p[k]  <= m_sum[k];
+                    a_sh[k] <= m1_sh[k];
                 end
             end
         end
     end
 
-    // ---------------------------------------------------------------- stage B: align, add, sign
+    // ---------------------------------------------------------------- stage B1: align and pair sums
     logic [63:0] term [4];
-    logic [63:0] sum01, sum23, gsum, acc_next;
-    logic [63:0] acc_q;
+    logic [63:0] sum01_c, sum23_c;
+    logic        b1_vld, b1_first, b1_last, b1_sign;
+    logic [3:0]  b1_tag;
+    logic [31:0] b1_md;
+    logic [63:0] b1_sum01, b1_sum23;
 
     always_comb begin
         for (int k = 0; k < 4; k++) begin
             term[k] = 64'(a_p[k]) << (16 * a_sh[k]);
         end
-        sum01 = term[0] + term[1];
-        sum23 = term[2] + term[3];
-        gsum  = sum01 + sum23;
-        acc_next = (a_first ? 64'd0 : acc_q) + gsum;
+        sum01_c = term[0] + term[1];
+        sum23_c = term[2] + term[3];
     end
 
+    always_ff @(posedge clk) begin
+        if (clr) begin
+            b1_vld <= 1'b0;
+            b1_first <= 1'b0;
+            b1_last <= 1'b0;
+            b1_sign <= 1'b0;
+            b1_tag <= 4'd0;
+            b1_md <= 32'd0;
+            b1_sum01 <= 64'd0;
+            b1_sum23 <= 64'd0;
+        end else begin
+            b1_vld <= a_vld;
+            if (a_vld) begin
+                b1_first <= a_first;
+                b1_last  <= a_last;
+                b1_sign  <= a_sign;
+                b1_tag   <= a_tag;
+                b1_md    <= a_md;
+                b1_sum01 <= sum01_c;
+                b1_sum23 <= sum23_c;
+            end
+        end
+    end
+
+    // ---------------------------------------------------------------- stage B2: join and accumulate
+    logic [63:0] gsum_c, acc_next;
+    logic [63:0] acc_q;
+    logic        b2_vld, b2_last, b2_sign;
+    logic [3:0]  b2_tag;
+    logic [31:0] b2_md;
+    logic [63:0] b2_acc;
+
+    always_comb begin
+        gsum_c   = b1_sum01 + b1_sum23;
+        acc_next = (b1_first ? 64'd0 : acc_q) + gsum_c;
+    end
+
+    always_ff @(posedge clk) begin
+        if (clr) begin
+            acc_q <= 64'd0;
+            b2_vld <= 1'b0;
+            b2_last <= 1'b0;
+            b2_sign <= 1'b0;
+            b2_tag <= 4'd0;
+            b2_md <= 32'd0;
+            b2_acc <= 64'd0;
+        end else begin
+            b2_vld <= b1_vld;
+            if (b1_vld) begin
+                acc_q  <= acc_next;
+                b2_acc <= acc_next;
+                b2_last <= b1_last;
+                b2_sign <= b1_sign;
+                b2_tag  <= b1_tag;
+                b2_md   <= b1_md;
+            end
+        end
+    end
+
+    // ---------------------------------------------------------------- stage B3: sign and response
     always_ff @(posedge clk) begin
         if (clr) begin
             rsp_valid <= 1'b0;
             rsp_p <= 64'sd0;
             rsp_tag <= 4'd0;
             rsp_md <= 32'd0;
-            acc_q <= 64'd0;
         end else begin
             rsp_valid <= 1'b0;
-            if (a_vld) begin
-                if (a_last) begin
-                    rsp_valid <= 1'b1;
-                    rsp_p <= a_sign ? -$signed(acc_next) : $signed(acc_next);
-                    rsp_tag <= a_tag;
-                    rsp_md <= a_md;
-                end else begin
-                    acc_q <= acc_next;
-                end
+            if (b2_vld && b2_last) begin
+                rsp_valid <= 1'b1;
+                rsp_p <= b2_sign ? -$signed(b2_acc) : $signed(b2_acc);
+                rsp_tag <= b2_tag;
+                rsp_md <= b2_md;
             end
         end
     end
