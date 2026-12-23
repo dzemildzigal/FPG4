@@ -57,7 +57,7 @@ module collector_row64
                 end
             end
 
-            collector_pipe64 #(.FMT(FMT), .LANES(LANES), .BLOCK(BLOCK)) u_col (
+            collector_pipe64 #(.FMT(FMT), .LANES(LANES), .BLOCK(BLOCK), .HAS_EXT(1'b0)) u_col (
                 .clk(clk), .clr(clr),
                 .in_valid(in_valid), .in_block(2'(g)), .in_sum(blk_sum), .in_relu(in_relu),
                 .p_exp(p_exp), .up(up), .rq_mode(rq_mode), .rq_mask(rq_mask),

@@ -20,7 +20,10 @@ module collector_pipe64
 #(
     parameter scale_fmt_e FMT   = SCALE_UE6M2,
     parameter int unsigned LANES = 64,
-    parameter int unsigned BLOCK = 16
+    parameter int unsigned BLOCK = 16,
+    // 1 = build the external block encode path and its wide input muxes. The row wrapper ties
+    // the external path off, so it sets HAS_EXT=0 and keeps only the normal forward path.
+    parameter bit HAS_EXT = 1'b1
 )(
     input  logic                    clk,
     input  logic                    clr,
@@ -200,73 +203,102 @@ module collector_pipe64
     localparam int unsigned PRE_DELAY = 4;
     localparam int unsigned EXT_LAT   = ENC_LAT + PRE_DELAY;
 
-    logic [PRE_DELAY-1:0]    ext_v_d;
-    logic signed [8:0]       ext_pe_d[PRE_DELAY];
-    logic                    ext_up_d[PRE_DELAY];
-    logic [ACC_W-1:0]        ext_amax_d[PRE_DELAY];
-    always_ff @(posedge clk) begin
-        if (clr) begin
-            ext_v_d <= '0;
-            for (int d = 0; d < PRE_DELAY; d++) begin
-                ext_pe_d[d]   <= '0;
-                ext_up_d[d]   <= 1'b0;
-                ext_amax_d[d] <= '0;
-            end
-        end else begin
-            ext_v_d[0]    <= ext_start;
-            ext_pe_d[0]   <= ext_p_exp;
-            ext_up_d[0]   <= ext_up;
-            ext_amax_d[0] <= ext_amax;
-            for (int d = 1; d < PRE_DELAY; d++) begin
-                ext_v_d[d]    <= ext_v_d[d-1];
-                ext_pe_d[d]   <= ext_pe_d[d-1];
-                ext_up_d[d]   <= ext_up_d[d-1];
-                ext_amax_d[d] <= ext_amax_d[d-1];
-            end
-        end
-    end
-
-    logic                    ext_in_v;
-    assign ext_in_v = ext_v_d[PRE_DELAY-1];
     logic                    enc_in_valid;
     logic signed [8:0]       enc_in_pe;
     logic                    enc_in_up;
     logic [ACC_W-1:0]        enc_in_amax;
     logic signed [ACC_W-1:0] enc_in_mag[BLOCK];
     logic                    enc_in_sgn[BLOCK];
-    assign enc_in_valid = ext_in_v ? 1'b1 : v5;
-    // Two wide source buses share the encoder. Pack the two-bit select into LUT6_2 pairs:
-    // measured on the device, 832 bits of 2:1 mux cost 416 LUTs with explicit pairs.
-    for (genvar p = 0; p < ACC_W/2; p++) begin : g_amax_mux
-        mux2_pair u_m (.sel(ext_in_v),
-            .a0(s5_amax[2*p]), .b0(ext_amax_d[PRE_DELAY-1][2*p]),
-            .a1(s5_amax[2*p+1]), .b1(ext_amax_d[PRE_DELAY-1][2*p+1]),
-            .y0(enc_in_amax[2*p]), .y1(enc_in_amax[2*p+1]));
-    end
-    for (genvar p = 0; p < 4; p++) begin : g_pe_mux
-        mux2_pair u_m (.sel(ext_in_v),
-            .a0(s5_pe[2*p]), .b0(ext_pe_d[PRE_DELAY-1][2*p]),
-            .a1(s5_pe[2*p+1]), .b1(ext_pe_d[PRE_DELAY-1][2*p+1]),
-            .y0(enc_in_pe[2*p]), .y1(enc_in_pe[2*p+1]));
-    end
-    mux2_pair u_peup_mux (.sel(ext_in_v),
-        .a0(s5_pe[8]), .b0(ext_pe_d[PRE_DELAY-1][8]),
-        .a1(s5_up),    .b1(ext_up_d[PRE_DELAY-1]),
-        .y0(enc_in_pe[8]), .y1(enc_in_up));
-    for (genvar i = 0; i < BLOCK; i++) begin : g_block_mux
-        for (genvar p = 0; p < ACC_W/2; p++) begin : g_mag_mux
-            mux2_pair u_m (.sel(ext_start),
-                .a0(s1_mag[i][2*p]),   .b0(ext_v[i][2*p]),
-                .a1(s1_mag[i][2*p+1]), .b1(ext_v[i][2*p+1]),
-                .y0(enc_in_mag[i][2*p]), .y1(enc_in_mag[i][2*p+1]));
+    logic                    ext_now;
+
+    generate
+        if (HAS_EXT) begin : g_ext
+            logic [PRE_DELAY-1:0]    ext_v_d;
+            logic signed [8:0]       ext_pe_d[PRE_DELAY];
+            logic                    ext_up_d[PRE_DELAY];
+            logic [ACC_W-1:0]        ext_amax_d[PRE_DELAY];
+            always_ff @(posedge clk) begin
+                if (clr) begin
+                    ext_v_d <= '0;
+                    for (int d = 0; d < PRE_DELAY; d++) begin
+                        ext_pe_d[d]   <= '0;
+                        ext_up_d[d]   <= 1'b0;
+                        ext_amax_d[d] <= '0;
+                    end
+                end else begin
+                    ext_v_d[0]    <= ext_start;
+                    ext_pe_d[0]   <= ext_p_exp;
+                    ext_up_d[0]   <= ext_up;
+                    ext_amax_d[0] <= ext_amax;
+                    for (int d = 1; d < PRE_DELAY; d++) begin
+                        ext_v_d[d]    <= ext_v_d[d-1];
+                        ext_pe_d[d]   <= ext_pe_d[d-1];
+                        ext_up_d[d]   <= ext_up_d[d-1];
+                        ext_amax_d[d] <= ext_amax_d[d-1];
+                    end
+                end
+            end
+
+            logic ext_in_v;
+            assign ext_in_v = ext_v_d[PRE_DELAY-1];
+            assign enc_in_valid = ext_in_v ? 1'b1 : v5;
+            // Two wide source buses share the encoder. Pack the two-bit select into LUT6_2 pairs:
+            // measured on the device, 832 bits of 2:1 mux cost 416 LUTs with explicit pairs.
+            for (genvar p = 0; p < ACC_W/2; p++) begin : g_amax_mux
+                mux2_pair u_m (.sel(ext_in_v),
+                    .a0(s5_amax[2*p]), .b0(ext_amax_d[PRE_DELAY-1][2*p]),
+                    .a1(s5_amax[2*p+1]), .b1(ext_amax_d[PRE_DELAY-1][2*p+1]),
+                    .y0(enc_in_amax[2*p]), .y1(enc_in_amax[2*p+1]));
+            end
+            for (genvar p = 0; p < 4; p++) begin : g_pe_mux
+                mux2_pair u_m (.sel(ext_in_v),
+                    .a0(s5_pe[2*p]), .b0(ext_pe_d[PRE_DELAY-1][2*p]),
+                    .a1(s5_pe[2*p+1]), .b1(ext_pe_d[PRE_DELAY-1][2*p+1]),
+                    .y0(enc_in_pe[2*p]), .y1(enc_in_pe[2*p+1]));
+            end
+            mux2_pair u_peup_mux (.sel(ext_in_v),
+                .a0(s5_pe[8]), .b0(ext_pe_d[PRE_DELAY-1][8]),
+                .a1(s5_up),    .b1(ext_up_d[PRE_DELAY-1]),
+                .y0(enc_in_pe[8]), .y1(enc_in_up));
+            for (genvar i = 0; i < BLOCK; i++) begin : g_block_mux
+                for (genvar p = 0; p < ACC_W/2; p++) begin : g_mag_mux
+                    mux2_pair u_m (.sel(ext_start),
+                        .a0(s1_mag[i][2*p]),   .b0(ext_v[i][2*p]),
+                        .a1(s1_mag[i][2*p+1]), .b1(ext_v[i][2*p+1]),
+                        .y0(enc_in_mag[i][2*p]), .y1(enc_in_mag[i][2*p+1]));
+                end
+            end
+            for (genvar p = 0; p < BLOCK/2; p++) begin : g_sgn_mux
+                mux2_pair u_m (.sel(ext_start),
+                    .a0(s1_sgn[2*p]), .b0(ext_vs[2*p]),
+                    .a1(s1_sgn[2*p+1]), .b1(ext_vs[2*p+1]),
+                    .y0(enc_in_sgn[2*p]), .y1(enc_in_sgn[2*p+1]));
+            end
+
+            (* shreg_extract = "no" *) logic [EXT_LAT-1:0] ext_d;
+            always_ff @(posedge clk) begin
+                if (clr) begin
+                    ext_d <= '0;
+                end else begin
+                    ext_d[0] <= ext_start;
+                    for (int d = 1; d < EXT_LAT; d++) ext_d[d] <= ext_d[d-1];
+                end
+            end
+            assign ext_now = ext_d[EXT_LAT-1];
+        end else begin : g_no_ext
+            assign enc_in_valid = v5;
+            assign enc_in_pe    = s5_pe;
+            assign enc_in_up    = s5_up;
+            assign enc_in_amax  = s5_amax;
+            always_comb begin
+                for (int i = 0; i < BLOCK; i++) begin
+                    enc_in_mag[i] = s1_mag[i];
+                    enc_in_sgn[i] = s1_sgn[i];
+                end
+            end
+            assign ext_now = 1'b0;
         end
-    end
-    for (genvar p = 0; p < BLOCK/2; p++) begin : g_sgn_mux
-        mux2_pair u_m (.sel(ext_start),
-            .a0(s1_sgn[2*p]), .b0(ext_vs[2*p]),
-            .a1(s1_sgn[2*p+1]), .b1(ext_vs[2*p+1]),
-            .y0(enc_in_sgn[2*p]), .y1(enc_in_sgn[2*p+1]));
-    end
+    endgenerate
 
     enc_block_pipe #(.FMT(FMT), .LANES(BLOCK), .PRE_DELAY(PRE_DELAY)) u_enc (
         .clk(clk), .clr(clr), .in_valid(enc_in_valid), .p_exp(enc_in_pe), .up(enc_in_up),
@@ -277,29 +309,22 @@ module collector_pipe64
     // external blocks align to the delayed ext_start pulse.
     (* shreg_extract = "no" *) logic [1:0] blk_d[0:ENC_LAT-1];
     logic       last_d[0:ENC_LAT-1];
-
-    (* shreg_extract = "no" *) logic [EXT_LAT-1:0] ext_d;
     always_ff @(posedge clk) begin
         if (clr) begin
             for (int d = 0; d < ENC_LAT; d++) begin
                 blk_d[d] <= '0;
                 last_d[d] <= 1'b0;
             end
-            ext_d <= '0;
         end else begin
             blk_d[0] <= s5_blk;
             last_d[0] <= s5_last;
-            ext_d[0] <= ext_start;
             for (int d = 1; d < ENC_LAT; d++) begin
                 blk_d[d] <= blk_d[d-1];
                 last_d[d] <= last_d[d-1];
             end
-            for (int d = 1; d < EXT_LAT; d++) ext_d[d] <= ext_d[d-1];
         end
     end
 
-    logic ext_now;
-    assign ext_now     = ext_d[EXT_LAT-1];
     assign out_valid   = enc_valid && !ext_now;
     assign ext_out_valid = enc_valid && ext_now;
     assign out_block   = blk_d[ENC_LAT-1];
