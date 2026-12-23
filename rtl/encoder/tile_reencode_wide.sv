@@ -357,6 +357,7 @@ module tile_reencode_wide
     end
 
     // Stage C: apply the rounding shift to each row entry; third maximum-code level.
+    (* shreg_extract = "no" *)
     logic [895:0] sc_mtab_c;
     logic [95:0]  sc_k3_c;
 
@@ -400,6 +401,7 @@ module tile_reencode_wide
     logic          sc_v, sc_up, sc_tr;
     logic signed [8:0] sc_p;
     logic [1023:0] sc_pay;
+    (* shreg_extract = "no" *)
     logic [895:0]  sc_mtab;
     logic [95:0]   sc_E;
     logic [95:0]   sc_k3;
@@ -429,6 +431,7 @@ module tile_reencode_wide
     logic          sd_v, sd_up, sd_tr;
     logic signed [8:0] sd_p;
     logic [1023:0] sd_pay;
+    (* shreg_extract = "no" *)
     logic [895:0]  sd_mtab;
     logic [95:0]   sd_E;
     logic [47:0]   sd_km;
@@ -468,6 +471,7 @@ module tile_reencode_wide
     logic          se_v, se_up, se_tr;
     logic signed [8:0] se_p;
     logic [1023:0] se_pay;
+    (* shreg_extract = "no" *)
     logic [895:0]  se_mtab;
     logic [95:0]   se_E;
     logic [111:0]  se_Mmax;
@@ -493,6 +497,7 @@ module tile_reencode_wide
     logic          sf_v, sf_up, sf_tr;
     logic signed [8:0] sf_p;
     logic [1023:0] sf_pay;
+    (* shreg_extract = "no" *)
     logic [895:0]  sf_mtab;
     logic [95:0]   sf_E;
     logic [111:0]  sf_Mmax;
@@ -509,6 +514,7 @@ module tile_reencode_wide
     end
 
     // Stage G: the row key used by the tile maximum tree.
+    (* shreg_extract = "no" *)
     logic [895:0]  s1_mtab_c;
     logic [95:0]   s1_E_c;
     logic [111:0]  s1_Mmax_c;
@@ -544,6 +550,7 @@ module tile_reencode_wide
     logic          s1_v, s1_up, s1_tr;
     logic signed [8:0] s1_p;
     logic [1023:0] s1_pay;
+    (* shreg_extract = "no" *)
     logic [895:0]  s1_mtab;
     logic [95:0]   s1_E;
     logic [111:0]  s1_Mmax;
@@ -599,6 +606,7 @@ module tile_reencode_wide
     logic          s2a_v, s2a_up, s2a_tr;
     logic signed [8:0] s2a_p;
     logic [1023:0] s2a_pay;
+    (* shreg_extract = "no" *)
     logic [895:0]  s2a_mtab;
     logic [95:0]   s2a_E;
     logic [47:0]   s2a_P;
@@ -644,6 +652,7 @@ module tile_reencode_wide
     logic          s2_v, s2_up, s2_tr;
     logic signed [8:0] s2_p;
     logic [1023:0] s2_pay;
+    (* shreg_extract = "no" *)
     logic [895:0]  s2_mtab;
     logic [95:0]   s2_E;
     logic [5:0]    s2_gP [4];
@@ -689,6 +698,7 @@ module tile_reencode_wide
     logic          s3a_v, s3a_up, s3a_tr;
     logic signed [8:0] s3a_p;
     logic [1023:0] s3a_pay;
+    (* shreg_extract = "no" *)
     logic [895:0]  s3a_mtab;
     logic [95:0]   s3a_E;
     logic [12:0]   s3a_k [2];
@@ -712,6 +722,7 @@ module tile_reencode_wide
     logic          s3b_v, s3b_up, s3b_tr;
     logic signed [8:0] s3b_p;
     logic [1023:0] s3b_pay;
+    (* shreg_extract = "no" *)
     logic [895:0]  s3b_mtab;
     logic [95:0]   s3b_E;
     logic [6:0]    s3b_Mwin;
@@ -756,6 +767,7 @@ module tile_reencode_wide
     logic          s3c_v, s3c_up, s3c_tr;
     logic signed [8:0] s3c_p;
     logic [1023:0] s3c_pay;
+    (* shreg_extract = "no" *)
     logic [895:0]  s3c_mtab;
     logic [95:0]   s3c_E;
     logic [6:0]    s3c_Mwin;
@@ -791,6 +803,7 @@ module tile_reencode_wide
     logic          s3_v, s3_up, s3_tr;
     logic signed [8:0] s3_p;
     logic [1023:0] s3_pay;
+    (* shreg_extract = "no" *)
     logic [895:0]  s3_mtab;
     logic [95:0]   s3_E;
     logic [47:0]   s3_amax;
@@ -825,6 +838,7 @@ module tile_reencode_wide
     localparam int unsigned SNAP_LAT = 8;
     logic [SNAP_LAT-1:0] dly_v;
     logic [1023:0] dly_pay [0:SNAP_LAT-1];
+    (* shreg_extract = "no" *)
     logic [895:0]  dly_mtab [0:SNAP_LAT-1];
     logic [95:0]   dly_E [0:SNAP_LAT-1];
     logic signed [8:0] dly_p [0:SNAP_LAT-1];
@@ -868,6 +882,7 @@ module tile_reencode_wide
     logic          s4a_v, s4a_tr;
     logic [7:0]    s4a_scale;
     logic [1023:0] s4a_pay;
+    (* shreg_extract = "no" *)
     logic [895:0]  s4a_mtab;
     logic [95:0]   s4a_E;
     logic [6:0]    s4a_Mwin;
@@ -911,6 +926,7 @@ module tile_reencode_wide
     logic          s4b_v, s4b_tr;
     logic [7:0]    s4b_scale;
     logic [1023:0] s4b_pay;
+    (* shreg_extract = "no" *)
     logic [895:0]  s4b_mtab;
     logic [95:0]   s4b_E;
     logic [6:0]    s4b_Mwin;
@@ -931,6 +947,7 @@ module tile_reencode_wide
     logic          s4_v, s4_tr;
     logic [7:0]    s4_scale;
     logic [1023:0] s4_pay;
+    (* shreg_extract = "no" *)
     logic [895:0]  s4_mtab;
     logic [127:0]  s4_delta;
     logic [63:0]   s4_b;
@@ -991,6 +1008,7 @@ module tile_reencode_wide
     logic          s4d_v, s4d_tr;
     logic [7:0]    s4d_scale;
     logic [1023:0] s4d_pay;
+    (* shreg_extract = "no" *)
     logic [895:0]  s4d_mtab;
     logic [63:0]   s4d_b;
     logic [6:0]    s4d_Mwin;
@@ -1030,6 +1048,7 @@ module tile_reencode_wide
     logic          s5a_v, s5a_tr;
     logic [7:0]    s5a_scale;
     logic [1023:0] s5a_pay;
+    (* shreg_extract = "no" *)
     logic [895:0]  s5a_mtab;
     logic [63:0]   s5a_b;
     logic [15:0]   s5a_neg, s5a_big;
@@ -1052,6 +1071,7 @@ module tile_reencode_wide
     logic          s5_v, s5_tr, s5_clip;
     logic [7:0]    s5_scale;
     logic [1023:0] s5_pay;
+    (* shreg_extract = "no" *)
     logic [895:0]  s5_mtab;
     logic [63:0]   s5_b;
     logic [15:0]   s5_neg, s5_big;
@@ -1097,6 +1117,7 @@ module tile_reencode_wide
     logic          s6a_v, s6a_tr, s6a_clip;
     logic [7:0]    s6a_scale;
     logic [1023:0] s6a_pay;
+    (* shreg_extract = "no" *)
     logic [895:0]  s6a_mtab;
     logic [63:0]   s6a_b;
     logic [15:0]   s6a_neg, s6a_big;
@@ -1118,6 +1139,7 @@ module tile_reencode_wide
     logic          s6_v, s6_tr, s6_clip;
     logic [7:0]    s6_scale;
     logic [1023:0] s6_pay;
+    (* shreg_extract = "no" *)
     logic [895:0]  s6_mtab;
     logic [63:0]   s6_b;
     logic [15:0]   s6_neg, s6_big;
@@ -1167,6 +1189,7 @@ module tile_reencode_wide
     logic          s7a_v, s7a_tr, s7a_clip;
     logic [7:0]    s7a_scale;
     logic [1023:0] s7a_pay;
+    (* shreg_extract = "no" *)
     logic [895:0]  s7a_mtab;
     logic [127:0]  s7a_d2, s7a_d1;
     logic [127:0]  s7a_t0, s7a_t1, s7a_t2, s7a_t3;

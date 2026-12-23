@@ -79,6 +79,7 @@ The wide codec was retimed across seven OOC syntheses:
 - `wide5`: **15,961 LUT, 15,109 FF, 6.571 ns / 7 levels**. Shift-difference stage split into raw, clamp, and delta stages.
 - `wide6`: **15,339 LUT, 16,259 FF, 4.869 ns / 4 levels**. Maximum-code tree split into four levels; row shift metadata added.
 - final `wide7`: **14,449 LUT, 15,401 FF, 0 DSP, 0 BRAM, 3.749 ns / 3 levels**, which meets the 4.000 ns probe with **0.251 ns** margin. The rate stays at 32.250 GB/s with zero gaps and zero stalls.
+- `widemm`: **13,665 LUT, 31,865 FF, 0 DSP, 0 BRAM, 3.749 ns / 3 levels**. The 896-bit per-row threshold tables (`mtab`) now stay in flip-flops instead of shift-register LUT memory (`shreg_extract = "no"`). This removes **784 LUTs** of shift-register memory and adds **16,464 FF**. The rate stays at 32.250 GB/s with zero gaps and zero stalls; 12 fixture tiles, 10 random tiles and 5 rate checks pass. This is the current mapping: LUT is the binding resource under `int25` (50,433 of 53,200), while FF has headroom (55,107 of 106,400 before this block).
 
 `tile_reencode_wide` is not yet connected to `stage2_core` or `weight_reencode_loader`; the legacy `tile_reencode` still serves those blocks until integration.
 
