@@ -49,8 +49,10 @@ module weight_reencode_loader_wide
 
     logic signed [8:0] p_q;
     logic              up_q, tr_q;
-    logic [31:0]       in_left_q, out_left_q, out_cnt_q;
+    logic [31:0]       out_cnt_q;
     logic              in_active_q;
+    logic              in_g_last_q, in_b_last_q, out_b_last_q;
+    logic [15:0]       in_g_left_q, in_b_left_q, out_b_left_q;
     logic [15:0]       g_left_q, n_kb_m1;
     logic              last_g_q;
     logic [GADDRW-1:0] g_addr_q;
@@ -109,9 +111,13 @@ module weight_reencode_loader_wide
             p_q        <= '0;
             up_q       <= 1'b0;
             tr_q       <= 1'b0;
-            in_left_q  <= 32'd0;
             in_active_q <= 1'b0;
-            out_left_q <= 32'd0;
+            in_g_last_q <= 1'b0;
+            in_b_last_q <= 1'b0;
+            out_b_last_q <= 1'b0;
+            in_g_left_q <= 16'd0;
+            in_b_left_q <= 16'd0;
+            out_b_left_q <= 16'd0;
             out_cnt_q  <= 32'd0;
             g_left_q   <= 16'd0;
             n_kb_m1    <= 16'd0;
@@ -135,41 +141,62 @@ module weight_reencode_loader_wide
                         b_addr_q   <= 3'd0;
                         out_cnt_q  <= 32'd0;
                         if ((n_out_blocks == 16'd0) || (n_kb == 16'd0)) begin
-                            in_left_q  <= 32'd0;
-                            in_active_q <= 1'b0;
-                            out_left_q <= 32'd0;
-                            done_q     <= 1'b1;
+                            in_active_q  <= 1'b0;
+                            in_g_last_q  <= 1'b0;
+                            in_b_last_q  <= 1'b0;
+                            out_b_last_q <= 1'b0;
+                            in_g_left_q  <= 16'd0;
+                            in_b_left_q  <= 16'd0;
+                            out_b_left_q <= 16'd0;
+                            done_q       <= 1'b1;
                         end else begin
-                            in_left_q  <= 32'(n_out_blocks) * 32'(n_kb);
-                            in_active_q <= 1'b1;
-                            out_left_q <= 32'(n_out_blocks) * 32'(n_kb);
-                            g_left_q   <= n_kb - 16'd1;
-                            st         <= S_RUN;
+                            in_active_q  <= 1'b1;
+                            in_g_left_q  <= n_kb - 16'd1;
+                            in_g_last_q  <= (n_kb == 16'd1);
+                            in_b_left_q  <= n_out_blocks;
+                            in_b_last_q  <= (n_out_blocks == 16'd1);
+                            out_b_left_q <= n_out_blocks;
+                            out_b_last_q <= (n_out_blocks == 16'd1);
+                            g_left_q     <= n_kb - 16'd1;
+                            st           <= S_RUN;
                         end
                     end
                 end
                 S_RUN: begin
                     if (tr_in_valid && tr_in_ready) begin
-                        in_left_q <= in_left_q - 32'd1;
-                        if (in_left_q == 32'd1) in_active_q <= 1'b0;
+                        if (in_g_last_q) begin
+                            if (in_b_last_q) begin
+                                in_active_q <= 1'b0;
+                            end else begin
+                                in_b_left_q <= in_b_left_q - 16'd1;
+                                in_b_last_q <= (in_b_left_q == 16'd2);
+                                in_g_left_q <= n_kb_m1;
+                                in_g_last_q <= (n_kb_m1 == 16'd0);
+                            end
+                        end else begin
+                            in_g_left_q <= in_g_left_q - 16'd1;
+                            in_g_last_q <= (in_g_left_q == 16'd1);
+                        end
                     end
                     if (tr_out_valid) begin
-                        out_cnt_q  <= out_cnt_q + 32'd1;
-                        out_left_q <= out_left_q - 32'd1;
+                        out_cnt_q <= out_cnt_q + 32'd1;
                         if (tr_out_clip) clips_q <= clips_q + 32'd1;
                         if (last_g_q) begin
                             g_left_q <= n_kb_m1;
                             last_g_q <= (n_kb_m1 == 16'd0);
                             g_addr_q <= '0;
                             b_addr_q <= b_addr_q + 3'd1;
+                            if (out_b_last_q) begin
+                                done_q <= 1'b1;
+                                st     <= S_IDLE;
+                            end else begin
+                                out_b_left_q <= out_b_left_q - 16'd1;
+                                out_b_last_q <= (out_b_left_q == 16'd2);
+                            end
                         end else begin
                             g_left_q <= g_left_q - 16'd1;
                             last_g_q <= (g_left_q == 16'd1);
                             g_addr_q <= g_addr_q + GADDRW'(1);
-                        end
-                        if (out_left_q == 32'd1) begin
-                            done_q <= 1'b1;
-                            st     <= S_IDLE;
                         end
                     end
                 end
