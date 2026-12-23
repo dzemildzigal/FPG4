@@ -49,9 +49,9 @@ module weight_reencode_loader_wide
 
     logic signed [8:0] p_q;
     logic              up_q, tr_q;
-    logic [15:0]       n_kb_m1_q;
     logic [31:0]       in_left_q, out_left_q, out_cnt_q;
-    logic [15:0]       g_left_q;
+    logic [15:0]       g_left_q, n_kb_m1;
+    logic              last_g_q;
     logic [GADDRW-1:0] g_addr_q;
     logic [2:0]        b_addr_q;
     logic [31:0]       clips_q;
@@ -108,11 +108,12 @@ module weight_reencode_loader_wide
             p_q        <= '0;
             up_q       <= 1'b0;
             tr_q       <= 1'b0;
-            n_kb_m1_q  <= 16'd0;
             in_left_q  <= 32'd0;
             out_left_q <= 32'd0;
             out_cnt_q  <= 32'd0;
             g_left_q   <= 16'd0;
+            n_kb_m1    <= 16'd0;
+            last_g_q   <= 1'b0;
             g_addr_q   <= '0;
             b_addr_q   <= 3'd0;
             clips_q    <= 32'd0;
@@ -125,7 +126,8 @@ module weight_reencode_loader_wide
                         p_q        <= p_exp;
                         up_q       <= up;
                         tr_q       <= transpose;
-                        n_kb_m1_q  <= n_kb - 16'd1;
+                        n_kb_m1    <= n_kb - 16'd1;
+                        last_g_q   <= (n_kb == 16'd1);
                         clips_q    <= 32'd0;
                         g_addr_q   <= '0;
                         b_addr_q   <= 3'd0;
@@ -149,12 +151,14 @@ module weight_reencode_loader_wide
                         out_cnt_q  <= out_cnt_q + 32'd1;
                         out_left_q <= out_left_q - 32'd1;
                         if (tr_out_clip) clips_q <= clips_q + 32'd1;
-                        if (g_left_q == 16'd0) begin
-                            g_left_q <= n_kb_m1_q;
+                        if (last_g_q) begin
+                            g_left_q <= n_kb_m1;
+                            last_g_q <= (n_kb_m1 == 16'd0);
                             g_addr_q <= '0;
                             b_addr_q <= b_addr_q + 3'd1;
                         end else begin
                             g_left_q <= g_left_q - 16'd1;
+                            last_g_q <= (g_left_q == 16'd1);
                             g_addr_q <= g_addr_q + GADDRW'(1);
                         end
                         if (out_left_q == 32'd1) begin
