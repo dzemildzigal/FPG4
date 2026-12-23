@@ -5,6 +5,7 @@
 // exp2_neg_pipe instead of the combinational exp2_neg.
 //
 // Pipeline:
+//   input register one clock
 //   log2_q24       seven clocks
 //   Q24 log + exp  one clock
 //   half-power log one clock
@@ -31,11 +32,30 @@ module opt_vpow_pipe
     localparam int unsigned LOG_LAT = 7;
     localparam int unsigned EXP_LAT = 10;
 
-    logic [63:0] x;
-    logic [31:0] L0;
-    always_comb x = (in_vm == '0) ? 64'd1 : 64'(in_vm);
+    logic               in_valid_q;
+    logic               in_sign_q;
+    logic signed [10:0] in_ve_q;
+    logic [3:0]         in_tag_q;
+    logic [63:0]        x_q;
+    logic [31:0]        L0;
 
-    log2_q24 u_log (.clk(clk), .x(x), .y(L0));
+    always_ff @(posedge clk) begin
+        if (clr) begin
+            in_valid_q <= 1'b0;
+            in_sign_q  <= 1'b0;
+            in_ve_q    <= 11'sd0;
+            in_tag_q   <= 4'd0;
+            x_q        <= 64'd1;
+        end else begin
+            in_valid_q <= in_valid;
+            in_sign_q  <= in_sign;
+            in_ve_q    <= in_ve;
+            in_tag_q   <= in_tag;
+            x_q        <= (in_vm == '0) ? 64'd1 : 64'(in_vm);
+        end
+    end
+
+    log2_q24 u_log (.clk(clk), .x(x_q), .y(L0));
 
     logic               sg_d  [0:LOG_LAT-1];
     logic               v_d   [0:LOG_LAT-1];
@@ -51,10 +71,10 @@ module opt_vpow_pipe
                 tag_d[k] <= 4'd0;
             end
         end else begin
-            sg_d[0]  <= in_sign;
-            v_d[0]   <= in_valid;
-            ve_d[0]  <= in_ve;
-            tag_d[0] <= in_tag;
+            sg_d[0]  <= in_sign_q;
+            v_d[0]   <= in_valid_q;
+            ve_d[0]  <= in_ve_q;
+            tag_d[0] <= in_tag_q;
             for (int k = 1; k < LOG_LAT; k++) begin
                 sg_d[k]  <= sg_d[k-1];
                 v_d[k]   <= v_d[k-1];

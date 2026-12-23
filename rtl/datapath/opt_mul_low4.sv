@@ -28,7 +28,18 @@ module opt_mul_low4 (
 );
 
     function automatic logic [63:0] abs64(input logic signed [63:0] x);
-        abs64 = x[63] ? (~$unsigned(x) + 64'd1) : $unsigned(x);
+        logic [63:0] n;
+        logic [15:0] m0, m1, m2, m3;
+        logic c1, c2, c3;
+        n  = ~$unsigned(x);
+        m0 = n[15:0] + 16'd1;
+        c1 = (x[15:0] == 16'd0);
+        m1 = n[31:16] + {15'd0, c1};
+        c2 = (x[31:0] == 32'd0);
+        m2 = n[47:32] + {15'd0, c2};
+        c3 = (x[47:0] == 48'd0);
+        m3 = n[63:48] + {15'd0, c3};
+        abs64 = x[63] ? {m3, m2, m1, m0} : $unsigned(x);
     endfunction
 
     function automatic logic [2:0] nlimbs(input logic [63:0] x);
@@ -110,23 +121,50 @@ module opt_mul_low4 (
         group_has = any;
     endfunction
 
+    // ---------------------------------------------------------------- request register
+    logic                     q_v;
+    logic signed [63:0]       q_a, q_b;
+    logic [3:0]               q_tag;
+    logic [31:0]              q_md;
+
     // ---------------------------------------------------------------- input decode
     logic [63:0] in_abs_a, in_abs_b;
     logic [2:0]  in_la, in_lb;
     logic [1:0]  in_mode;
     logic        in_sign, in_g1, in_g2;
+    logic        in_one_a, in_one_b;
 
     always_comb begin
-        in_abs_a = abs64(req_a);
-        in_abs_b = abs64(req_b);
+        in_abs_a = abs64(q_a);
+        in_abs_b = abs64(q_b);
         in_la    = nlimbs(in_abs_a);
         in_lb    = nlimbs(in_abs_b);
-        in_sign  = req_a[63] ^ req_b[63];
-        if (in_lb <= 3'd1)      in_mode = 2'd0;
-        else if (in_la <= 3'd1) in_mode = 2'd1;
-        else                    in_mode = 2'd2;
-        in_g1 = (in_mode == 2'd2) && group_has(2'd1, in_la, in_lb);
-        in_g2 = (in_mode == 2'd2) && group_has(2'd2, in_la, in_lb);
+        in_sign  = q_a[63] ^ q_b[63];
+        // A signed value fits in one 16-bit limb when its high 48 bits are zero,
+        // or when they are all ones and the low 16 bits are not zero.
+        in_one_a = (q_a[63:16] == 48'd0) ||
+                   ((q_a[63:16] == 48'hFFFF_FFFF_FFFF) && (q_a[15:0] != 16'd0));
+        in_one_b = (q_b[63:16] == 48'd0) ||
+                   ((q_b[63:16] == 48'hFFFF_FFFF_FFFF) && (q_b[15:0] != 16'd0));
+        if (in_one_b)      in_mode = 2'd0;
+        else if (in_one_a) in_mode = 2'd1;
+        else               in_mode = 2'd2;
+    end
+
+    // Second decode stage: limb counts and mode are registered before the group scheduler.
+    logic                     d_v;
+    logic [63:0]              d_abs_a, d_abs_b;
+    logic [2:0]               d_la, d_lb;
+    logic [1:0]               d_mode;
+    logic                     d_sign;
+    logic [3:0]               d_tag;
+    logic [31:0]              d_md;
+    logic                     d_g1, d_g2;
+    logic                     s0_take, d_ready, q_take;
+
+    always_comb begin
+        d_g1 = (d_mode == 2'd2) && group_has(2'd1, d_la, d_lb);
+        d_g2 = (d_mode == 2'd2) && group_has(2'd2, d_la, d_lb);
     end
 
     // ---------------------------------------------------------------- stage 0
@@ -137,7 +175,54 @@ module opt_mul_low4 (
     logic [3:0]  s0_tag;
     logic [31:0] s0_md;
 
-    assign req_ready = !s0_busy;
+    assign s0_take = d_v && !s0_busy;
+    assign d_ready = !d_v || s0_take;
+    assign q_take  = q_v && d_ready;
+    assign req_ready = !q_v || q_take;
+
+    always_ff @(posedge clk) begin
+        if (clr) begin
+            q_v <= 1'b0;
+            q_a <= 64'sd0;
+            q_b <= 64'sd0;
+            q_tag <= 4'd0;
+            q_md <= 32'd0;
+        end else if (req_ready) begin
+            q_v <= req_valid;
+            if (req_valid) begin
+                q_a   <= req_a;
+                q_b   <= req_b;
+                q_tag <= req_tag;
+                q_md  <= req_md;
+            end
+        end
+    end
+
+    always_ff @(posedge clk) begin
+        if (clr) begin
+            d_v <= 1'b0;
+            d_abs_a <= 64'd0;
+            d_abs_b <= 64'd0;
+            d_la <= 3'd0;
+            d_lb <= 3'd0;
+            d_mode <= 2'd0;
+            d_sign <= 1'b0;
+            d_tag <= 4'd0;
+            d_md <= 32'd0;
+        end else if (d_ready) begin
+            d_v <= q_v;
+            if (q_v) begin
+                d_abs_a <= in_abs_a;
+                d_abs_b <= in_abs_b;
+                d_la    <= in_la;
+                d_lb    <= in_lb;
+                d_mode  <= in_mode;
+                d_sign  <= in_sign;
+                d_tag   <= q_tag;
+                d_md    <= q_md;
+            end
+        end
+    end
 
     always_ff @(posedge clk) begin
         if (clr) begin
@@ -157,22 +242,22 @@ module opt_mul_low4 (
             s0_tag <= 4'd0;
             s0_md <= 32'd0;
         end else if (!s0_busy) begin
-            if (req_valid) begin
+            if (d_v) begin
                 s0_vld   <= 1'b1;
-                s0_abs_a <= in_abs_a;
-                s0_abs_b <= in_abs_b;
-                s0_la    <= in_la;
-                s0_lb    <= in_lb;
-                s0_mode  <= in_mode;
-                s0_sign  <= in_sign;
-                s0_tag   <= req_tag;
-                s0_md    <= req_md;
+                s0_abs_a <= d_abs_a;
+                s0_abs_b <= d_abs_b;
+                s0_la    <= d_la;
+                s0_lb    <= d_lb;
+                s0_mode  <= d_mode;
+                s0_sign  <= d_sign;
+                s0_tag   <= d_tag;
+                s0_md    <= d_md;
                 s0_grp   <= 2'd0;
                 s0_first <= 1'b1;
-                s0_last  <= !(in_g1 || in_g2);
-                s0_has1  <= in_g1;
-                s0_has2  <= in_g2;
-                s0_busy  <= in_g1 || in_g2;
+                s0_last  <= !(d_g1 || d_g2);
+                s0_has1  <= d_g1;
+                s0_has2  <= d_g2;
+                s0_busy  <= d_g1 || d_g2;
             end else begin
                 s0_vld <= 1'b0;
             end

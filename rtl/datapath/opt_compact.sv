@@ -102,7 +102,18 @@ module opt_compact
         mag48w = v[47] ? (48'(~v) + 48'd1) : 48'(v);
     endfunction
     function automatic logic [63:0] abs64u(input logic signed [63:0] v);
-        abs64u = v[63] ? (~$unsigned(v) + 64'd1) : $unsigned(v);
+        logic [63:0] n;
+        logic [15:0] m0, m1, m2, m3;
+        logic c1, c2, c3;
+        n  = ~$unsigned(v);
+        m0 = n[15:0] + 16'd1;
+        c1 = (v[15:0] == 16'd0);
+        m1 = n[31:16] + {15'd0, c1};
+        c2 = (v[31:0] == 32'd0);
+        m2 = n[47:32] + {15'd0, c2};
+        c3 = (v[47:0] == 48'd0);
+        m3 = n[63:48] + {15'd0, c3};
+        abs64u = v[63] ? {m3, m2, m1, m0} : $unsigned(v);
     endfunction
 
     // Bit length of an unsigned value, and of a signed value after magnitude.
@@ -126,6 +137,75 @@ module opt_compact
                            + (g8  ? 7'd8  : 7'd0) + (g4  ? 7'd4  : 7'd0)
                            + (g2  ? 7'd2  : 7'd0) + (g1  ? 7'd1  : 7'd0);
     endfunction
+    // Two-stage form of bl64u for the per-element bit-length pre-passes.
+    // Stage 1 keeps the upper 16-bit half of the selected half and the two upper group flags.
+    function automatic logic [17:0] bl_split(input logic [63:0] a);
+        logic n3, n2, n1, n0;
+        logic g32, g16;
+        logic [15:0] w2;
+        n3 = |a[63:48];
+        n2 = |a[47:32];
+        n1 = |a[31:16];
+        n0 = |a[15:0];
+        g32 = n3 | n2;
+        g16 = g32 ? n3 : n1;
+        case ({g32, g16})
+            2'b11:   w2 = a[63:48];
+            2'b10:   w2 = a[47:32];
+            2'b01:   w2 = a[31:16];
+            default: w2 = a[15:0];
+        endcase
+        bl_split = {g32, g16, w2};
+    endfunction
+
+    function automatic logic [7:0] bl_finish(input logic [17:0] p);
+        logic g32, g16, g8, g4, g2, g1;
+        logic [15:0] w2;
+        logic [7:0]  w3;
+        logic [3:0]  w4;
+        logic [1:0]  w5;
+        logic zero;
+        logic [6:0] bl;
+        g32 = p[17];
+        g16 = p[16];
+        w2  = p[15:0];
+        g8  = |w2[15:8]; w3 = g8 ? w2[15:8] : w2[7:0];
+        g4  = |w3[7:4];  w4 = g4 ? w3[7:4]  : w3[3:0];
+        g2  = |w4[3:2];  w5 = g2 ? w4[3:2]  : w4[1:0];
+        g1  = w5[1];
+        zero = !g32 && !g16 && (w2 == 16'd0);
+        bl = zero ? 7'd0 :
+            7'd1 + (g32 ? 7'd32 : 7'd0) + (g16 ? 7'd16 : 7'd0)
+                 + (g8  ? 7'd8  : 7'd0) + (g4  ? 7'd4  : 7'd0)
+                 + (g2  ? 7'd2  : 7'd0) + (g1  ? 7'd1  : 7'd0);
+        bl_finish = {zero, bl};
+    endfunction
+
+    // Balanced 64-bit magnitude compare: eight 8-bit chunks in parallel, then a priority tree.
+    function automatic logic gt_u64(input logic [63:0] a, input logic [63:0] b);
+        logic [7:0] gt, eq;
+        logic [3:0] g1, e1;
+        logic [1:0] g2, e2;
+        for (int i = 0; i < 8; i++) begin
+            gt[i] = (a[i*8 +: 8] > b[i*8 +: 8]);
+            eq[i] = (a[i*8 +: 8] == b[i*8 +: 8]);
+        end
+        for (int i = 0; i < 4; i++) begin
+            g1[i] = gt[i*2+1] | (eq[i*2+1] & gt[i*2]);
+            e1[i] = eq[i*2+1] & eq[i*2];
+        end
+        for (int i = 0; i < 2; i++) begin
+            g2[i] = g1[i*2+1] | (e1[i*2+1] & g1[i*2]);
+            e2[i] = e1[i*2+1] & e1[i*2];
+        end
+        gt_u64 = g2[1] | (e2[1] & g2[0]);
+    endfunction
+
+    function automatic logic gt_s64(input logic signed [63:0] a, input logic signed [63:0] b);
+        if (a[63] != b[63]) gt_s64 = b[63];
+        else gt_s64 = gt_u64({1'b0, a[62:0]}, {1'b0, b[62:0]});
+    endfunction
+
     function automatic logic [6:0] bl64f(input logic signed [63:0] v);
         logic [63:0] a;
         a = v[63] ? (~$unsigned(v) + 64'd1) : $unsigned(v);
@@ -143,15 +223,23 @@ module opt_compact
         sr24f = (v < 64'sd0) ? -mag : mag;
     endfunction
 
+    function automatic logic signed [33:0] sr24_low34(input logic signed [63:0] v);
+        logic [63:0] a;
+        logic [33:0] hi;
+        a  = abs64u(v);
+        hi = a[57:24] + {33'd0, a[23]};
+        sr24_low34 = v[63] ? (34'd0 - hi) : hi;
+    endfunction
+
     typedef enum logic [5:0] {
         S_IDLE,
         S_M1, S_M2, S_M3,
-        S_V1, S_V1B, S_V1C, S_V2, S_V3, S_V4, S_V5A, S_V5, S_V6,
+        S_V1, S_V1B, S_V1C, S_V2, S_V3, S_V4, S_V5A, S_V5, S_V6A, S_V6,
         S_A1, S_A0B, S_A0C, S_A2, S_A3, S_A4, S_A5, S_A6,
         S_S1, S_ENC_GO, S_ENC_WAIT, S_S2,
-        S_I1, S_I1B, S_I1C, S_I2, S_I3, S_I4, S_I5, S_I5T, S_I5TD, S_I6,
-        S_B1, S_B1D, S_B2, S_B3,
-        S_R0B, S_R0C, S_R1, S_R2,
+        S_I1, S_I1N1, S_I1N2, S_I1N3, S_I1B, S_I1C, S_I1D, S_I2, S_I3, S_I4, S_I5, S_I5T, S_I5TD, S_I6,
+        S_B1, S_B1D, S_B1E, S_B2, S_B3,
+        S_R0B, S_R0C, S_R0D, S_R1, S_R2,
         S_DONE
     } st_e;
     st_e st;
@@ -203,6 +291,30 @@ module opt_compact
     logic signed [EW-1:0] v5_ec_w [0:N-1];
     logic signed [8:0] v5_shh_w [0:N-1];
     logic signed [8:0] v5_shl_w [0:N-1];
+    logic signed [EW-1:0] v5_tp1_w [0:N-1];
+    logic signed [EW-1:0] v5_tp2_w [0:N-1];
+    logic signed [EW-1:0] v5_e1v_w [0:N-1];
+    logic signed [EW-1:0] v5_e2v_w [0:N-1];
+    logic [6:0] v6bl_w [0:N-1];
+    logic v6zero_w [0:N-1];
+    logic v5b_v;
+    logic [4:0] v5b_idx;
+    logic v5c_v;
+    logic [4:0] v5c_idx;
+    logic v5c_hi, v5c_z1, v5c_zr;
+    logic signed [EW-1:0] v5c_ec, v5c_e1v, v5c_e2v;
+    logic blp_v;
+    logic [4:0] blp_idx;
+    logic [17:0] blp_p;
+    logic blq_v;
+    logic [4:0] blq_idx;
+    logic [6:0] blq_bl;
+    logic bls_v;
+    logic [4:0] bls_idx;
+    logic [6:0] bls_sn;
+    logic v2q_v;
+    logic [4:0] v2q_idx;
+    logic [6:0] v2q_bl;
     logic [63:0] err_mag_w [0:N-1];
 
     (* ram_style = "distributed" *) logic                 live_w [0:N-1];
@@ -223,18 +335,49 @@ module opt_compact
     logic [47:0]          amax48_r;
     logic signed [63:0]   bnd_r, nbnd_r;
     logic [6:0]           bnd_bl_r;
+    logic [63:0]          bnd_abs_r;
+    logic [6:0]           a1_k1_w [0:N-1];
+    logic signed [8:0]    a1_sh_w [0:N-1];
+    logic signed [8:0]    i2_sh_w [0:N-1];
+    logic signed [8:0]    a5_sh_w [0:N-1];
+    logic [6:0]           v2_sg_w [0:N-1];
+    logic signed [EW-1:0] v2_e2v_w [0:N-1];
+    logic signed [EW-1:0] i2_e2p_w [0:N-1];
+    logic signed [63:0]   i2_evc_w [0:N-1];
+    logic                 i2_live_w [0:N-1];
+    logic                 i2_clip_w [0:N-1];
+    logic                 r1_nz_w [0:N-1];
+    logic [6:0]           r1_k_w [0:N-1];
+    logic [6:0]           r1_thr_w [0:N-1];
+    logic signed [EW-1:0] r1_fl_w [0:N-1];
     logic [63:0]          b1_mag_q;
     logic                 b1_v_q;
     logic                 i5p_v, i5p_lv;
     logic [3:0]           i5p_tag;
     logic signed [63:0]   i5p_val;
+    logic                 i5t_v;
+    logic signed [EW-1:0] i5t_t1, i5t_t2;
+    logic                 i2p_v, i2p_gtb, i2p_gtn, i2p_vmnz;
+    logic [4:0]           i2p_idx;
+    logic signed [63:0]   i2p_e1;
+    logic                 ap_v;
+    logic [4:0]           ap_idx;
+    logic signed [63:0]   ap_val;
+    logic                 a3p_v, a3p_live, a3p_clip;
+    logic [3:0]           a3p_tag;
+    logic signed [EW-1:0] a3p_e2cl;
     logic                 i5a_v, i5a_lv;
     logic [3:0]           i5a_tag;
     logic [63:0]          i5a_mag;
+    logic                 i5s_v, i5s_lv;
+    logic [3:0]           i5s_tag;
+    logic [17:0]          i5s_p;
     logic                 m1p_v, m1p_m2;
     logic signed [63:0]   m1p_val;
     logic                 m1a_v, m1a_m2;
     logic [63:0]          m1a_mag;
+    logic                 m1s_v, m1s_m2;
+    logic [17:0]          m1s_p;
     logic                 m1b_v, m1b_m2;
     logic [6:0]           m1b_bl;
     logic                 ss_p_v, ss_p_s2, ss_p_sign;
@@ -261,6 +404,7 @@ module opt_compact
 
     logic [4:0] cnt;
     logic [5:0] pend;
+    logic [4:0] a4s_cnt;
     logic [3:0] ci;
     assign ci = cnt[3:0];
     assign ss_busy = ss_p_v || ss_a_v || ss_b_v || ss_c_v || ss_d_v;
@@ -394,6 +538,14 @@ module opt_compact
     logic signed [63:0] i4_tmp, i4_en, i4_sq;
     logic signed [63:0] i4_se, i4_e2p, i4_e2p2;
     logic i4_live;
+    logic i4p_v, i4s_v, i4t_v;
+    logic signed [63:0] i4p_p;
+    logic [3:0] i4p_tag, i4s_tag, i4t_tag;
+    logic i4p_lv, i4s_lv, i4t_lv;
+    logic signed [EW-1:0] i4p_ep, i4p_sep, i4s_ep, i4s_sep, i4t_ep2;
+    logic [57:0] i4s_mag;
+    logic i4s_sign, i4t_sign;
+    logic [33:0] i4t_hi;
 
     logic signed [63:0] i5_tmp;
     logic signed [EW-1:0] i5_e2p2;
@@ -407,8 +559,8 @@ module opt_compact
     always_comb begin
         v2_ag = err_mag_w[ci];
         v2_bl = gbl_w[ci];
-        v2_sg = (v2_bl > 7'd23) ? (v2_bl - 7'd23) : 7'd0;
-        v2_e2v = EW'(2) * (pg_s - EW'(68) + EW'(v2_sg)) - EW'(16);
+        v2_sg = v2_sg_w[ci];
+        v2_e2v = v2_e2v_w[ci];
     end
 
     // V5: align the two squared/v products under the block top (metadata prepared in V5A)
@@ -431,18 +583,16 @@ module opt_compact
 
     // V6: normalize the aligned sum
     always_comb begin
-        v6_bls = bl64u($unsigned(P_w[ci]));
-        v6_zero = (P_w[ci] == 64'sd0);
+        v6_bls = v6bl_w[ci];
+        v6_zero = v6zero_w[ci];
     end
 
     // A1: meta for the Adam first shift
     always_comb begin
-        logic [6:0] a1_bl;
         a1_s = S_w[ci];
         a1_live = (a1_s != 64'sd0) && (vm_a[ci] != '0);
         a1_hot = a1_live && ((((-$signed(ve_a[ci])) - 11'sd39) >>> 1) >= 11'sd24);
-        a1_bl = e1bl_w[ci];
-        a1_k1 = (a1_bl > 7'd32) ? 7'(a1_bl - 7'd32) : 7'd0;
+        a1_k1 = a1_k1_w[ci];
     end
 
     // A3: mn2, rm2, e2 clip
@@ -472,33 +622,23 @@ module opt_compact
     // of the unclamped bit length and the bound bit length. This removes the clamp
     // compare carry chain from the shift-amount path; the value path still clamps.
     always_comb begin
-        logic [6:0] bl_e1;
-        i2_e1 = E_w[ci];
-        if (i2_e1 > bnd_r) begin
-            i2_evc = bnd_r;
-            i2_clip_inc = 1'b1;
-        end else if (i2_e1 < nbnd_r) begin
-            i2_evc = nbnd_r;
-            i2_clip_inc = 1'b1;
-        end else begin
-            i2_evc = i2_e1;
-            i2_clip_inc = 1'b0;
-        end
-        i2_live = (vm_a[ci] != '0) && (i2_evc != 64'sd0);
-        bl_e1 = e1bl_w[ci];
-        i2_bl = (bl_e1 > bnd_bl_r) ? bnd_bl_r : bl_e1;
-        i2_sn = (i2_bl > 7'd24) ? (i2_bl - 7'd24) : 7'd0;
-        i2_e2p = EW'(P_r) - EW'(68) + EW'(i2_sn) + EW'(4);
+        i2_e1 = 64'sd0;
+        i2_evc = i2_evc_w[ci];
+        i2_clip_inc = i2_clip_w[ci];
+        i2_live = i2_live_w[ci];
+        i2_bl = 7'd0;
+        i2_sn = 7'd0;
+        i2_e2p = i2_e2p_w[ci];
     end
 
     // R1: threshold and flmin candidate (vm bit length prepared in R0B/R0C)
     always_comb begin
         r1_vm = $signed({24'd0, vm_a[ci]});
-        r1_nz = (vm_a[ci] != '0);
+        r1_nz = r1_nz_w[ci];
         r1_bl = r1bl_w[ci];
-        r1_k  = (r1_nz && (r1_bl > 7'd0)) ? (r1_bl - 7'd1) : 7'd0;
-        r1_fl = $signed(ve_a[ci]) + EW'(r1_k);
-        r1_shthr = (7'd62 > r1_k) ? (7'd62 - r1_k) : 7'd0;
+        r1_k  = r1_k_w[ci];
+        r1_fl = r1_fl_w[ci];
+        r1_shthr = r1_thr_w[ci];
     end
 
     // I4/I5 operand decode and multiplier metadata
@@ -635,11 +775,11 @@ module opt_compact
                 end
                 S_A1: begin
                     sh0_in_mode = 2'd0; sh0_in_v = a1_s;
-                    sh0_in_s = -9'(signed'(a1_k1));
+                    sh0_in_s = a1_sh_w[ci];
                 end
                 S_A5: begin
                     sh0_in_mode = 2'd0; sh0_in_v = W_w[ci];
-                    sh0_in_s = 9'(-(ebmax_r - e2_w[ci]));
+                    sh0_in_s = a5_sh_w[ci];
                 end
                 S_A6: begin
                     sh0_in_mode = 2'd0; sh0_in_v = P_w[ci];
@@ -664,7 +804,7 @@ module opt_compact
                 end
                 S_I2: begin
                     sh0_in_mode = 2'd0; sh0_in_v = i2_evc;
-                    sh0_in_s = -9'(signed'(i2_sn));
+                    sh0_in_s = i2_sh_w[ci];
                 end
                 S_I6: begin
                     sh0_in_mode = 2'd0; sh0_in_v = S_w[ci];
@@ -713,6 +853,7 @@ module opt_compact
             done <= 1'b0;
             cnt <= 5'd0;
             pend <= 6'd0;
+            a4s_cnt <= 5'd0;
             P_r <= '0; pg_r <= '0; ct_r <= '0; at_r <= '0; ct2_r <= '0;
             me_r <= '0; me_res <= '0; ws_r <= '0; ws_new_r <= '0;
             e1_r <= '0; e2e_r <= '0; ec_r <= '0; ec2_r <= '0;
@@ -720,12 +861,23 @@ module opt_compact
             s1_sh_r <= '0; s2_sh_r <= '0; flmin_r <= 11'sd1023; cap_r <= '0;
             s0_r <= '0; s1b_r <= '0; over_r <= 1'b0;
             amax64_r <= '0; amax48_r <= '0;
-            bnd_r <= '0; nbnd_r <= '0; bnd_bl_r <= '0;
+            bnd_r <= '0; nbnd_r <= '0; bnd_bl_r <= '0; bnd_abs_r <= '0;
             b1_mag_q <= 64'd0; b1_v_q <= 1'b0;
             i5p_v <= 1'b0; i5p_lv <= 1'b0; i5p_tag <= 4'd0; i5p_val <= 64'sd0;
+            i5t_v <= 1'b0; i5t_t1 <= '0; i5t_t2 <= '0;
+            i2p_v <= 1'b0; i2p_gtb <= 1'b0; i2p_gtn <= 1'b0; i2p_vmnz <= 1'b0;
+            i4p_v <= 1'b0; i4s_v <= 1'b0; i4t_v <= 1'b0;
+            i4p_p <= 64'sd0; i4p_tag <= 4'd0; i4p_lv <= 1'b0; i4p_ep <= '0; i4p_sep <= '0;
+            i4s_tag <= 4'd0; i4s_lv <= 1'b0; i4s_ep <= '0; i4s_sep <= '0; i4s_mag <= 58'd0; i4s_sign <= 1'b0;
+            i4t_tag <= 4'd0; i4t_lv <= 1'b0; i4t_ep2 <= '0; i4t_sign <= 1'b0; i4t_hi <= 34'd0;
+            i2p_idx <= 5'd0; i2p_e1 <= 64'sd0;
+            ap_v <= 1'b0; ap_idx <= 5'd0; ap_val <= 64'sd0;
+            a3p_v <= 1'b0; a3p_live <= 1'b0; a3p_clip <= 1'b0; a3p_tag <= 4'd0; a3p_e2cl <= '0;
             i5a_v <= 1'b0; i5a_lv <= 1'b0; i5a_tag <= 4'd0; i5a_mag <= 64'd0;
+            i5s_v <= 1'b0; i5s_lv <= 1'b0; i5s_tag <= 4'd0; i5s_p <= 18'd0;
             m1p_v <= 1'b0; m1p_m2 <= 1'b0; m1p_val <= 64'sd0;
             m1a_v <= 1'b0; m1a_m2 <= 1'b0; m1a_mag <= 64'd0;
+            m1s_v <= 1'b0; m1s_m2 <= 1'b0; m1s_p <= 18'd0;
             m1b_v <= 1'b0; m1b_m2 <= 1'b0; m1b_bl <= 7'd0;
             ss_p_v <= 1'b0; ss_p_s2 <= 1'b0; ss_p_sign <= 1'b0; ss_p_tag <= 4'd0; ss_p_val <= 48'd0; ss_p_hi <= 48'd0;
             ss_a_v <= 1'b0; ss_a_s2 <= 1'b0; ss_a_tag <= 4'd0; ss_a_dec <= 48'sd0; ss_a_hi <= 48'd0;
@@ -734,6 +886,13 @@ module opt_compact
             ss_d_v <= 1'b0; ss_d_s2 <= 1'b0; ss_d_tag <= 4'd0; ss_d_mag <= 64'd0;
             hot_cnt <= '0; inj_cnt <= '0; clip_cnt <= '0; enc_clip_r <= 1'b0;
             i1_issued <= 1'b0;
+            v5b_v <= 1'b0; v5b_idx <= 5'd0;
+            v5c_v <= 1'b0; v5c_idx <= 5'd0; v5c_hi <= 1'b0; v5c_z1 <= 1'b0; v5c_zr <= 1'b0;
+            v5c_ec <= '0; v5c_e1v <= '0; v5c_e2v <= '0;
+            blp_v <= 1'b0; blp_idx <= 5'd0; blp_p <= 18'd0;
+            blq_v <= 1'b0; blq_idx <= 5'd0; blq_bl <= 7'd0;
+            bls_v <= 1'b0; bls_idx <= 5'd0; bls_sn <= 7'd0;
+            v2q_v <= 1'b0; v2q_idx <= 5'd0; v2q_bl <= 7'd0;
             sh_md1 <= 64'd0; sh_md2 <= 64'd0; sh_md3 <= 64'd0; sh_md4 <= 64'd0; sh_md5 <= 64'd0;
         end else begin
             done <= 1'b0;
@@ -744,6 +903,52 @@ module opt_compact
             sh_md3 <= sh_md2;
             sh_md4 <= sh_md3;
             sh_md5 <= sh_md4;
+
+            // I4 response pipeline: capture, absolute value, round, then sign and write.
+            i4p_v <= 1'b0;
+            if ((st == S_I4) && mul_rsp_valid) begin
+                i4p_v   <= 1'b1;
+                i4p_p   <= mul_rsp_p;
+                i4p_tag <= mul_rsp_tag;
+                i4p_lv  <= mul_rsp_md[0];
+                i4p_ep  <= $signed(mul_rsp_md[11:1]);
+                i4p_sep <= $signed(mul_rsp_md[22:12]);
+            end
+            i4s_v <= i4p_v;
+            if (i4p_v) begin
+                i4s_tag  <= i4p_tag;
+                i4s_lv   <= i4p_lv;
+                i4s_ep   <= i4p_ep;
+                i4s_sep  <= i4p_sep;
+                i4s_sign <= i4p_p[63];
+                i4s_mag  <= abs64u(i4p_p);
+            end
+            i4t_v <= i4s_v;
+            if (i4s_v) begin
+                i4t_tag  <= i4s_tag;
+                i4t_lv   <= i4s_lv;
+                i4t_ep2  <= i4s_ep + i4s_sep;
+                i4t_sign <= i4s_sign;
+                i4t_hi   <= i4s_mag[57:24] + {33'd0, i4s_mag[23]};
+            end
+            // A3 response pipeline: the clamp and maximum update run one clock after the multiply issue.
+            a3p_v <= 1'b0;
+            if ((st == S_A3) && mul_issue) begin
+                a3p_v    <= 1'b1;
+                a3p_tag  <= ci;
+                a3p_live <= a3_live;
+                a3p_e2cl <= a3_e2v;
+            end
+            if (a3p_v) begin
+                logic signed [EW-1:0] e2cl;
+                logic clipv;
+                clipv = (a3p_e2cl < E2_MIN) || (a3p_e2cl > E2_MAX);
+                e2cl  = (a3p_e2cl < E2_MIN) ? E2_MIN : ((a3p_e2cl > E2_MAX) ? E2_MAX : a3p_e2cl);
+                e2_w[a3p_tag]   <= e2cl;
+                live_w[a3p_tag] <= a3p_live;
+                if (a3p_live && clipv) clip_cnt <= clip_cnt + 6'd1;
+                if (e2cl > ebmax_r) ebmax_r <= e2cl;
+            end
 
             // I5 bit-length pipeline: split absolute value and leading-one count after the multiplier response.
             i5p_v <= 1'b0;
@@ -759,8 +964,16 @@ module opt_compact
                 i5a_lv  <= i5p_lv;
                 i5a_mag <= abs64u(i5p_val);
             end
+            i5s_v <= i5a_v;
             if (i5a_v) begin
-                w2bl_w[i5a_tag] <= i5a_lv ? bl64u(i5a_mag) : 7'd0;
+                i5s_tag <= i5a_tag;
+                i5s_lv  <= i5a_lv;
+                i5s_p   <= bl_split(i5a_mag);
+            end
+            if (i5s_v) begin
+                logic [7:0] i5res;
+                i5res = bl_finish(i5s_p);
+                w2bl_w[i5s_tag] <= i5s_lv ? i5res[6:0] : 7'd0;
             end
 
             // M1/M2 bit-length pipeline: split absolute value, leading-one count, and topmax update.
@@ -775,10 +988,17 @@ module opt_compact
                 m1a_m2  <= m1p_m2;
                 m1a_mag <= abs64u(m1p_val);
             end
-            m1b_v <= m1a_v;
+            m1s_v <= m1a_v;
             if (m1a_v) begin
-                m1b_m2 <= m1a_m2;
-                m1b_bl <= bl64u(m1a_mag);
+                m1s_m2 <= m1a_m2;
+                m1s_p  <= bl_split(m1a_mag);
+            end
+            m1b_v <= m1s_v;
+            if (m1s_v) begin
+                logic [7:0] m1res;
+                m1res = bl_finish(m1s_p);
+                m1b_m2 <= m1s_m2;
+                m1b_bl <= m1res[6:0];
             end
             if (m1b_v) begin
                 logic signed [EW-1:0] tv;
@@ -874,21 +1094,21 @@ module opt_compact
                     if (mul_rsp_valid) begin
                         W_w[mul_rsp_tag] <= mul_rsp_p;
                     end
-                    if (cnt == N && pend == 0 && !m1p_v && !m1a_v && !m1b_v) begin
-                        cnt <= 0; pend <= 0; st <= S_M2;
+                    if (cnt == N && pend == 0 && !m1p_v && !m1a_v && !m1s_v && !m1b_v) begin
+            cnt <= 0; st <= S_M2;
                     end
                 end
                 S_M2: begin
                     if (mul_rsp_valid) begin
                         E_w[mul_rsp_tag] <= mul_rsp_p;
                     end
-                    if (cnt == N && pend == 0 && !m1p_v && !m1a_v && !m1b_v) begin
+                    if (cnt == N && pend == 0 && !m1p_v && !m1a_v && !m1s_v && !m1b_v) begin
                         logic signed [EW-1:0] ec;
                         ec = (topmax_r == NEG_E) ? '0 : (topmax_r - EW'(60));
                         ec_r <= ec;
                         s1_sh_r <= 9'(clipv(e1_r - ec));
                         s2_sh_r <= 9'(clipv(e2e_r - ec));
-                        cnt <= 0; pend <= 0; st <= S_M3;
+            cnt <= 0; st <= S_M3;
                     end
                 end
                 S_M3: begin
@@ -896,79 +1116,154 @@ module opt_compact
                         S_w[sh0_out_tag] <= (sh_md5[0] ? 64'sd0 : sh0_out_q) +
                                             (sh_md5[1] ? 64'sd0 : sh1_out_q);
                     end
-                    if (cnt == N && pend == 0) begin cnt <= 0; pend <= 0; st <= S_V1; end
+          if (cnt == N && pend == 0) begin cnt <= 0; st <= S_V1; end
                 end
 
                 // ============================================================ v_ema
                 S_V1: begin
+                    if (blp_v) begin
+                        logic [7:0] bres;
+                        bres = bl_finish(blp_p);
+                        e1bl_w[blp_idx] <= bres[6:0];
+                    end
                     if (mul_rsp_valid) begin
                         E_w[mul_rsp_tag] <= mul_rsp_p;
-                        e1bl_w[mul_rsp_tag] <= bl64u($unsigned(mul_rsp_p));
+                        blp_p <= bl_split($unsigned(mul_rsp_p));
+                        blp_idx <= mul_rsp_tag;
+                        blp_v <= 1'b1;
+                    end else begin
+                        blp_v <= 1'b0;
                     end
-                    if (cnt == N && pend == 0) begin cnt <= 0; pend <= 0; st <= S_V1B; end
+          if (cnt == N && pend == 0 && !blp_v) begin cnt <= 0; st <= S_V1B; end
                 end
                 S_V1B: begin
+                    if (ap_v) err_mag_w[ap_idx] <= abs64u(ap_val);
                     if (cnt < N) begin
-                        err_mag_w[ci] <= abs64u(sxGW(g_w[ci]));
-                        if (cnt == 5'(N-1)) begin cnt <= 0; st <= S_V1C; end
+                        ap_val <= sxGW(g_w[ci]);
+                        ap_idx <= ci; ap_v <= 1'b1;
+                        if (cnt == 5'(N-1)) cnt <= N;
                         else cnt <= cnt + 5'd1;
+                    end else if (ap_v) begin
+                        ap_v <= 1'b0; cnt <= 0; st <= S_V1C;
                     end
                 end
                 S_V1C: begin
+                    if (v2q_v) begin
+                        logic [6:0] sg;
+                        logic signed [EW-1:0] e2v;
+                        sg  = (v2q_bl > 7'd23) ? 7'(v2q_bl - 7'd23) : 7'd0;
+                        e2v = EW'(2) * (pg_s - EW'(68) + EW'(sg)) - EW'(16);
+                        v2_sg_w[v2q_idx]  <= sg;
+                        v2_e2v_w[v2q_idx] <= e2v;
+                    end
+                    if (blp_v) begin
+                        logic [7:0] bres;
+                        bres = bl_finish(blp_p);
+                        gbl_w[blp_idx] <= bres[6:0];
+                        v2q_v <= 1'b1; v2q_idx <= blp_idx; v2q_bl <= bres[6:0];
+                    end else begin
+                        v2q_v <= 1'b0;
+                    end
                     if (cnt < N) begin
-                        gbl_w[ci] <= bl64u(err_mag_w[ci]);
-                        if (cnt == 5'(N-1)) begin cnt <= 0; st <= S_V2; end
+                        blp_p <= bl_split(err_mag_w[ci]);
+                        blp_v <= 1'b1; blp_idx <= ci;
+                        if (cnt == 5'(N-1)) cnt <= N;
                         else cnt <= cnt + 5'd1;
+                    end else if (blp_v) begin
+                        blp_v <= 1'b0;
+                    end else if (v2q_v) begin
+                        cnt <= 0; st <= S_V2;
                     end
                 end
                 S_V2: begin
                     if (sh0_in_valid) e2_w[ci] <= v2_e2v;
                     if (sh0_out_valid) P_w[sh0_out_tag] <= sh0_out_q;
-                    if (cnt == N && pend == 0) begin cnt <= 0; pend <= 0; st <= S_V3; end
+          if (cnt == N && pend == 0) begin cnt <= 0; st <= S_V3; end
                 end
                 S_V3: begin
                     if (mul_rsp_valid) W_w[mul_rsp_tag] <= mul_rsp_p;
-                    if (cnt == N && pend == 0) begin cnt <= 0; pend <= 0; st <= S_V4; end
+          if (cnt == N && pend == 0) begin cnt <= 0; st <= S_V4; end
                 end
                 S_V4: begin
+                    if (blp_v) begin
+                        logic [7:0] bres;
+                        bres = bl_finish(blp_p);
+                        wbl_w[blp_idx] <= bres[6:0];
+                    end
                     if (mul_rsp_valid) begin
                         W_w[mul_rsp_tag] <= mul_rsp_p;
-                        wbl_w[mul_rsp_tag] <= bl64u($unsigned(mul_rsp_p));
+                        blp_p <= bl_split($unsigned(mul_rsp_p));
+                        blp_idx <= mul_rsp_tag;
+                        blp_v <= 1'b1;
+                    end else begin
+                        blp_v <= 1'b0;
                     end
-                    if (cnt == N && pend == 0) begin cnt <= 0; pend <= 0; st <= S_V5A; end
+          if (cnt == N && pend == 0 && !blp_v) begin cnt <= 0; v5b_v <= 1'b0; v5b_idx <= 5'd0; v5c_v <= 1'b0; st <= S_V5A; end
                 end
                 S_V5A: begin
+                    // stage C: subtract the block exponent and clamp the two shift counts
+                    if (v5c_v) begin
+                        logic signed [EW-1:0] eh, el, sh, sl;
+                        eh = v5c_hi ? (v5c_z1 ? NEG_E : v5c_e1v) : v5c_e2v;
+                        el = v5c_hi ? v5c_e2v : (v5c_z1 ? NEG_E : v5c_e1v);
+                        sh = clipv(eh - v5c_ec);
+                        sl = clipv(el - v5c_ec);
+                        v5_shh_w[v5c_idx] <= 9'(sh);
+                        v5_shl_w[v5c_idx] <= 9'(sl);
+                        v5_hi_w[v5c_idx]   <= v5c_hi;
+                        v5_zero_w[v5c_idx] <= v5c_zr;
+                        v5_ec_w[v5c_idx]   <= v5c_ec;
+                        e2_w[v5c_idx]      <= v5c_ec;
+                    end
+                    // stage B: compare the two prepared tops and form the block exponent
+                    if (v5b_v) begin
+                        logic signed [EW-1:0] e1v, e2v, tp1, tp2, top, ec;
+                        logic hi, z1, zr;
+                        e1v = v5_e1v_w[v5b_idx];
+                        e2v = v5_e2v_w[v5b_idx];
+                        tp1 = v5_tp1_w[v5b_idx];
+                        tp2 = v5_tp2_w[v5b_idx];
+                        z1  = v5_z1_w[v5b_idx];
+                        hi  = (tp1 >= tp2);
+                        top = hi ? tp1 : tp2;
+                        zr  = (top == NEG_E);
+                        ec  = zr ? '0 : (top - EW'(60));
+                        v5c_v   <= 1'b1;
+                        v5c_idx <= v5b_idx;
+                        v5c_hi  <= hi;
+                        v5c_z1  <= z1;
+                        v5c_zr  <= zr;
+                        v5c_ec  <= ec;
+                        v5c_e1v <= e1v;
+                        v5c_e2v <= e2v;
+                    end else begin
+                        v5c_v <= 1'b0;
+                    end
+                    // stage A: read E/W and form the two candidate tops
                     if (cnt < N) begin
-                        logic signed [63:0] t1, t2;
-                        logic signed [6:0] blt1, blt2;
-                        logic signed [EW-1:0] e1v, e2v, tp1, tp2, top, ec, eh, el;
-                        logic hi, z1, z2, zr;
-                        t1    = E_w[ci];
-                        t2    = W_w[ci];
-                        z1    = (t1 == 64'sd0);
-                        z2    = (t2 == 64'sd0);
-                        blt1  = $signed(e1bl_w[ci]);
-                        blt2  = $signed(wbl_w[ci]);
-                        e1v   = $signed(ve_w[ci]) - EW'(16);
-                        e2v   = e2_w[ci];
-                        tp1   = z1 ? NEG_E : (e1v + EW'(blt1));
-                        tp2   = z2 ? NEG_E : (e2v + EW'(blt2));
-                        hi    = (tp1 >= tp2);
-                        top   = hi ? tp1 : tp2;
-                        zr    = (top == NEG_E);
-                        ec    = zr ? '0 : (top - EW'(60));
-                        eh    = hi ? (z1 ? NEG_E : e1v) : e2v;
-                        el    = hi ? e2v : (z1 ? NEG_E : e1v);
-                        v5_hi_w[ci]   <= hi;
-                        v5_zero_w[ci] <= zr;
+                        logic signed [EW-1:0] e1v, e2v, tp1, tp2;
+                        logic z1, z2;
+                        z1  = (E_w[ci] == 64'sd0);
+                        z2  = (W_w[ci] == 64'sd0);
+                        e1v = $signed(ve_w[ci]) - EW'(16);
+                        e2v = e2_w[ci];
+                        tp1 = z1 ? NEG_E : (e1v + EW'($signed(e1bl_w[ci])));
+                        tp2 = z2 ? NEG_E : (e2v + EW'($signed(wbl_w[ci])));
                         v5_z1_w[ci]   <= z1;
                         v5_z2_w[ci]   <= z2;
-                        v5_ec_w[ci]   <= ec;
-                        v5_shh_w[ci]  <= 9'(clipv(eh - ec));
-                        v5_shl_w[ci]  <= 9'(clipv(el - ec));
-                        e2_w[ci]      <= ec;
-                        if (cnt == 5'(N-1)) begin cnt <= 0; pend <= 0; st <= S_V5; end
+                        v5_e1v_w[ci]  <= e1v;
+                        v5_e2v_w[ci]  <= e2v;
+                        v5_tp1_w[ci]  <= tp1;
+                        v5_tp2_w[ci]  <= tp2;
+                        v5b_v   <= 1'b1;
+                        v5b_idx <= ci;
+                        if (cnt == 5'(N-1)) begin cnt <= N; end
                         else cnt <= cnt + 5'd1;
+                    end else if (v5b_v) begin
+                        v5b_v <= 1'b0;
+                    end else if (v5c_v) begin
+                        v5c_v <= 1'b0;
+            cnt <= 0; st <= S_V5;
                     end
                 end
                 S_V5: begin
@@ -976,7 +1271,23 @@ module opt_compact
                         P_w[sh0_out_tag] <= ((sh_md5[0] || sh_md5[1]) ? 64'sd0 : sh0_out_q) +
                                             ((sh_md5[0] || sh_md5[2]) ? 64'sd0 : sh1_out_q);
                     end
-                    if (cnt == N && pend == 0) begin cnt <= 0; pend <= 0; st <= S_V6; end
+          if (cnt == N && pend == 0) begin cnt <= 0; st <= S_V6A; end
+                end
+                S_V6A: begin
+                    if (blp_v) begin
+                        logic [7:0] bres;
+                        bres = bl_finish(blp_p);
+                        v6bl_w[blp_idx]   <= bres[6:0];
+                        v6zero_w[blp_idx] <= bres[7];
+                    end
+                    if (cnt < N) begin
+                        blp_p <= bl_split($unsigned(P_w[ci]));
+                        blp_v <= 1'b1; blp_idx <= ci;
+                        if (cnt == 5'(N-1)) cnt <= N;
+                        else cnt <= cnt + 5'd1;
+                    end else if (blp_v) begin
+            blp_v <= 1'b0; cnt <= 0; st <= S_V6;
+                    end
                 end
                 S_V6: begin
                     if (sh0_out_valid) begin
@@ -994,23 +1305,40 @@ module opt_compact
                             ve_a[sh0_out_tag] <= ecv + EW'(sh_md5[7:1]) - EW'(40) + EW'(carry);
                         end
                     end
-                    if (cnt == N && pend == 0) begin cnt <= 0; pend <= 0; st <= S_A0B; end
+          if (cnt == N && pend == 0) begin cnt <= 0; st <= S_A0B; end
                 end
 
                 // ============================================================ adam_delta
                 S_A0B: begin
+                    if (ap_v) err_mag_w[ap_idx] <= abs64u(ap_val);
                     if (cnt < N) begin
-                        err_mag_w[ci] <= abs64u(S_w[ci]);
-                        if (cnt == 5'(N-1)) begin cnt <= 0; st <= S_A0C; end
+                        ap_val <= S_w[ci];
+                        ap_idx <= ci; ap_v <= 1'b1;
+                        if (cnt == 5'(N-1)) cnt <= N;
                         else cnt <= cnt + 5'd1;
+                    end else if (ap_v) begin
+                        ap_v <= 1'b0; cnt <= 0; st <= S_A0C;
                     end
                 end
                 S_A0C: begin
+                    if (blp_v) begin
+                        logic [7:0] bres;
+                        logic [6:0] blv, k1v;
+                        bres = bl_finish(blp_p);
+                        blv  = bres[6:0];
+                        k1v  = (blv > 7'd32) ? 7'(blv - 7'd32) : 7'd0;
+                        e1bl_w[blp_idx]  <= blv;
+                        swbl_w[blp_idx]  <= blv;
+                        a1_k1_w[blp_idx] <= k1v;
+                        a1_sh_w[blp_idx] <= -9'(signed'(k1v));
+                    end
                     if (cnt < N) begin
-                        e1bl_w[ci] <= bl64u($unsigned(err_mag_w[ci]));
-                        swbl_w[ci] <= bl64u($unsigned(err_mag_w[ci]));
-                        if (cnt == 5'(N-1)) begin cnt <= 0; st <= S_A1; end
+                        blp_p <= bl_split(err_mag_w[ci]);
+                        blp_v <= 1'b1; blp_idx <= ci;
+                        if (cnt == 5'(N-1)) cnt <= N;
                         else cnt <= cnt + 5'd1;
+                    end else if (blp_v) begin
+                        blp_v <= 1'b0; cnt <= 0; st <= S_A1;
                     end
                 end
                 S_A1: begin
@@ -1018,34 +1346,33 @@ module opt_compact
                     if (sh0_out_valid) begin
                         W_w[sh0_out_tag] <= {21'd0, sh_md5[8], sh_md5[7], sh_md5[6:0], sh0_out_q[33:0]};
                     end
-                    if (cnt == N && pend == 0) begin cnt <= 0; pend <= 0; st <= S_A2; end
+          if (cnt == N && pend == 0) begin cnt <= 0; st <= S_A2; end
                 end
                 S_A2: begin
                     if (vp_out_valid) E_w[vp_out_tag] <= {22'd0, vp_out_re, vp_out_mant};
-                    if (cnt == N && pend == 0) begin cnt <= 0; pend <= 0; st <= S_A3; end
+          if (cnt == N && pend == 0) begin cnt <= 0; st <= S_A3; end
                 end
                 S_A3: begin
-                    if (mul_issue) begin
-                        e2_w[ci] <= a3_e2cl;
-                        live_w[ci] <= a3_live;
-                        if (a3_clip_inc) clip_cnt <= clip_cnt + 6'd1;
-                        if (a3_e2cl > ebmax_r) ebmax_r <= a3_e2cl;
-                    end
                     if (mul_rsp_valid) E_w[mul_rsp_tag] <= mul_rsp_p;
-                    if (cnt == N && pend == 0) begin cnt <= 0; pend <= 0; st <= S_A4; end
+          if (cnt == N && pend == 0 && !a3p_v) begin cnt <= 0; a4s_cnt <= 5'd0; st <= S_A4; end
                 end
                 S_A4: begin
+                    if (a4s_cnt < N) begin
+                        a5_sh_w[a4s_cnt] <= 9'(e2_w[a4s_cnt] - ebmax_r);
+                        if (a4s_cnt == 5'(N-1)) a4s_cnt <= N;
+                        else a4s_cnt <= a4s_cnt + 5'd1;
+                    end
                     if (mul_rsp_valid) W_w[mul_rsp_tag] <= mul_rsp_p;
-                    if (cnt == N && pend == 0) begin cnt <= 0; pend <= 0; st <= S_A5; end
+          if (cnt == N && pend == 0 && a4s_cnt == N) begin cnt <= 0; st <= S_A5; end
                 end
                 S_A5: begin
                     if (sh0_out_valid) P_w[sh0_out_tag] <= sh_md5[0] ? sh0_out_q : 64'sd0;
-                    if (cnt == N && pend == 0) begin cnt <= 0; pend <= 0; st <= S_A6; end
+          if (cnt == N && pend == 0) begin cnt <= 0; st <= S_A6; end
                 end
                 S_A6: begin
                     if (sh0_out_valid) dw_f[sh0_out_tag] <= sh0_out_q;
                     if (cnt == N && pend == 0) begin
-                        cnt <= 0; pend <= 0;
+            cnt <= 0;
                         if (BIAS) begin
                             amax64_r <= 64'd0;
                             st <= S_B1;
@@ -1064,10 +1391,10 @@ module opt_compact
                     if (ss_d_v && !ss_d_s2) begin
                         if (ss_d_mag > amax48_r) amax48_r <= ss_d_mag;
                     end
-                    if (cnt == N && pend == 0 && !ss_busy) begin cnt <= 0; pend <= 0; st <= S_ENC_GO; end
+          if (cnt == N && pend == 0 && !ss_busy) begin cnt <= 0; st <= S_ENC_GO; end
                 end
                 S_ENC_GO: begin
-                    cnt <= 0; pend <= 0;
+          cnt <= 0;
                     st <= S_ENC_WAIT;
                 end
                 S_ENC_WAIT: begin
@@ -1075,7 +1402,7 @@ module opt_compact
                         for (int i = 0; i < N; i++) wc_new[i] <= enc_p_w[i];
                         ws_new_r <= $signed({{(EW-WW){1'b0}}, enc_scale_w[WW-1:0]});
                         enc_clip_r <= enc_clip_w;
-                        cnt <= 0; pend <= 0;
+            cnt <= 0;
                         st <= S_S2;
                     end
                 end
@@ -1084,7 +1411,7 @@ module opt_compact
                         E_w[ss_c_tag]   <= sx48(ss_c_val);
                         err_f[ss_c_tag] <= sx48(ss_c_val);
                     end
-                    if (cnt == N && pend == 0 && !ss_busy) begin cnt <= 0; pend <= 0; st <= S_I1; end
+          if (cnt == N && pend == 0 && !ss_busy) begin cnt <= 0; st <= S_I1; end
                 end
 
                 // ============================================================ inject (weight)
@@ -1095,24 +1422,99 @@ module opt_compact
                         bv = sh0_out_q <<< 6;
                         bnd_r <= bv;
                         nbnd_r <= -bv;
-                        bnd_bl_r <= bl64f(bv);
                         i1_issued <= 1'b0;
-                        cnt <= 0; pend <= 0;
-                        st <= S_I1B;
+            cnt <= 0;
+                        st <= S_I1N1;
                     end
                 end
+                S_I1N1: begin
+                    bnd_abs_r <= abs64u(bnd_r);
+                    st <= S_I1N2;
+                end
+                S_I1N2: begin
+                    blp_p <= bl_split(bnd_abs_r);
+                    st <= S_I1N3;
+                end
+                S_I1N3: begin
+                    logic [7:0] bres;
+                    bres = bl_finish(blp_p);
+                    bnd_bl_r <= bres[6:0];
+                    st <= S_I1B;
+                end
                 S_I1B: begin
+                    if (ap_v) err_mag_w[ap_idx] <= abs64u(ap_val);
                     if (cnt < N) begin
-                        err_mag_w[ci] <= abs64u(E_w[ci]);
-                        if (cnt == 5'(N-1)) begin cnt <= 0; st <= S_I1C; end
+                        ap_val <= E_w[ci];
+                        ap_idx <= ci; ap_v <= 1'b1;
+                        if (cnt == 5'(N-1)) cnt <= N;
                         else cnt <= cnt + 5'd1;
+                    end else if (ap_v) begin
+                        ap_v <= 1'b0; cnt <= 0; st <= S_I1C;
                     end
                 end
                 S_I1C: begin
+                    if (bls_v) begin
+                        i2_sh_w[bls_idx]  <= -9'(signed'(bls_sn));
+                        i2_e2p_w[bls_idx] <= EW'(P_r) - EW'(68) + EW'(bls_sn) + EW'(4);
+                    end
+                    if (blq_v) begin
+                        logic [6:0] ibl, snv;
+                        ibl = (blq_bl > bnd_bl_r) ? bnd_bl_r : blq_bl;
+                        snv = (ibl > 7'd24) ? 7'(ibl - 7'd24) : 7'd0;
+                        bls_idx <= blq_idx;
+                        bls_sn  <= snv;
+                    end
+                    bls_v <= blq_v;
+                    if (blp_v) begin
+                        logic [7:0] bres;
+                        bres = bl_finish(blp_p);
+                        e1bl_w[blp_idx] <= bres[6:0];
+                        blq_v <= 1'b1; blq_idx <= blp_idx; blq_bl <= bres[6:0];
+                    end else begin
+                        blq_v <= 1'b0;
+                    end
                     if (cnt < N) begin
-                        e1bl_w[ci] <= bl64u($unsigned(err_mag_w[ci]));
-                        if (cnt == 5'(N-1)) begin cnt <= 0; st <= S_I2; end
+                        blp_p <= bl_split(err_mag_w[ci]);
+                        blp_v <= 1'b1; blp_idx <= ci;
+                        if (cnt == 5'(N-1)) cnt <= N;
                         else cnt <= cnt + 5'd1;
+                    end else if (blp_v) begin
+                        blp_v <= 1'b0;
+                    end else if (!blq_v && bls_v) begin
+                        cnt <= 0; i2p_v <= 1'b0; st <= S_I1D;
+                    end
+                end
+                S_I1D: begin
+                    if (i2p_v) begin
+                        logic signed [63:0] evc;
+                        logic livev, clipv;
+                        evc   = i2p_gtb ? bnd_r : (i2p_gtn ? nbnd_r : i2p_e1);
+                        livev = i2p_vmnz && (evc != 64'sd0);
+                        clipv = i2p_gtb | i2p_gtn;
+                        i2_evc_w[i2p_idx]  <= evc;
+                        i2_live_w[i2p_idx] <= livev;
+                        i2_clip_w[i2p_idx] <= clipv;
+                    end
+                    if (cnt < N) begin
+                        logic signed [63:0] e1;
+                        logic hgtb, heqb, lgtb, hgtn, heqn, lgtn;
+                        e1   = E_w[ci];
+                        hgtb = $signed(e1[63:32]) > $signed(bnd_r[63:32]);
+                        heqb = (e1[63:32] == bnd_r[63:32]);
+                        lgtb = (e1[31:0] > bnd_r[31:0]);
+                        hgtn = $signed(nbnd_r[63:32]) > $signed(e1[63:32]);
+                        heqn = (nbnd_r[63:32] == e1[63:32]);
+                        lgtn = (nbnd_r[31:0] > e1[31:0]);
+                        i2p_e1   <= e1;
+                        i2p_gtb  <= hgtb | (heqb & lgtb);
+                        i2p_gtn  <= hgtn | (heqn & lgtn);
+                        i2p_vmnz <= (vm_a[ci] != '0);
+                        i2p_idx  <= ci;
+                        i2p_v    <= 1'b1;
+                        if (cnt == 5'(N-1)) cnt <= N;
+                        else cnt <= cnt + 5'd1;
+                    end else if (i2p_v) begin
+            i2p_v <= 1'b0; cnt <= 0; st <= S_I2;
                     end
                 end
                 S_I2: begin
@@ -1120,24 +1522,19 @@ module opt_compact
                     if (sh0_out_valid) begin
                         W_w[sh0_out_tag] <= {26'd0, sh_md5[11], sh_md5[10:0], sh0_out_q[25:0]};
                     end
-                    if (cnt == N && pend == 0) begin cnt <= 0; pend <= 0; st <= S_I3; end
+          if (cnt == N && pend == 0) begin cnt <= 0; st <= S_I3; end
                 end
                 S_I3: begin
                     if (vp_out_valid) E_w[vp_out_tag] <= {22'd0, vp_out_re, vp_out_mant};
-                    if (cnt == N && pend == 0) begin cnt <= 0; pend <= 0; st <= S_I4; end
+          if (cnt == N && pend == 0) begin cnt <= 0; st <= S_I4; end
                 end
                 S_I4: begin
-                    if (mul_rsp_valid) begin
-                        logic signed [63:0] tmpv, ep, sep, ep2;
-                        logic lv;
-                        tmpv = sr24f(mul_rsp_p);
-                        lv = mul_rsp_md[0];
-                        ep = $signed(mul_rsp_md[11:1]);
-                        sep = $signed(mul_rsp_md[22:12]);
-                        ep2 = ep + sep;
-                        E_w[mul_rsp_tag] <= {18'd0, lv, ep2[10:0], tmpv[33:0]};
+                    if (i4t_v) begin
+                        logic [33:0] tmpv;
+                        tmpv = i4t_sign ? (34'd0 - i4t_hi) : i4t_hi;
+                        E_w[i4t_tag] <= {18'd0, i4t_lv, i4t_ep2[10:0], tmpv};
                     end
-                    if (cnt == N && pend == 0) begin cnt <= 0; pend <= 0; st <= S_I5; end
+                    if (cnt == N && pend == 0 && !i4p_v && !i4s_v && !i4t_v) begin cnt <= 0; st <= S_I5; end
                 end
                 S_I5: begin
                     if (mul_rsp_valid) begin
@@ -1150,30 +1547,40 @@ module opt_compact
                         W_w[mul_rsp_tag] <= p2;
                         e2_w[mul_rsp_tag] <= ep2;
                     end
-                    if (cnt == N && pend == 0 && !i5p_v && !i5a_v) begin
+                    if (cnt == N && pend == 0 && !i5p_v && !i5a_v && !i5s_v) begin
                         topmax_r <= NEG_E;
-                        cnt <= 0; pend <= 0; st <= S_I5T;
+                        i5t_v <= 1'b0;
+            cnt <= 0; st <= S_I5T;
                     end
                 end
                 S_I5T: begin
+                    if (i5t_v) begin
+                        logic signed [EW-1:0] tm;
+                        tm = topmax_r;
+                        if (i5t_t1 > tm) tm = i5t_t1;
+                        if (i5t_t2 > tm) tm = i5t_t2;
+                        topmax_r <= tm;
+                    end
                     if (cnt < N) begin
                         logic signed [63:0] p2v;
-                        logic signed [EW-1:0] ep2v, t1, t2, tm;
+                        logic signed [EW-1:0] ep2v, t1, t2;
                         p2v = W_w[ci];
                         ep2v = e2_w[ci];
                         t1 = (S_w[ci] == 64'sd0) ? NEG_E : (ec_r + EW'(swbl_w[ci]));
                         t2 = (p2v == 64'sd0) ? NEG_E : (ep2v + EW'(w2bl_w[ci]));
-                        tm = topmax_r;
-                        if (t1 > tm) tm = t1;
-                        if (t2 > tm) tm = t2;
-                        topmax_r <= tm;
-                        if (cnt == 5'(N-1)) begin cnt <= 0; st <= S_I5TD; end
+                        i5t_t1 <= t1;
+                        i5t_t2 <= t2;
+                        i5t_v  <= 1'b1;
+                        if (cnt == 5'(N-1)) cnt <= N;
                         else cnt <= cnt + 5'd1;
+                    end else if (i5t_v) begin
+                        i5t_v <= 1'b0;
+                        cnt <= 0; st <= S_I5TD;
                     end
                 end
                 S_I5TD: begin
                     ec2_r <= (topmax_r == NEG_E) ? '0 : (topmax_r - EW'(60));
-                    cnt <= 0; pend <= 0; st <= S_I6;
+          cnt <= 0; st <= S_I6;
                 end
                 S_I6: begin
                     if (sh0_out_valid) begin
@@ -1183,7 +1590,7 @@ module opt_compact
                     if (cnt == N && pend == 0) begin
                         ec_r <= ec2_r;
                         amax64_r <= 64'd0;
-                        cnt <= 0; pend <= 0; st <= S_B1;
+            cnt <= 0; st <= S_B1;
                     end
                 end
 
@@ -1205,11 +1612,19 @@ module opt_compact
                     end
                 end
                 S_B1D: begin
+                    blp_p <= bl_split(amax64_r);
+                    blp_v <= 1'b1;
+                    st <= S_B1E;
+                end
+                S_B1E: begin
+                    logic [7:0] bres;
                     logic [6:0] blA;
-                    blA = bl64f($signed(amax64_r));
+                    bres = bl_finish(blp_p);
+                    blA  = bres[6:0];
                     s0_r <= (blA > 7'(MBITS-1)) ? (blA - 7'(MBITS-1)) : 7'd0;
                     over_r <= 1'b0;
-                    cnt <= 0; pend <= 0;
+          cnt <= 0;
+                    blp_v <= 1'b0;
                     st <= S_B2;
                 end
                 S_B2: begin
@@ -1221,14 +1636,14 @@ module opt_compact
                     end
                     if (cnt == N && pend == 0) begin
                         s1b_r <= s0_r + (over_r ? 7'd1 : 7'd0);
-                        cnt <= 0; pend <= 0; st <= S_B3;
+            cnt <= 0; st <= S_B3;
                     end
                 end
                 S_B3: begin
                     if (sh0_out_valid) mm_f[sh0_out_tag] <= MW'(sh0_out_q);
                     if (cnt == N && pend == 0) begin
                         me_res <= ec_r + EW'(s1b_r);
-                        cnt <= 0; pend <= 0;
+            cnt <= 0;
                         if (BIAS || !R6) st <= S_DONE;
                         else begin
                             flmin_r <= 11'sd1023;
@@ -1246,9 +1661,35 @@ module opt_compact
                     end
                 end
                 S_R0C: begin
+                    if (blp_v) begin
+                        logic [7:0] bres;
+                        bres = bl_finish(blp_p);
+                        r1bl_w[blp_idx] <= bres[6:0];
+                    end
                     if (cnt < N) begin
-                        r1bl_w[ci] <= bl64u(err_mag_w[ci]);
-                        if (cnt == 5'(N-1)) begin cnt <= 0; pend <= 0; st <= S_R1; end
+                        blp_p <= bl_split(err_mag_w[ci]);
+                        blp_v <= 1'b1; blp_idx <= ci;
+                        if (cnt == 5'(N-1)) cnt <= N;
+                        else cnt <= cnt + 5'd1;
+                    end else if (blp_v) begin
+            blp_v <= 1'b0; cnt <= 0; st <= S_R0D;
+                    end
+                end
+                S_R0D: begin
+                    if (cnt < N) begin
+                        logic nz;
+                        logic [6:0] blv, kv, thr;
+                        logic signed [EW-1:0] flv;
+                        nz  = (vm_a[ci] != '0);
+                        blv = r1bl_w[ci];
+                        kv  = (nz && (blv > 7'd0)) ? 7'(blv - 7'd1) : 7'd0;
+                        flv = $signed(ve_a[ci]) + EW'(kv);
+                        thr = (7'd62 > kv) ? 7'(7'd62 - kv) : 7'd0;
+                        r1_nz_w[ci]  <= nz;
+                        r1_k_w[ci]   <= kv;
+                        r1_fl_w[ci]  <= flv;
+                        r1_thr_w[ci] <= thr;
+            if (cnt == 5'(N-1)) begin cnt <= 0; st <= S_R1; end
                         else cnt <= cnt + 5'd1;
                     end
                 end
@@ -1276,7 +1717,7 @@ module opt_compact
                         logic signed [EW-1:0] twoe;
                         twoe = -($signed(flmin_r) >>> 1) - ($signed(flmin_r) >>> 1);
                         cap_r <= EW'(62) - twoe;
-                        cnt <= 0; pend <= 0; st <= S_R2;
+            cnt <= 0; st <= S_R2;
                     end
                 end
                 S_R2: begin
