@@ -12,6 +12,7 @@ This folder sequences the layer walk and wires the blocks together. It holds no 
 | `weight_axi_rd.sv` | AXI4 read master for one weight port. Three instances run in parallel. |
 | `weight_merge3.sv` | Merges the three weight ports into 192-bit tuples. |
 | `weight_loader3.sv`, `weight_loader.sv` | Moves unpacked blocks into the lane weight window. |
+| `weight_reencode_loader_wide.sv` | Streams full forward weight tiles through the wide tile codec and writes all sixteen transposed records per clock. |
 | `weight_window.sv` | One block RAM per lane for the two-buffer weight window. |
 | `dgemm.sv` | Lane array with training tile addressing for dW and dA. |
 | `dw_addr.sv`, `da_addr.sv` | Address generators for dW and dA tiles. |
