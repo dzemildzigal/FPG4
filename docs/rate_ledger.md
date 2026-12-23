@@ -25,6 +25,7 @@ A component passes the **general engine floor** when its internal stream reaches
 | `out_path64` block stream | 784 bit | 98.000 B/clk | 98.000 | 24.500 | PASS: 1024 beats, span 1024, gaps 0, one row every 4 clocks, fixed latency 2 clocks | PASS | `tb_rate_out_path64` |
 | `collector_pipe64` block stream | 73 bit | 9.125 B/clk | 9.125 | 2.281 | PASS: 1024 blocks, span 1024, gaps 0, block order exact, fixed latency 24 clocks | **FAIL** | `tb_rate_collector64` |
 | `collector_row64` four-block row stream (new) | 512 bit output | 64.000 B/clk | 64.000 | 16.000 | PASS: 10000 beats, span 10000, gaps 0, stalls 0, four 16-value blocks match references, fixed latency 24 clocks | **PASS** | `tb_rate_collector_row` |
+| `lane_feeder` four-lane operand feed (new) | 576 bit output | 72.000 B/clk | 72.000 | 18.000 | PASS: 10000 beats, span 10000, gaps 0, stalls 0, every lane matches the registered store answer | **PASS** | `tb_rate_lane_feeder`, `tb_lane_feeder` |
 | `tile_codec_wide` streaming tile re-encode (new) | 1032 bit output (1024 payload + 8 scale) | 129.000 B/clk | 129.000 | 32.250 | PASS: 10000 beats, span 10000, gaps 0, stalls 0; 12 fixture tiles and 10 random tiles match legacy `tile_reencode`, fixed latency 34 clocks | **PASS** | `tb_rate_codec_wide`, `tb_tile_reencode_wide`, `tb_tile_reencode_wide_diff` |
 | `tile_encode_wide` streaming tile encoder (new) | 332 bit output (256 payload + 64 mask + 8 scale + 4 clip) | 41.500 B/clk | 41.500 | 10.375 | PASS: 10000 beats, span 10000, gaps 0, stalls 0; 40 fixture tiles and 12 random differential tiles match legacy `tile_encode`, fixed latency 31 clocks | **PASS** | `tb_rate_tile_encode_wide`, `tb_tile_encode_wide`, `tb_tile_encode_wide_diff` |
 | `out_stream` 64-bit stream | 64 bit | 8.000 B/clk | 6.741 | 1.685 | **FAIL**: 8192 beats, span 9722, gaps 1530, internal stalls 0 | **FAIL** | `tb_rate_out_stream` |
@@ -130,7 +131,6 @@ These components need a Phase 1 bench and a ledger row:
 - `payload_quant` and `scale_snap`.
 - `softmax_compact`.
 - `opt_shift_fast`, `opt_bitlen_fast`, `opt_mul_low4`, `opt_compact`.
-- `lane_feeder`.
 - `out_stream` block path and request overlap (the new `out_stream512` passes and is integrated in `engine_top_s2` for LANES=64; the old 64-bit `out_stream` stays on the narrow path).
 - `axis_block_asm` beat input is now covered by `tb_axis_block_asm`: continuous phase has 0 stalls at both widths and `tb_stream_top` proves the full 4096-beat DMA stream through the integrated wrapper.
 
