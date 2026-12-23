@@ -25,6 +25,7 @@ A component passes the **general engine floor** when its internal stream reaches
 | `v_pow_half` sixteen-lane half-power record stream | 672 bit output | 84.000 B/clk | 84.000 | 21.000 | PASS: 10000 records, span 10000, gaps 0, stalls 0, every lane matches `opt_vpow`, fixed latency 8 clocks; the mantissa is registered so continuous records align with `valid` | **PASS** | `tb_rate_v_pow_half`, `tb_v_pow_half` |
 | `out_path64` block stream | 784 bit | 98.000 B/clk | 98.000 | 24.500 | PASS: 1024 beats, span 1024, gaps 0, one row every 4 clocks, fixed latency 2 clocks | PASS | `tb_rate_out_path64` |
 | `collector_pipe64` block stream | 73 bit | 9.125 B/clk | 9.125 | 2.281 | PASS: 1024 blocks, span 1024, gaps 0, block order exact, fixed latency 24 clocks | **FAIL** | `tb_rate_collector64` |
+| `enc_block_pipe` block encoder stream | 73 bit output | 9.125 B/clk | 9.125 | 2.281 | PASS line rate: 10000 blocks, span 10000, gaps 0, payload/scale/clip exact, fixed latency 17 clocks | **FAIL** floor, four blocks make the 512-bit row | `tb_rate_enc_block_pipe` |
 | `collector_row64` four-block row stream (new) | 512 bit output | 64.000 B/clk | 64.000 | 16.000 | PASS: 10000 beats, span 10000, gaps 0, stalls 0, four 16-value blocks match references, fixed latency 24 clocks | **PASS** | `tb_rate_collector_row` |
 | `lane_feeder` four-lane operand feed (new) | 576 bit output | 72.000 B/clk | 72.000 | 18.000 | PASS: 10000 beats, span 10000, gaps 0, stalls 0, every lane matches the registered store answer | **PASS** | `tb_rate_lane_feeder`, `tb_lane_feeder` |
 | `tile_codec_wide` streaming tile re-encode (new) | 1032 bit output (1024 payload + 8 scale) | 129.000 B/clk | 129.000 | 32.250 | PASS: 10000 beats, span 10000, gaps 0, stalls 0; 12 fixture tiles and 10 random tiles match legacy `tile_reencode`, fixed latency 34 clocks | **PASS** | `tb_rate_codec_wide`, `tb_tile_reencode_wide`, `tb_tile_reencode_wide_diff` |
@@ -135,7 +136,7 @@ The write-side phase also found that the bench memory model declared `awready` a
 
 These components need a Phase 1 bench and a ledger row:
 
-- `tile_encode` encode path (the wide re-encode path is covered by `tile_codec_wide`).
+- `tile_encode` legacy encode path (superseded by `tile_encode_wide`; the wide tile encoder has its own rate bench).
 - `softmax_compact`.
 - `opt_shift_fast`, `opt_bitlen_fast`, `opt_compact`.
 - `out_stream` block path and request overlap (the new `out_stream512` passes and is integrated in `engine_top_s2` for LANES=64; the old 64-bit `out_stream` stays on the narrow path).
