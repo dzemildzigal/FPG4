@@ -122,8 +122,6 @@ module collector_pipe64
     logic                    s1_up;
 
     logic                    v2, v3, v4, v5;
-    logic [ACC_W-1:0]        s2_mag[BLOCK], s3_mag[BLOCK], s4_mag[BLOCK], s5_mag[BLOCK];
-    logic                    s2_sgn[BLOCK], s3_sgn[BLOCK], s4_sgn[BLOCK], s5_sgn[BLOCK];
     logic [1:0]              s2_blk, s3_blk, s4_blk, s5_blk;
     logic                    s2_last, s3_last, s4_last, s5_last;
     logic signed [8:0]       s2_pe, s3_pe, s4_pe, s5_pe;
@@ -189,64 +187,98 @@ module collector_pipe64
             .y0(max_c[2*p]),     .y1(max_c[2*p+1]));
     end
 
-    // feed encoder with s5, or an external block when ext_start pulses
+    // Feed encoder with the early s1 magnitudes, or an external block when ext_start pulses.
+    // The max tree takes four more clocks; enc_block_pipe delays the values by four extra
+    // stages (PRE_DELAY=4) so values and amax meet at the scale snap input. External inputs
+    // delay their control by the same four clocks, so ext values and ext amax stay aligned.
     logic                enc_valid;
     logic [1:0]          enc_blk;
     payload_t            enc_p[BLOCK];
     scale_t              enc_scale;
     logic                enc_clip;
-    localparam int unsigned ENC_LAT = 17;
+    localparam int unsigned ENC_LAT   = 17;
+    localparam int unsigned PRE_DELAY = 4;
+    localparam int unsigned EXT_LAT   = ENC_LAT + PRE_DELAY;
 
+    logic [PRE_DELAY-1:0]    ext_v_d;
+    logic signed [8:0]       ext_pe_d[PRE_DELAY];
+    logic                    ext_up_d[PRE_DELAY];
+    logic [ACC_W-1:0]        ext_amax_d[PRE_DELAY];
+    always_ff @(posedge clk) begin
+        if (clr) begin
+            ext_v_d <= '0;
+            for (int d = 0; d < PRE_DELAY; d++) begin
+                ext_pe_d[d]   <= '0;
+                ext_up_d[d]   <= 1'b0;
+                ext_amax_d[d] <= '0;
+            end
+        end else begin
+            ext_v_d[0]    <= ext_start;
+            ext_pe_d[0]   <= ext_p_exp;
+            ext_up_d[0]   <= ext_up;
+            ext_amax_d[0] <= ext_amax;
+            for (int d = 1; d < PRE_DELAY; d++) begin
+                ext_v_d[d]    <= ext_v_d[d-1];
+                ext_pe_d[d]   <= ext_pe_d[d-1];
+                ext_up_d[d]   <= ext_up_d[d-1];
+                ext_amax_d[d] <= ext_amax_d[d-1];
+            end
+        end
+    end
+
+    logic                    ext_in_v;
+    assign ext_in_v = ext_v_d[PRE_DELAY-1];
     logic                    enc_in_valid;
     logic signed [8:0]       enc_in_pe;
     logic                    enc_in_up;
     logic [ACC_W-1:0]        enc_in_amax;
     logic signed [ACC_W-1:0] enc_in_mag[BLOCK];
     logic                    enc_in_sgn[BLOCK];
-    assign enc_in_valid = ext_start ? 1'b1 : v5;
+    assign enc_in_valid = ext_in_v ? 1'b1 : v5;
     // Two wide source buses share the encoder. Pack the two-bit select into LUT6_2 pairs:
     // measured on the device, 832 bits of 2:1 mux cost 416 LUTs with explicit pairs.
     for (genvar p = 0; p < ACC_W/2; p++) begin : g_amax_mux
-        mux2_pair u_m (.sel(ext_start),
-            .a0(s5_amax[2*p]), .b0(ext_amax[2*p]),
-            .a1(s5_amax[2*p+1]), .b1(ext_amax[2*p+1]),
+        mux2_pair u_m (.sel(ext_in_v),
+            .a0(s5_amax[2*p]), .b0(ext_amax_d[PRE_DELAY-1][2*p]),
+            .a1(s5_amax[2*p+1]), .b1(ext_amax_d[PRE_DELAY-1][2*p+1]),
             .y0(enc_in_amax[2*p]), .y1(enc_in_amax[2*p+1]));
     end
     for (genvar p = 0; p < 4; p++) begin : g_pe_mux
-        mux2_pair u_m (.sel(ext_start),
-            .a0(s5_pe[2*p]), .b0(ext_p_exp[2*p]),
-            .a1(s5_pe[2*p+1]), .b1(ext_p_exp[2*p+1]),
+        mux2_pair u_m (.sel(ext_in_v),
+            .a0(s5_pe[2*p]), .b0(ext_pe_d[PRE_DELAY-1][2*p]),
+            .a1(s5_pe[2*p+1]), .b1(ext_pe_d[PRE_DELAY-1][2*p+1]),
             .y0(enc_in_pe[2*p]), .y1(enc_in_pe[2*p+1]));
     end
-    mux2_pair u_peup_mux (.sel(ext_start),
-        .a0(s5_pe[8]), .b0(ext_p_exp[8]),
-        .a1(s5_up),    .b1(ext_up),
+    mux2_pair u_peup_mux (.sel(ext_in_v),
+        .a0(s5_pe[8]), .b0(ext_pe_d[PRE_DELAY-1][8]),
+        .a1(s5_up),    .b1(ext_up_d[PRE_DELAY-1]),
         .y0(enc_in_pe[8]), .y1(enc_in_up));
     for (genvar i = 0; i < BLOCK; i++) begin : g_block_mux
         for (genvar p = 0; p < ACC_W/2; p++) begin : g_mag_mux
             mux2_pair u_m (.sel(ext_start),
-                .a0(s5_mag[i][2*p]),   .b0(ext_v[i][2*p]),
-                .a1(s5_mag[i][2*p+1]), .b1(ext_v[i][2*p+1]),
+                .a0(s1_mag[i][2*p]),   .b0(ext_v[i][2*p]),
+                .a1(s1_mag[i][2*p+1]), .b1(ext_v[i][2*p+1]),
                 .y0(enc_in_mag[i][2*p]), .y1(enc_in_mag[i][2*p+1]));
         end
     end
     for (genvar p = 0; p < BLOCK/2; p++) begin : g_sgn_mux
         mux2_pair u_m (.sel(ext_start),
-            .a0(s5_sgn[2*p]), .b0(ext_vs[2*p]),
-            .a1(s5_sgn[2*p+1]), .b1(ext_vs[2*p+1]),
+            .a0(s1_sgn[2*p]), .b0(ext_vs[2*p]),
+            .a1(s1_sgn[2*p+1]), .b1(ext_vs[2*p+1]),
             .y0(enc_in_sgn[2*p]), .y1(enc_in_sgn[2*p+1]));
     end
 
-    enc_block_pipe #(.FMT(FMT), .LANES(BLOCK)) u_enc (
+    enc_block_pipe #(.FMT(FMT), .LANES(BLOCK), .PRE_DELAY(PRE_DELAY)) u_enc (
         .clk(clk), .clr(clr), .in_valid(enc_in_valid), .p_exp(enc_in_pe), .up(enc_in_up),
         .v(enc_in_mag), .vs(enc_in_sgn), .amax(enc_in_amax),
         .out_valid(enc_valid), .p(enc_p), .scale(enc_scale), .clip(enc_clip));
 
-    // block metadata must arrive with the encoded block. The encoder is eight pipeline clocks from input to output.
+    // Block metadata must arrive with the encoded block. Normal blocks align to s5_blk;
+    // external blocks align to the delayed ext_start pulse.
     (* shreg_extract = "no" *) logic [1:0] blk_d[0:ENC_LAT-1];
     logic       last_d[0:ENC_LAT-1];
 
-    (* shreg_extract = "no" *) logic [ENC_LAT-1:0] ext_d;
+    (* shreg_extract = "no" *) logic [EXT_LAT-1:0] ext_d;
     always_ff @(posedge clk) begin
         if (clr) begin
             for (int d = 0; d < ENC_LAT; d++) begin
@@ -261,13 +293,13 @@ module collector_pipe64
             for (int d = 1; d < ENC_LAT; d++) begin
                 blk_d[d] <= blk_d[d-1];
                 last_d[d] <= last_d[d-1];
-                ext_d[d] <= ext_d[d-1];
             end
+            for (int d = 1; d < EXT_LAT; d++) ext_d[d] <= ext_d[d-1];
         end
     end
 
     logic ext_now;
-    assign ext_now     = ext_d[ENC_LAT-1];
+    assign ext_now     = ext_d[EXT_LAT-1];
     assign out_valid   = enc_valid && !ext_now;
     assign ext_out_valid = enc_valid && ext_now;
     assign out_block   = blk_d[ENC_LAT-1];
@@ -297,8 +329,6 @@ module collector_pipe64
             for (int i = 0; i < BLOCK; i++) begin
                 s0_raw[i] <= '0; s_act_q[i] <= '0;
                 s1_mag[i] <= '0; s1_sgn[i] <= 1'b0;
-                s2_mag[i] <= '0; s3_mag[i] <= '0; s4_mag[i] <= '0; s5_mag[i] <= '0;
-                s2_sgn[i] <= 1'b0; s3_sgn[i] <= 1'b0; s4_sgn[i] <= 1'b0; s5_sgn[i] <= 1'b0;
             end
             for (int i = 0; i < 8; i++) m2_q[i] <= '0;
             for (int i = 0; i < 4; i++) m3_q[i] <= '0;
@@ -340,9 +370,6 @@ module collector_pipe64
             v2 <= v1;
             if (v1) begin
                 s2_blk <= s1_blk; s2_last <= s1_last; s2_pe <= s1_pe; s2_up <= s1_up;
-                for (int i = 0; i < BLOCK; i++) begin
-                    s2_mag[i] <= s1_mag[i]; s2_sgn[i] <= s1_sgn[i];
-                end
                 for (int i = 0; i < 8; i++) m2_q[i] <= m2_c[i];
             end
 
@@ -350,9 +377,6 @@ module collector_pipe64
             v3 <= v2;
             if (v2) begin
                 s3_blk <= s2_blk; s3_last <= s2_last; s3_pe <= s2_pe; s3_up <= s2_up;
-                for (int i = 0; i < BLOCK; i++) begin
-                    s3_mag[i] <= s2_mag[i]; s3_sgn[i] <= s2_sgn[i];
-                end
                 for (int i = 0; i < 4; i++) m3_q[i] <= m3_c[i];
             end
 
@@ -360,9 +384,6 @@ module collector_pipe64
             v4 <= v3;
             if (v3) begin
                 s4_blk <= s3_blk; s4_last <= s3_last; s4_pe <= s3_pe; s4_up <= s3_up;
-                for (int i = 0; i < BLOCK; i++) begin
-                    s4_mag[i] <= s3_mag[i]; s4_sgn[i] <= s3_sgn[i];
-                end
                 for (int i = 0; i < 2; i++) m4_q[i] <= m4_c[i];
             end
 
@@ -370,9 +391,6 @@ module collector_pipe64
             v5 <= v4;
             if (v4) begin
                 s5_blk <= s4_blk; s5_last <= s4_last; s5_pe <= s4_pe; s5_up <= s4_up;
-                for (int i = 0; i < BLOCK; i++) begin
-                    s5_mag[i] <= s4_mag[i]; s5_sgn[i] <= s4_sgn[i];
-                end
                 s5_amax <= max_c;
             end
         end

@@ -20,7 +20,10 @@ module enc_block_pipe
   import fpg4_pkg::*;
 #(
     parameter scale_fmt_e FMT   = SCALE_UE6M2,
-    parameter int unsigned LANES = BLOCK
+    parameter int unsigned LANES = BLOCK,
+    // The value bus can arrive PRE_DELAY clocks before in_valid/amax. The value delay
+    // line grows by PRE_DELAY stages so values and the snapped scale still meet.
+    parameter int unsigned PRE_DELAY = 0
 )(
     input  logic                    clk,
     input  logic                    clr,
@@ -45,18 +48,16 @@ module enc_block_pipe
         .clk(clk), .in_valid(in_valid), .p_exp(p_exp), .amax(amax), .up(up),
         .code(snap_code), .out_valid(snap_valid));
 
-    logic signed [ACC_W-1:0] v_snap   [0:SNAP_LAT-1][LANES];
-    logic                    vs_snap  [0:SNAP_LAT-1][LANES];
+    localparam int unsigned VD = SNAP_LAT + PRE_DELAY;
+    logic signed [ACC_W-1:0] v_snap   [0:VD-1][LANES];
+    logic                    vs_snap  [0:VD-1][LANES];
     logic signed [8:0]       pe_snap  [0:SNAP_LAT-1];
     logic                    up_snap  [0:SNAP_LAT-1];
     logic                    vv_snap  [0:SNAP_LAT-1];
 
     always_ff @(posedge clk) begin
         if (clr) begin
-            for (int d = 0; d < SNAP_LAT; d++) begin
-                pe_snap[d] <= '0;
-                up_snap[d] <= 1'b0;
-                vv_snap[d] <= 1'b0;
+            for (int d = 0; d < VD; d++) begin
                 for (int k = 0; k < LANES; k++) begin
                     v_snap[d][k]  <= '0;
                     vs_snap[d][k] <= 1'b0;
@@ -67,14 +68,27 @@ module enc_block_pipe
                 v_snap[0][k]  <= v[k];
                 vs_snap[0][k] <= vs[k];
             end
-            pe_snap[0] <= p_exp;
-            up_snap[0] <= up;
-            vv_snap[0] <= in_valid;
-            for (int d = 1; d < SNAP_LAT; d++) begin
+            for (int d = 1; d < VD; d++) begin
                 for (int k = 0; k < LANES; k++) begin
                     v_snap[d][k]  <= v_snap[d-1][k];
                     vs_snap[d][k] <= vs_snap[d-1][k];
                 end
+            end
+        end
+    end
+
+    always_ff @(posedge clk) begin
+        if (clr) begin
+            for (int d = 0; d < SNAP_LAT; d++) begin
+                pe_snap[d] <= '0;
+                up_snap[d] <= 1'b0;
+                vv_snap[d] <= 1'b0;
+            end
+        end else begin
+            pe_snap[0] <= p_exp;
+            up_snap[0] <= up;
+            vv_snap[0] <= in_valid;
+            for (int d = 1; d < SNAP_LAT; d++) begin
                 pe_snap[d] <= pe_snap[d-1];
                 up_snap[d] <= up_snap[d-1];
                 vv_snap[d] <= vv_snap[d-1];
@@ -146,8 +160,8 @@ module enc_block_pipe
                 scale_s1 <= snap_code;
                 pe_s1    <= pe_snap[SNAP_LAT-1];
                 for (int k = 0; k < LANES; k++) begin
-                    v_s1[k]  <= v_snap[SNAP_LAT-1][k];
-                    vs_s1[k] <= vs_snap[SNAP_LAT-1][k];
+                    v_s1[k]  <= v_snap[VD-1][k];
+                    vs_s1[k] <= vs_snap[VD-1][k];
                 end
             end
 
@@ -197,16 +211,23 @@ module enc_block_pipe
     assign tb14 = (WW'(thr_n) << 4) - (WW'(thr_n) << 1);
     assign tb20 = (WW'(thr_n) << 4) + (WW'(thr_n) << 2);
     assign tb24 = (WW'(thr_n) << 4) + (WW'(thr_n) << 3);
-    logic [8*WW-1:0] thr_q, thr_qd, thr_qdd;
+    // Four shift stages: thr_q starts with the block scale, thr_qdd meets the window register,
+    // thr_qddd meets the second compare, and thr_qdddd meets the third compare. One copy of each
+    // pack serves all sixteen quantisers.
+    logic [8*WW-1:0] thr_q, thr_qd, thr_qdd, thr_qddd, thr_qdddd;
     always_ff @(posedge clk) begin
         if (clr) begin
-            thr_q   <= '0;
-            thr_qd  <= '0;
-            thr_qdd <= '0;
+            thr_q     <= '0;
+            thr_qd    <= '0;
+            thr_qdd   <= '0;
+            thr_qddd  <= '0;
+            thr_qdddd <= '0;
         end else begin
             if (valid_q) thr_q <= {tb24, tb20, tb14, tb10, tb7, tb5, tb3, tb1};
-            thr_qd  <= thr_q;
-            thr_qdd <= thr_qd;
+            thr_qd    <= thr_q;
+            thr_qdd   <= thr_qd;
+            thr_qddd  <= thr_qdd;
+            thr_qdddd <= thr_qddd;
         end
     end
 
@@ -221,7 +242,8 @@ module enc_block_pipe
             payload_quant #(.FMT(FMT), .STOCH(1'b0), .SHARE_THR(1'b1), .PRE_CTL(1'b1)) u_quant (
                 .clk(clk), .in_valid(valid_q), .en_sr(1'b0), .sft(sft_q),
                 .nw_left(nw_left), .nw_d(nw_d), .nw_dl(nw_dl), .nw_big(nw_big),
-                .mag(ACC_W'(v_q[q])), .sign(vs_q[q]), .code(scale_q), .thr_pack(thr_qdd), .draw(16'd0),
+                .mag(ACC_W'(v_q[q])), .sign(vs_q[q]), .code(scale_q),
+                .thr_pack({thr_qdddd, thr_qddd, thr_qdd}), .draw(16'd0),
                 .p(pq[q]), .clip(pclip[q]), .nan(pnan[q]), .out_valid(pq_valid[q]));
         end
     endgenerate

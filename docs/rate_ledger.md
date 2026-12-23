@@ -51,6 +51,7 @@ The encoder path was retimed across several OOC syntheses of `collector_row64`:
 - `scale_snap` gained an input register and moved the zero-block detect onto the registered amax (`crow13` 4.758 ns / 4 levels).
 - `norm_window` gained `PIPE = 2` for `payload_quant` (registering the second right-shift stage and the first left-shift stage) and `PIPE = 1` for `scale_snap`; encoder stage B split into scale register, raw shift register, and clamp/decode register.
 - final **`crow14`**: **22,043 LUT, 49,478 FF, 0 DSP, 0 BRAM, 3.749 ns / 3 levels**, which meets the 4.000 ns probe with **0.251 ns** margin. Latency grew from 15 to 24 clocks; the rate stayed at **one row per clock = 16.000 GB/s** with zero gaps and zero stalls.
+- area pass **`crowopt`**: **22,057 LUT, 36,884 FF, 0 DSP, 0 BRAM, 3.749 ns / 3 levels**. Two changes: one shared three-stage threshold pack per block replaces 80 per-quantiser threshold registers, and the four value-pipeline stages inside each block move into a four-clock extension of the encoder value delay line (`PRE_DELAY=4`). This saves **12,570 FF** with **+14 LUT** and no timing loss. The value delay line still uses one SRL LUT per bit at depth 12. `tb_collector_pipe64`, `tb_enc_block_pipe`, `tb_payload_quant`, `tb_rate_collector_row`, and `tb_rate_collector64` all pass.
 
 `tile_reencode` baseline from `tb_rate_codec` at 250 MHz:
 

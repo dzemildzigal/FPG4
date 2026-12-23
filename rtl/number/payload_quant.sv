@@ -52,7 +52,11 @@ module payload_quant
     // quantisers with the same block scale, so the encoder computes and registers those thresholds once.
     parameter bit                SHARE_THR = 1'b0,
     parameter bit                PRE_CTL = 1'b0,
-    parameter int unsigned       WW = (FMT == SCALE_UE6M2) ? 8 : 9
+    parameter int unsigned       WW = (FMT == SCALE_UE6M2) ? 8 : 9,
+    // SHARE_THR carries three consecutive block threshold packs: stage zero for the first compare,
+    // stage one for the second compare, and stage two for the third compare. One block has one copy
+    // of each pack for all sixteen values.
+    parameter int unsigned       THRW = (SHARE_THR ? 3 : 1) * 8 * WW
 )(
     input  logic                    clk,
     input  logic                    in_valid,   // 1 when v and code carry a value
@@ -80,7 +84,7 @@ module payload_quant
     input  logic        [ACC_W-1:0] mag,        // |value| at the point of its layer, unsigned
     input  logic                    sign,       // the sign of the same value, bit 47 of it
     input  scale_t                  code,       // the 8 bit scale code of its block
-    input  logic [8*WW-1:0]         thr_pack,   // {b24,b20,b14,b10,b7,b5,b3,b1}, one shared register per block
+    input  logic [THRW-1:0]         thr_pack,   // stage 0..2 packs of {b24,b20,b14,b10,b7,b5,b3,b1}
     // THE DRAW ARRIVES, AND IT IS ONE PER QUANTISER.
     //
     // THE FRACTION IS COMPUTED HERE, NOT HANDED IN. `sft` is one value for the whole block but `mag` is not, so a
@@ -199,33 +203,40 @@ module payload_quant
     // their population count are only built for the STOCH=0 build.
     logic clp_w, d2_w, d1_w, d0_w;
     logic [WW-1:0] th2_w, th3_w;
-    logic [WW-1:0] b1, b3, b5, b7, b10, b14, b20, b24_s;
+    logic [WW-1:0] b7_s, b24_s;
     // pipelined binary-search state
     logic        d2_q, d1_q, d2_q2;
     logic [WW-1:0] win_q1, win_q2;
     logic        stk_q1, stk_q2;
-    // Thresholds carried with each value through the extra pipeline stages. They are
-    // captured one clock behind the live shared thresholds so a new block scale every
-    // clock cannot overwrite the thresholds of an older value.
-    logic [WW-1:0] b3_q1, b14_q1;
-    logic [WW-1:0] b1_q1, b5_q1, b10_q1, b20_q1;
-    logic [WW-1:0] b1_q2, b5_q2, b10_q2, b20_q2;
-    always_ff @(posedge clk) begin
-        b3_q1  <= b3;  b14_q1 <= b14;
-        b1_q1  <= b1;  b5_q1  <= b5;  b10_q1 <= b10; b20_q1 <= b20;
-        b1_q2  <= b1_q1; b5_q2 <= b5_q1; b10_q2 <= b10_q1; b20_q2 <= b20_q1;
-    end
+
+    // The seven midpoint decisions form a thermometer code. A binary search finds the same
+    // count in three comparisons instead of seven; its three decisions ARE the count bits.
+    // The search is split across the three pipeline clocks so each clock holds one comparator.
+    //
+    // SHARE_THR=1: one encoder block supplies three delayed threshold packs. Every quantiser
+    // reads the same pack at each compare clock and no quantiser stores its own copy.
+    // SHARE_THR=0: every quantiser stores its own two-stage copy of the block thresholds.
     generate
         if (SHARE_THR) begin : g_thr_shared
-            assign b1    = thr_pack[0*WW +: WW];
-            assign b3    = thr_pack[1*WW +: WW];
-            assign b5    = thr_pack[2*WW +: WW];
-            assign b7    = thr_pack[3*WW +: WW];
-            assign b10   = thr_pack[4*WW +: WW];
-            assign b14   = thr_pack[5*WW +: WW];
-            assign b20   = thr_pack[6*WW +: WW];
-            assign b24_s = thr_pack[7*WW +: WW];
+            localparam int unsigned PB = 8 * WW;
+            assign b7_s    = thr_pack[0*PB + 3*WW +: WW];
+            assign b24_s   = thr_pack[0*PB + 7*WW +: WW];
+            assign th2_w   = d2_q ? thr_pack[1*PB + 5*WW +: WW]
+                                  : thr_pack[1*PB + 1*WW +: WW];
+            always_comb begin
+                unique case ({d2_q2, d1_q})
+                    2'b00:   th3_w = thr_pack[2*PB + 0*WW +: WW];
+                    2'b01:   th3_w = thr_pack[2*PB + 2*WW +: WW];
+                    2'b10:   th3_w = thr_pack[2*PB + 4*WW +: WW];
+                    default: th3_w = thr_pack[2*PB + 6*WW +: WW];
+                endcase
+            end
         end else begin : g_thr_local
+            logic [WW-1:0] b1, b3, b5, b7, b10, b14, b20, b24;
+            logic [WW-1:0] b3_q1, b14_q1;
+            logic [WW-1:0] b1_q1, b5_q1, b10_q1, b20_q1;
+            logic [WW-1:0] b1_q2, b5_q2, b10_q2, b20_q2;
+
             assign b1    = WW'(n);
             assign b3    = (WW'(n) << 1) + WW'(n);
             assign b5    = (WW'(n) << 2) + WW'(n);
@@ -233,32 +244,37 @@ module payload_quant
             assign b10   = (WW'(n) << 3) + (WW'(n) << 1);
             assign b14   = (WW'(n) << 4) - (WW'(n) << 1);
             assign b20   = (WW'(n) << 4) + (WW'(n) << 2);
-            assign b24_s = (WW'(n) << 4) + (WW'(n) << 3);
+            assign b24   = (WW'(n) << 4) + (WW'(n) << 3);
+            assign b7_s  = b7;
+            assign b24_s = b24;
+
+            always_ff @(posedge clk) begin
+                b3_q1  <= b3;  b14_q1 <= b14;
+                b1_q1  <= b1;  b5_q1  <= b5;  b10_q1 <= b10; b20_q1 <= b20;
+                b1_q2  <= b1_q1; b5_q2 <= b5_q1; b10_q2 <= b10_q1; b20_q2 <= b20_q1;
+            end
+            assign th2_w = d2_q ? b14_q1 : b3_q1;
+            always_comb begin
+                unique case ({d2_q2, d1_q})
+                    2'b00:   th3_w = b1_q2;
+                    2'b01:   th3_w = b5_q2;
+                    2'b10:   th3_w = b10_q2;
+                    default: th3_w = b20_q2;
+                endcase
+            end
         end
     endgenerate
-    // The seven midpoint decisions form a thermometer code. A binary search finds the same
-    // count in three comparisons instead of seven; its three decisions ARE the count bits.
-    // The search is split across the three pipeline clocks so each clock holds one comparator.
+
     assign clp_w = ({r_win, r_sticky} > {b24_s, 1'b0});
     generate
         if (STOCH) begin : g_near_stoch
             assign d2_w = 1'b0; assign d1_w = 1'b0; assign d0_w = 1'b0;
-            assign th2_w = '0; assign th3_w = '0;
         end else begin : g_near
             // stage two: test the middle threshold b7
-            assign d2_w = ({r_win, r_sticky} > {b7, 1'b0});
+            assign d2_w = ({r_win, r_sticky} > {b7_s, 1'b0});
             // stage three: test b14 or b3 using the registered d2 bit
-            assign th2_w = d2_q ? b14_q1 : b3_q1;
             assign d1_w  = ({win_q1, stk_q1} > {th2_w, 1'b0});
             // stage four: test b1, b5, b10 or b20 using the registered two decisions
-            always_comb begin
-                unique case ({d2_q2, d1_q})
-                    2'b00: th3_w = b1_q2;
-                    2'b01: th3_w = b5_q2;
-                    2'b10: th3_w = b10_q2;
-                    default: th3_w = b20_q2;
-                endcase
-            end
             assign d0_w  = ({win_q2, stk_q2} > {th3_w, 1'b0});
         end
     endgenerate
