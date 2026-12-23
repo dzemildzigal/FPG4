@@ -106,21 +106,28 @@ module v_pow_half
         end
     end
 
+    logic [30:0] mant_c [N];
     genvar ge;
     generate
         for (ge = 0; ge < N; ge++) begin : g_exp
-            exp2_neg u_exp (.k(kk[ge]), .e(mant[ge]));
+            exp2_neg u_exp (.k(kk[ge]), .e(mant_c[ge]));
         end
     endgenerate
 
     always_ff @(posedge clk) begin
         if (clr) begin
-            for (int i = 0; i < N; i++) re[i] <= '0;
+            for (int i = 0; i < N; i++) begin
+                mant[i] <= 31'd0;
+                re[i]   <= '0;
+            end
             valid <= 1'b0;
         end else begin
             valid <= v_d[LOG_LAT-1];
             if (v_d[LOG_LAT-1]) begin
-                for (int i = 0; i < N; i++) re[i] <= EW'(ioct[i]) - EW'(29);
+                for (int i = 0; i < N; i++) begin
+                    mant[i] <= mant_c[i];
+                    re[i]   <= EW'(ioct[i]) - EW'(29);
+                end
             end
         end
     end
