@@ -36,13 +36,15 @@
 //   s10a  raw shift register
 //   s10   clamped shift
 //   s11   threshold low-three-bit shift
-//   s12   threshold high shift and saturation
+//   s12a  threshold high shift pre-register
+//   s12   threshold saturation select
 //   q1    first decision (7N) and clip (24N)
 //   q2    second decision (3N or 14N) and per-record clip OR
 //   q3    third decision (1N, 5N, 10N or 20N)
 //   q4    output register
 //
-// Raw magnitudes and signs are delayed by 22 registers to meet the tile scale. No internal stall, no DSP.
+// Raw magnitudes and signs travel through a 24-clock circular memory delay line to meet the tile scale.
+// No internal stall, no DSP.
 
 `timescale 1ns/1ps
 
@@ -320,16 +322,20 @@ module tile_encode_wide
         end
     end
 
-    // ------------------------------------------------------------------ s12: high shift and saturation
-    logic [TW-1:0] thr_c [0:7];
+    // ------------------------------------------------------------------ s12a: high shift pre-register
+    // Register the shifted low threshold bits and the saturation flag before the saturation select.
+    // This breaks the long shift-control net and the wide saturation fanout into two clock stages.
+    logic [TW-1:0] lo_c [0:7];
+    logic [7:0]    sat_c;
 
     always_comb begin
         logic [47:0] shv;
         for (int m = 0; m < 8; m++) begin
             shv = 48'd0;
+            sat_c[m] = 1'b0;
             if (!s11_sft[6]) begin
                 if (s11_sft[5:0] >= 6'd40) begin
-                    thr_c[m] = {TW{1'b1}};
+                    sat_c[m] = 1'b1;
                 end else begin
                     case (s11_sft[5:3])
                         3'd0: shv = 48'(s11_pre[m]);
@@ -338,34 +344,43 @@ module tile_encode_wide
                         3'd3: shv = 48'(s11_pre[m]) << 24;
                         default: shv = 48'(s11_pre[m]) << 32;
                     endcase
-                    if (|shv[47:40]) thr_c[m] = {TW{1'b1}};
-                    else             thr_c[m] = shv[TW-1:0];
+                    if (|shv[47:40]) sat_c[m] = 1'b1;
                 end
             end else begin
-                thr_c[m] = TW'(s11_pre[m]);
+                shv = 48'(s11_pre[m]);
+            end
+            lo_c[m] = shv[TW-1:0];
+        end
+    end
+
+    logic [TW-1:0]  s12a_lo [0:7];
+    logic [7:0]     s12a_sat;
+    logic [7:0]     s12a_scale;
+    logic           s12a_v;
+
+    always_ff @(posedge clk) begin
+        if (clr) s12a_v <= 1'b0; else s12a_v <= s11_v;
+        if (s11_v) begin
+            s12a_scale <= s11_scale;
+            for (int m = 0; m < 8; m++) begin
+                s12a_lo[m]  <= lo_c[m];
+                s12a_sat[m] <= sat_c[m];
             end
         end
     end
 
+    // ------------------------------------------------------------------ s12: saturation select
     logic [TW-1:0]  s12_thr [0:7];
     logic [7:0]     s12_scale;
     logic           s12_v;
 
     always_ff @(posedge clk) begin
-        if (clr) s12_v <= 1'b0; else s12_v <= s11_v;
-        if (s11_v) begin
-            s12_scale <= s11_scale;
-            for (int m = 0; m < 8; m++) s12_thr[m] <= thr_c[m];
+        if (clr) s12_v <= 1'b0; else s12_v <= s12a_v;
+        if (s12a_v) begin
+            s12_scale <= s12a_scale;
+            for (int m = 0; m < 8; m++)
+                s12_thr[m] <= s12a_sat[m] ? {TW{1'b1}} : s12a_lo[m];
         end
-    end
-
-    // One register stage aligns the threshold bundle with the registered memory read.
-    logic [TW-1:0]  s12d_thr [0:7];
-    logic [7:0]     s12d_scale;
-
-    always_ff @(posedge clk) begin
-        s12d_scale <= s12_scale;
-        for (int m = 0; m < 8; m++) s12d_thr[m] <= s12_thr[m];
     end
 
     // ------------------------------------------------------------------ raw value delay line
@@ -421,13 +436,13 @@ module tile_encode_wide
 
     always_ff @(posedge clk) begin
         if (clr) q1_v <= 1'b0; else q1_v <= dly_v[RAWD-1];
-        q1_scale <= s12d_scale;
-        for (int m = 0; m < 8; m++) q1_thr[m] <= s12d_thr[m];
+        q1_scale <= s12_scale;
+        for (int m = 0; m < 8; m++) q1_thr[m] <= s12_thr[m];
         for (int i = 0; i < NVALS; i++) begin
             q1_mag[i]  <= dly_q[i*(DW+1) +: DW];
             q1_sgn[i]  <= dly_q[i*(DW+1) + DW];
-            q1_d2[i]   <= (TW'(dly_q[i*(DW+1) +: DW]) > s12d_thr[3]);
-            q1_clip[i] <= (TW'(dly_q[i*(DW+1) +: DW]) > s12d_thr[7]);
+            q1_d2[i]   <= (TW'(dly_q[i*(DW+1) +: DW]) > s12_thr[3]);
+            q1_clip[i] <= (TW'(dly_q[i*(DW+1) +: DW]) > s12_thr[7]);
         end
     end
 
