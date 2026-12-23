@@ -56,15 +56,18 @@ module tb_rate_collector64;
     always @(posedge clk) cyc <= cyc + 1;
 
     int out_beats = 0;
-    int first_out_cyc = -1, last_out_cyc = -1;
+    int first_out_cyc = -1, last_out_cyc = -1, first_in_cyc = -1;
     int seq_errors = 0;
 
     always @(posedge clk) begin
-        if (!clr && out_valid) begin
-            if (out_beats == 0) first_out_cyc <= cyc;
-            last_out_cyc <= cyc;
-            if (out_block !== 2'(out_beats & 3)) seq_errors <= seq_errors + 1;
-            out_beats <= out_beats + 1;
+        if (!clr) begin
+            if (in_valid && first_in_cyc < 0) first_in_cyc <= cyc;
+            if (out_valid) begin
+                if (out_beats == 0) first_out_cyc <= cyc;
+                last_out_cyc <= cyc;
+                if (out_block !== 2'(out_beats & 3)) seq_errors <= seq_errors + 1;
+                out_beats <= out_beats + 1;
+            end
         end
     end
 
@@ -106,6 +109,7 @@ module tb_rate_collector64;
         chk(out_beats == NBLOCKS, $sformatf("output beats %0d want %0d", out_beats, NBLOCKS));
         chk(seq_errors == 0, $sformatf("block order errors %0d", seq_errors));
         chk(overflow == 32'd0, $sformatf("overflow count %0d", overflow));
+        chk((first_out_cyc - first_in_cyc) == 24, $sformatf("latency %0d want 24", first_out_cyc - first_in_cyc));
 
         span = last_out_cyc - first_out_cyc + 1;
         gaps = span - out_beats;
@@ -115,7 +119,7 @@ module tb_rate_collector64;
 
         $display("RATE collector_pipe64 width_bits 73 beats %0d span %0d gaps %0d bpc %0.3f gbps %0.3f stalls 0",
                  out_beats, span, gaps, bpc, gbps);
-        $display("NOTE collector_pipe64: fixed input-to-output latency %0d clocks", first_out_cyc - 3);
+        $display("NOTE collector_pipe64: fixed input-to-output latency %0d clocks", first_out_cyc - first_in_cyc);
 
         if (fails == 0)
             $display(" PASS: rate_collector64 %0d checks", checks);
