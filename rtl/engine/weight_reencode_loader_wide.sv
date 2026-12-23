@@ -50,6 +50,7 @@ module weight_reencode_loader_wide
     logic signed [8:0] p_q;
     logic              up_q, tr_q;
     logic [31:0]       in_left_q, out_left_q, out_cnt_q;
+    logic              in_active_q;
     logic [15:0]       g_left_q, n_kb_m1;
     logic              last_g_q;
     logic [GADDRW-1:0] g_addr_q;
@@ -74,8 +75,8 @@ module weight_reencode_loader_wide
     assign done        = done_q;
     assign tiles_done  = out_cnt_q;
     assign clips       = clips_q;
-    assign tr_in_valid = (st == S_RUN) && in_valid && (in_left_q != 32'd0);
-    assign in_ready    = (st == S_RUN) && tr_in_ready && (in_left_q != 32'd0);
+    assign tr_in_valid = (st == S_RUN) && in_valid && in_active_q;
+    assign in_ready    = (st == S_RUN) && tr_in_ready && in_active_q;
 
     logic              out_fire;
     logic [AW-1:0]     addr_shared_c;
@@ -109,6 +110,7 @@ module weight_reencode_loader_wide
             up_q       <= 1'b0;
             tr_q       <= 1'b0;
             in_left_q  <= 32'd0;
+            in_active_q <= 1'b0;
             out_left_q <= 32'd0;
             out_cnt_q  <= 32'd0;
             g_left_q   <= 16'd0;
@@ -134,10 +136,12 @@ module weight_reencode_loader_wide
                         out_cnt_q  <= 32'd0;
                         if ((n_out_blocks == 16'd0) || (n_kb == 16'd0)) begin
                             in_left_q  <= 32'd0;
+                            in_active_q <= 1'b0;
                             out_left_q <= 32'd0;
                             done_q     <= 1'b1;
                         end else begin
                             in_left_q  <= 32'(n_out_blocks) * 32'(n_kb);
+                            in_active_q <= 1'b1;
                             out_left_q <= 32'(n_out_blocks) * 32'(n_kb);
                             g_left_q   <= n_kb - 16'd1;
                             st         <= S_RUN;
@@ -145,8 +149,10 @@ module weight_reencode_loader_wide
                     end
                 end
                 S_RUN: begin
-                    if (tr_in_valid && tr_in_ready)
+                    if (tr_in_valid && tr_in_ready) begin
                         in_left_q <= in_left_q - 32'd1;
+                        if (in_left_q == 32'd1) in_active_q <= 1'b0;
+                    end
                     if (tr_out_valid) begin
                         out_cnt_q  <= out_cnt_q + 32'd1;
                         out_left_q <= out_left_q - 32'd1;
