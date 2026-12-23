@@ -559,6 +559,8 @@ module tb_board_path
     $display("NOTE BOARD_PATH words out %0d, last beats %0d", words_out, last_beats);
     // THE STEADY STATE, which is the number to hold against the board. Arithmetic is a fact of the fixture and is checked;
     // the three idle figures are the design's and are printed beside the board's own, build 99, 256 images.
+    // ARITHMETIC IS 884 SINCE THE LANE MARKER WENT FROM SIX STAGES TO SEVEN: three layers per image gain one clock each,
+    // which adds three clocks to the board's 881. The values are unchanged and every layer still matches the golden.
     begin
       real d;
       d = real'(NIMG - SLOPE_FROM);
@@ -566,15 +568,16 @@ module tb_board_path
                SLOPE_FROM, NIMG - 1, real'(n_busy - s_busy) / d, real'(n_idle - s_idle) / d, real'(n_noreq - s_noreq) / d,
                real'(n_wait - s_wait) / d);
       $display("NOTE BOARD_PATH the board, build 99, 256 images:               arithmetic 881.0, idle 253.0, no request 248.0, ring wait 3.0, encoder refusal 6.0");
+      $display("NOTE BOARD_PATH current lane marker, seven stages:             arithmetic 884.0 = 881 + 3 layers x 1 clock");
       $display("NOTE BOARD_PATH the stream stood still %0d clocks, a full ring holding it", held_total);
       checks++;
-      if (!hung && (n_busy - s_busy) * 1 !== longint'(881) * longint'(NIMG - SLOPE_FROM))
-        note_fail($sformatf("arithmetic is %0d clocks over %0d images, the board's 881 an image says %0d",
-                            n_busy - s_busy, NIMG - SLOPE_FROM, 881 * (NIMG - SLOPE_FROM)));
+      if (!hung && (n_busy - s_busy) * 1 !== longint'(884) * longint'(NIMG - SLOPE_FROM))
+        note_fail($sformatf("arithmetic is %0d clocks over %0d images, 884 an image says %0d",
+                            n_busy - s_busy, NIMG - SLOPE_FROM, 884 * (NIMG - SLOPE_FROM)));
     end
 
-    // THE COUNTERS MUST ADD UP TO THE RUN. Arithmetic plus idle is the whole of the 256 image batch on the board: 881 plus
-    // 253 per image. A bench that reports a different split is measuring a different path.
+    // THE COUNTERS MUST ADD UP TO THE RUN. Arithmetic plus idle is the whole of the 256 image batch on the board.
+    // The current design adds three clocks per image to the build-99 arithmetic: 884 plus the current idle split.
     // ONLY THE LAST LAYER'S WALK REACHES THE STREAM, because the earlier layers' answers are the next layer's input and
     // `out_ok` drops them. So one image sends `STRIDE * LANES` words, which is twelve, and that is the board's own number:
     // one hundred and twenty thousand words for ten thousand images.
