@@ -50,6 +50,26 @@ module opt_mul_low4 (
         else                nlimbs = 3'd0;
     endfunction
 
+    function automatic logic signed_fits16(input logic [63:0] x);
+        signed_fits16 = (x[63:16] == 48'd0) ||
+                        ((x[63:16] == 48'hFFFF_FFFF_FFFF) && (x[15:0] != 16'd0));
+    endfunction
+
+    function automatic logic [2:0] signed_limbs(input logic [63:0] x);
+        logic f16, f32, f48;
+        f16 = (x[63:16] == 48'd0) ||
+              ((x[63:16] == 48'hFFFF_FFFF_FFFF) && (x[15:0] != 16'd0));
+        f32 = (x[63:32] == 32'd0) ||
+              ((x[63:32] == 32'hFFFF_FFFF) && (x[31:0] != 32'd0));
+        f48 = (x[63:48] == 16'd0) ||
+              ((x[63:48] == 16'hFFFF) && (x[47:0] != 48'd0));
+        if (x == 64'd0)    signed_limbs = 3'd0;
+        else if (f16)      signed_limbs = 3'd1;
+        else if (f32)      signed_limbs = 3'd2;
+        else if (f48)      signed_limbs = 3'd3;
+        else               signed_limbs = 3'd4;
+    endfunction
+
     function automatic logic [15:0] limb(input logic [63:0] x, input logic [1:0] k);
         case (k)
             2'd0: limb = x[15:0];
@@ -137,15 +157,11 @@ module opt_mul_low4 (
     always_comb begin
         in_abs_a = abs64(q_a);
         in_abs_b = abs64(q_b);
-        in_la    = nlimbs(in_abs_a);
-        in_lb    = nlimbs(in_abs_b);
+        in_la    = signed_limbs(q_a);
+        in_lb    = signed_limbs(q_b);
         in_sign  = q_a[63] ^ q_b[63];
-        // A signed value fits in one 16-bit limb when its high 48 bits are zero,
-        // or when they are all ones and the low 16 bits are not zero.
-        in_one_a = (q_a[63:16] == 48'd0) ||
-                   ((q_a[63:16] == 48'hFFFF_FFFF_FFFF) && (q_a[15:0] != 16'd0));
-        in_one_b = (q_b[63:16] == 48'd0) ||
-                   ((q_b[63:16] == 48'hFFFF_FFFF_FFFF) && (q_b[15:0] != 16'd0));
+        in_one_a = signed_fits16(q_a);
+        in_one_b = signed_fits16(q_b);
         if (in_one_b)      in_mode = 2'd0;
         else if (in_one_a) in_mode = 2'd1;
         else               in_mode = 2'd2;
