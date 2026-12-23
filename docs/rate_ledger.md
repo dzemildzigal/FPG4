@@ -26,6 +26,7 @@ A component passes the **general engine floor** when its internal stream reaches
 | `collector_pipe64` block stream | 73 bit | 9.125 B/clk | 9.125 | 2.281 | PASS: 1024 blocks, span 1024, gaps 0, block order exact, fixed latency 24 clocks | **FAIL** | `tb_rate_collector64` |
 | `collector_row64` four-block row stream (new) | 512 bit output | 64.000 B/clk | 64.000 | 16.000 | PASS: 10000 beats, span 10000, gaps 0, stalls 0, four 16-value blocks match references, fixed latency 24 clocks | **PASS** | `tb_rate_collector_row` |
 | `tile_codec_wide` streaming tile re-encode (new) | 1032 bit output (1024 payload + 8 scale) | 129.000 B/clk | 129.000 | 32.250 | PASS: 10000 beats, span 10000, gaps 0, stalls 0; 12 fixture tiles and 10 random tiles match legacy `tile_reencode`, fixed latency 34 clocks | **PASS** | `tb_rate_codec_wide`, `tb_tile_reencode_wide`, `tb_tile_reencode_wide_diff` |
+| `tile_encode_wide` streaming tile encoder (new) | 332 bit output (256 payload + 64 mask + 8 scale + 4 clip) | 41.500 B/clk | 41.500 | 10.375 | PASS: 10000 beats, span 10000, gaps 0, stalls 0; 40 fixture tiles and 12 random differential tiles match legacy `tile_encode`, fixed latency 29 clocks | **PASS** | `tb_rate_tile_encode_wide`, `tb_tile_encode_wide`, `tb_tile_encode_wide_diff` |
 | `out_stream` 64-bit stream | 64 bit | 8.000 B/clk | 6.741 | 1.685 | **FAIL**: 8192 beats, span 9722, gaps 1530, internal stalls 0 | **FAIL** | `tb_rate_out_stream` |
 | `out_stream512` wide stream (new) | 512 bit | 64.000 B/clk | 64.000 | 16.000 | PASS: 1024 beats, span 1024, gaps 0, data and final marker exact, stalls 0; integrated in `engine_top_s2` for LANES=64 | PASS | `tb_rate_out_stream512`, `tb_stream_model_l64_s2` |
 | `out_stream_wide` 64-bit result port | 64 bit | 8.000 B/clk | 8.000 input-span | 2.000 | PASS: 2048 beats, span 2048, gaps 0, lane order exact, final marker once | DDR port boundary | `tb_out_stream_wide` |
@@ -76,6 +77,15 @@ The wide codec was retimed across seven OOC syntheses:
 - final `wide7`: **14,449 LUT, 15,401 FF, 0 DSP, 0 BRAM, 3.749 ns / 3 levels**, which meets the 4.000 ns probe with **0.251 ns** margin. The rate stays at 32.250 GB/s with zero gaps and zero stalls.
 
 `tile_reencode_wide` is not yet connected to `stage2_core` or `weight_reencode_loader`; the legacy `tile_reencode` still serves those blocks until integration.
+
+`tile_encode_wide` replaces the serial two-pass `tile_encode` (~80 clocks per 16 by 16 tile) with a streaming encoder. It accepts four columns of a tile per clock (64 signed 40-bit integers, 2560 bits per input beat) and emits four 72-bit records per clock: 256 payload bits, 64 rectifier mask bits, one 8-bit tile scale and four clip bits, for **332 bits per clock = 41.500 B/clk = 10.375 GB/s at 250 MHz**. It computes the tile maximum through a 64-value tree, uses one shared `scale_snap`, forms the eight thresholds once per tile from `N = 4 + scale[1:0]` and `sft = (scale >> 2) + 33 - p_exp`, and compares each value against the three threshold levels in three pipeline stages. Measured: **10,000 beats, span 10,000, gaps 0, stalls 0**, fixed latency **29 clocks** (`tb_rate_tile_encode_wide`). `tb_tile_encode_wide` checks 40 fixture tiles (160 beats, 964 checks); `tb_tile_encode_wide_diff` checks 12 random tiles (48 beats, 290 checks) against legacy `tile_encode`.
+
+The raw magnitude and sign delay line is a 32-entry circular memory (`2624 bits wide`, synchronous read plus output register) instead of a 56,000-FF shift register. OOC synthesis trail at the 8.000 ns probe:
+
+- `tenc1`: **16,414 LUT, 17,652 FF, 0 DSP, 37 BRAM, 5.607 ns / 7 levels**; worst path `r9p_d[7]` to `s10_sft` (shift subtract plus clamp).
+- `tenc2`: **16,362 LUT, 17,670 FF, 0 DSP, 37 BRAM, 4.453 ns / 6 levels**; split raw shift from clamp. Worst path BRAM clock-to-out to `q1_clip`.
+- `tenc3`: **16,602 LUT, 17,675 FF, 0 DSP, 37 BRAM, 4.416 ns / 4 levels**; added memory-read output register and matching threshold register. Worst path `s11_sft` to `s12_thr[6][10]` (threshold high shift and saturation, 3.231 ns of route).
+- **4.000 ns is not yet closed** for `tile_encode_wide`: `tenc3` misses by 0.416 ns. Next fix: split the threshold high-shift and saturation stage (`s12`), then adjust the delay-line pointer and valid depth to match the added latency.
 
 `out_stream512` OOC synthesis at the 8.000 ns probe: **1,465 LUT, 4,753 FF, 0 DSP, 0 BRAM, 3.782 ns / 3 levels** (`os512r4`). The registered request decision, registered output beat and registered last-word flag cut the path from 4.674 ns / 4 levels to 3.782 ns / 3 levels, which closes the 4.000 ns target with 0.218 ns of positive slack.
 
