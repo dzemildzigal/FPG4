@@ -86,7 +86,10 @@ The raw magnitude and sign delay line is a 32-entry circular memory (`2624 bits 
 - `tenc1`: **16,414 LUT, 17,652 FF, 0 DSP, 37 BRAM, 5.607 ns / 7 levels**; worst path `r9p_d[7]` to `s10_sft` (shift subtract plus clamp).
 - `tenc2`: **16,362 LUT, 17,670 FF, 0 DSP, 37 BRAM, 4.453 ns / 6 levels**; split raw shift from clamp. Worst path BRAM clock-to-out to `q1_clip`.
 - `tenc3`: **16,602 LUT, 17,675 FF, 0 DSP, 37 BRAM, 4.416 ns / 4 levels**; added memory-read output register and matching threshold register. Worst path `s11_sft` to `s12_thr[6][10]` (threshold high shift and saturation, 3.231 ns of route).
-- `tenc4`: **16,428 LUT, 17,889 FF, 0 DSP, 37 BRAM, 3.749 ns / 3 levels**; split the threshold high shift pre-register (`s12a`) from the saturation select (`s12`) and removed the redundant threshold delay register. The block now closes the 4.000 ns probe with **0.251 ns** of positive slack; latency stays 29 clocks. The new worst path is inside `scale_snap` (`r_e` to `r_code`).
+- `tenc4`: **16,428 LUT, 17,889 FF, 0 DSP, 37 BRAM cells (36 RAMB36 + 1 RAMB18), 3.749 ns / 3 levels**; split the threshold high shift pre-register (`s12a`) from the saturation select (`s12`) and removed the redundant threshold delay register. The block now closes the 4.000 ns probe with **0.251 ns** of positive slack; latency stays 29 clocks. The new worst path is inside `scale_snap` (`r_e` to `r_code`).
+- delay-line area trade (`NBR36`): the raw delay word is 2624 bits wide for 24 clocks. BRAM width is 72 bits per RAMB36, so the full BRAM form needs 36.5 tiles. The RTL now splits the word into `NBR36` 72-bit BRAM lanes and a 24-deep SRL shift register for the remaining bits. Both paths keep the same 24-clock latency and timing stays at **3.749 ns / 3 levels**.
+  - `tenc12` (default): **18,206 LUT, 19,494 FF, 0 DSP, 12 BRAM tiles**; removes 24.5 BRAM tiles for +1,778 LUT and +1,605 FF.
+  - `tenc0`: **19,026 LUT, 20,234 FF, 0 DSP, 0 BRAM**; removes all 36.5 BRAM tiles for +2,598 LUT and +2,345 FF.
 
 `out_stream512` OOC synthesis at the 8.000 ns probe: **1,465 LUT, 4,753 FF, 0 DSP, 0 BRAM, 3.782 ns / 3 levels** (`os512r4`). The registered request decision, registered output beat and registered last-word flag cut the path from 4.674 ns / 4 levels to 3.782 ns / 3 levels, which closes the 4.000 ns target with 0.218 ns of positive slack.
 

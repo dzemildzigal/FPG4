@@ -43,8 +43,8 @@
 //   q3    third decision (1N, 5N, 10N or 20N)
 //   q4    output register
 //
-// Raw magnitudes and signs travel through a 24-clock circular memory delay line to meet the tile scale.
-// No internal stall, no DSP.
+// Raw magnitudes and signs travel through a 24-clock delay line (BRAM width lanes plus SRL bits)
+// to meet the tile scale. No internal stall, no DSP.
 
 `timescale 1ns/1ps
 
@@ -52,7 +52,10 @@ module tile_encode_wide
   import fpg4_pkg::*;
 #(
     parameter int unsigned DW = 40,
-    parameter scale_fmt_e  FMT = SCALE_UE6M2
+    parameter scale_fmt_e  FMT = SCALE_UE6M2,
+    // Number of 72-bit BRAM36 width lanes in the raw delay line. The remaining bits use a
+    // 24-deep shift register (one SRLC32E LUT per bit). NBR36=0 uses no block RAM.
+    parameter int unsigned NBR36 = 12
 )(
     input  logic                     clk,
     input  logic                     clr,
@@ -384,17 +387,16 @@ module tile_encode_wide
     end
 
     // ------------------------------------------------------------------ raw value delay line
-    // A circular memory delay line holds the 64 magnitudes and signs for 24 clocks.
-    // This is 2624 bits wide and 32 entries deep (83,968 bits); synchronous read gives the same fixed latency as
-    // 22 shift registers do, without 56,000 flip-flops.
+    // The 64 magnitudes and signs need 24 clocks of delay. The line splits the 2624-bit word:
+    // the low BRW bits use a 32-entry circular memory with synchronous read and one output
+    // register (BRAM width lanes), and the high bits use a 24-deep shift register (one SRL
+    // LUT per bit). Both paths have the same fixed 24-clock latency.
     localparam int unsigned PACKW = NVALS * (DW + 1);
+    localparam int unsigned BRW   = (NBR36 * 72 >= PACKW) ? PACKW : NBR36 * 72;
+    localparam int unsigned SRW   = PACKW - BRW;
     logic [PACKW-1:0] dly_din;
-    logic [PACKW-1:0] dly_dout;
-    logic [PACKW-1:0] dly_mem [0:31];
     logic [PACKW-1:0] dly_q;
-    logic [4:0] dly_wptr;
-    logic [4:0] dly_rptr;
-    logic         dly_v [0:RAWD-1];
+    logic             dly_v [0:RAWD-1];
 
     always_comb begin
         dly_din = '0;
@@ -404,18 +406,55 @@ module tile_encode_wide
         end
     end
 
-    always_ff @(posedge clk) begin
-        if (clr) begin
-            dly_wptr <= 5'd0;
-            dly_rptr <= 5'd10;
-        end else begin
-            dly_wptr <= dly_wptr + 5'd1;
-            dly_rptr <= dly_rptr + 5'd1;
+    generate
+        if (BRW == 0) begin : g_srl_only
+            logic [SRW-1:0] sr [0:23];
+            always_ff @(posedge clk) begin
+                sr[0] <= dly_din;
+                for (int d = 1; d < 24; d++) sr[d] <= sr[d-1];
+            end
+            assign dly_q = sr[23];
+        end else if (SRW == 0) begin : g_br_only
+            logic [BRW-1:0] mem [0:31];
+            logic [BRW-1:0] rd, q_b;
+            logic [4:0] wptr, rptr;
+            always_ff @(posedge clk) begin
+                if (clr) begin
+                    wptr <= 5'd0;
+                    rptr <= 5'd10;
+                end else begin
+                    wptr <= wptr + 5'd1;
+                    rptr <= rptr + 5'd1;
+                end
+                mem[wptr] <= dly_din;
+                rd <= mem[rptr];
+                q_b <= rd;
+            end
+            assign dly_q = q_b;
+        end else begin : g_hybrid
+            logic [BRW-1:0] mem [0:31];
+            logic [BRW-1:0] rd, q_b;
+            logic [4:0] wptr, rptr;
+            always_ff @(posedge clk) begin
+                if (clr) begin
+                    wptr <= 5'd0;
+                    rptr <= 5'd10;
+                end else begin
+                    wptr <= wptr + 5'd1;
+                    rptr <= rptr + 5'd1;
+                end
+                mem[wptr] <= dly_din[BRW-1:0];
+                rd <= mem[rptr];
+                q_b <= rd;
+            end
+            logic [SRW-1:0] sr [0:23];
+            always_ff @(posedge clk) begin
+                sr[0] <= dly_din[PACKW-1:BRW];
+                for (int d = 1; d < 24; d++) sr[d] <= sr[d-1];
+            end
+            assign dly_q = {sr[23], q_b};
         end
-        dly_mem[dly_wptr] <= dly_din;
-        dly_dout <= dly_mem[dly_rptr];
-        dly_q <= dly_dout;
-    end
+    endgenerate
 
     always_ff @(posedge clk) begin
         if (clr) begin
