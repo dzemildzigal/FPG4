@@ -26,7 +26,7 @@
 //   sft >= 0:  mag > B * 2^sft
 //   sft <  0:  mag > floor(B / 2^(-sft))
 //
-// Pipeline (fixed latency 29 clocks):
+// Pipeline (fixed latency 31 clocks):
 //   r0    input register
 //   r1    magnitude and sign, 64 values
 //   r2..r7  64-value maximum tree, one compare per clock
@@ -35,16 +35,13 @@
 //   scale_snap, one shared instance, eight clocks
 //   s10a  raw shift register
 //   s10   clamped shift
-//   s11   threshold low-three-bit shift
-//   s12a  threshold high shift pre-register
-//   s12   threshold saturation select
-//   q1    first decision (7N) and clip (24N)
-//   q2    second decision (3N or 14N) and per-record clip OR
-//   q3    third decision (1N, 5N, 10N or 20N)
-//   q4    output register
+//   s11..s12  delay the tile scale and shift to the delay-line output
+//   quant 64 shared payload_quant units (8-bit normalized window, 3 compare clocks, 5 clocks)
+//   output assembly and mask/scale delay registers
 //
 // Raw magnitudes and signs travel through a 24-clock delay line (BRAM width lanes plus SRL bits)
-// to meet the tile scale. No internal stall, no DSP.
+// to meet the tile scale. The quantisers use the same exact normalized threshold rule as the
+// block encoder, so no 40-bit threshold shifter or comparator is built. No internal stall, no DSP.
 
 `timescale 1ns/1ps
 
@@ -278,112 +275,55 @@ module tile_encode_wide
         end
     end
 
-    // ------------------------------------------------------------------ s11: low-three-bit threshold shift
-    function automatic logic [8:0] bmid(input int idx, input logic [3:0] nt);
-        begin
-            case (idx)
-                0: bmid = 9'(nt) * 9'd1;
-                1: bmid = 9'(nt) * 9'd3;
-                2: bmid = 9'(nt) * 9'd5;
-                3: bmid = 9'(nt) * 9'd7;
-                4: bmid = 9'(nt) * 9'd10;
-                5: bmid = 9'(nt) * 9'd14;
-                6: bmid = 9'(nt) * 9'd20;
-                default: bmid = 9'(nt) * 9'd24;
-            endcase
-        end
-    endfunction
+    // ------------------------------------------------------------------ metadata alignment to the delay line
+    // The value delay line ends at the same pipeline depth as the old threshold pipeline ended
+    // at the first comparison stage. Keep three register stages for the scale and the clamped
+    // shift. The tile thresholds are now the small normalized threshold packs that the shared
+    // payload quantisers read; no 40-bit threshold shifter or comparator remains here.
+    localparam int unsigned WW = (FMT == SCALE_UE6M2) ? 8 : 9;
 
-    logic [3:0]        nt_c;
-    logic [6:0]        nd_c;
-    logic [15:0]       pre_c [0:7];
-
-    always_comb begin
-        logic [8:0] b9;
-        nt_c = (FMT == SCALE_UE6M2) ? (4'd4 + {2'b00, s10_scale[1:0]})
-                                    : (4'd8 + {1'b0,  s10_scale[2:0]});
-        nd_c = 7'(-$signed(s10_sft));
-        for (int m = 0; m < 8; m++) begin
-            b9 = bmid(m, nt_c);
-            if (!s10_sft[6]) pre_c[m] = 16'(b9) << s10_sft[2:0];
-            else if (nd_c >= 7'd8) pre_c[m] = 16'd0;
-            else pre_c[m] = 16'(b9 >> nd_c[2:0]);
-        end
-    end
-
-    logic [15:0]       s11_pre [0:7];
-    logic signed [6:0] s11_sft;
-    logic [7:0]        s11_scale;
-    logic              s11_v;
+    logic signed [6:0] s11_sft, s12a_sft, s12_sft;
+    logic [7:0]        s11_scale, s12a_scale, s12_scale;
+    logic              s11_v, s12a_v, s12_v;
 
     always_ff @(posedge clk) begin
-        if (clr) s11_v <= 1'b0; else s11_v <= s10_v;
+        if (clr) begin
+            s11_v <= 1'b0; s12a_v <= 1'b0; s12_v <= 1'b0;
+        end else begin
+            s11_v <= s10_v; s12a_v <= s11_v; s12_v <= s12a_v;
+        end
         if (s10_v) begin
             s11_sft   <= s10_sft;
             s11_scale <= s10_scale;
-            for (int m = 0; m < 8; m++) s11_pre[m] <= pre_c[m];
+        end
+        if (s11_v) begin
+            s12a_sft   <= s11_sft;
+            s12a_scale <= s11_scale;
+        end
+        if (s12a_v) begin
+            s12_sft   <= s12a_sft;
+            s12_scale <= s12a_scale;
         end
     end
 
-    // ------------------------------------------------------------------ s12a: high shift pre-register
-    // Register the shifted low threshold bits and the saturation flag before the saturation select.
-    // This breaks the long shift-control net and the wide saturation fanout into two clock stages.
-    logic [TW-1:0] lo_c [0:7];
-    logic [7:0]    sat_c;
+    logic [3:0] thr_n_c;
+    logic [WW-1:0] tb1_c, tb3_c, tb5_c, tb7_c, tb10_c, tb14_c, tb20_c, tb24_c;
+    logic [8*WW-1:0] thr_pack_c;
 
     always_comb begin
-        logic [47:0] shv;
-        for (int m = 0; m < 8; m++) begin
-            shv = 48'd0;
-            sat_c[m] = 1'b0;
-            if (!s11_sft[6]) begin
-                if (s11_sft[5:0] >= 6'd40) begin
-                    sat_c[m] = 1'b1;
-                end else begin
-                    case (s11_sft[5:3])
-                        3'd0: shv = 48'(s11_pre[m]);
-                        3'd1: shv = 48'(s11_pre[m]) << 8;
-                        3'd2: shv = 48'(s11_pre[m]) << 16;
-                        3'd3: shv = 48'(s11_pre[m]) << 24;
-                        default: shv = 48'(s11_pre[m]) << 32;
-                    endcase
-                    if (|shv[47:40]) sat_c[m] = 1'b1;
-                end
-            end else begin
-                shv = 48'(s11_pre[m]);
-            end
-            lo_c[m] = shv[TW-1:0];
-        end
-    end
-
-    logic [TW-1:0]  s12a_lo [0:7];
-    logic [7:0]     s12a_sat;
-    logic [7:0]     s12a_scale;
-    logic           s12a_v;
-
-    always_ff @(posedge clk) begin
-        if (clr) s12a_v <= 1'b0; else s12a_v <= s11_v;
-        if (s11_v) begin
-            s12a_scale <= s11_scale;
-            for (int m = 0; m < 8; m++) begin
-                s12a_lo[m]  <= lo_c[m];
-                s12a_sat[m] <= sat_c[m];
-            end
-        end
-    end
-
-    // ------------------------------------------------------------------ s12: saturation select
-    logic [TW-1:0]  s12_thr [0:7];
-    logic [7:0]     s12_scale;
-    logic           s12_v;
-
-    always_ff @(posedge clk) begin
-        if (clr) s12_v <= 1'b0; else s12_v <= s12a_v;
-        if (s12a_v) begin
-            s12_scale <= s12a_scale;
-            for (int m = 0; m < 8; m++)
-                s12_thr[m] <= s12a_sat[m] ? {TW{1'b1}} : s12a_lo[m];
-        end
+        unique case (FMT)
+            SCALE_UE6M2: thr_n_c = 4'd4 + {2'b00, s12_scale[1:0]};
+            SCALE_UE5M3: thr_n_c = 4'd8 + {1'b0,  s12_scale[2:0]};
+        endcase
+        tb1_c  = WW'(thr_n_c);
+        tb3_c  = (WW'(thr_n_c) << 1) + WW'(thr_n_c);
+        tb5_c  = (WW'(thr_n_c) << 2) + WW'(thr_n_c);
+        tb7_c  = (WW'(thr_n_c) << 3) - WW'(thr_n_c);
+        tb10_c = (WW'(thr_n_c) << 3) + (WW'(thr_n_c) << 1);
+        tb14_c = (WW'(thr_n_c) << 4) - (WW'(thr_n_c) << 1);
+        tb20_c = (WW'(thr_n_c) << 4) + (WW'(thr_n_c) << 2);
+        tb24_c = (WW'(thr_n_c) << 4) + (WW'(thr_n_c) << 3);
+        thr_pack_c = {tb24_c, tb20_c, tb14_c, tb10_c, tb7_c, tb5_c, tb3_c, tb1_c};
     end
 
     // ------------------------------------------------------------------ raw value delay line
@@ -465,107 +405,116 @@ module tile_encode_wide
         end
     end
 
-    // ------------------------------------------------------------------ q1: first decision 7N, clip 24N
-    logic [DW-1:0] q1_mag [0:NVALS-1];
-    logic          q1_sgn [0:NVALS-1];
-    logic [NVALS-1:0] q1_d2, q1_clip;
-    logic [TW-1:0] q1_thr [0:7];
-    logic [7:0]    q1_scale;
-    logic          q1_v;
+    // ------------------------------------------------------------------ shared threshold packs
+    // The quantiser reads pack 0 at its first compare, pack 1 at its second compare and pack 2
+    // at its third compare. The three delayed copies let one shared pack follow the value one
+    // clock per compare stage, exactly as `enc_block_pipe` does for one block.
+    logic [8*WW-1:0] thr_q, thr_qd, thr_qdd, thr_qddd, thr_qdddd;
 
     always_ff @(posedge clk) begin
-        if (clr) q1_v <= 1'b0; else q1_v <= dly_v[RAWD-1];
-        q1_scale <= s12_scale;
-        for (int m = 0; m < 8; m++) q1_thr[m] <= s12_thr[m];
-        for (int i = 0; i < NVALS; i++) begin
-            q1_mag[i]  <= dly_q[i*(DW+1) +: DW];
-            q1_sgn[i]  <= dly_q[i*(DW+1) + DW];
-            q1_d2[i]   <= (TW'(dly_q[i*(DW+1) +: DW]) > s12_thr[3]);
-            q1_clip[i] <= (TW'(dly_q[i*(DW+1) +: DW]) > s12_thr[7]);
+        if (clr) begin
+            thr_q     <= '0;
+            thr_qd    <= '0;
+            thr_qdd   <= '0;
+            thr_qddd  <= '0;
+            thr_qdddd <= '0;
+        end else begin
+            if (dly_v[RAWD-1]) thr_q <= thr_pack_c;
+            thr_qd    <= thr_q;
+            thr_qdd   <= thr_qd;
+            thr_qddd  <= thr_qdd;
+            thr_qdddd <= thr_qddd;
         end
     end
 
-    // ------------------------------------------------------------------ q2: second decision 3N/14N
-    logic [DW-1:0] q2_mag [0:NVALS-1];
-    logic          q2_sgn [0:NVALS-1];
-    logic [NVALS-1:0] q2_d2, q2_d1;
-    logic [3:0]    q2_cliprec;
-    logic [TW-1:0] q2_thr [0:7];
-    logic [7:0]    q2_scale;
-    logic          q2_v;
-
-    always_ff @(posedge clk) begin
-        if (clr) q2_v <= 1'b0; else q2_v <= q1_v;
-        q2_scale <= q1_scale;
-        for (int m = 0; m < 8; m++) q2_thr[m] <= q1_thr[m];
-        for (int j = 0; j < 4; j++) begin
-            logic [15:0] cbits;
-            cbits = q1_clip[j*16 +: 16];
-            q2_cliprec[j] <= (|cbits);
-        end
-        for (int i = 0; i < NVALS; i++) begin
-            logic [TW-1:0] tsel;
-            tsel = q1_d2[i] ? q1_thr[5] : q1_thr[1];
-            q2_mag[i] <= q1_mag[i];
-            q2_sgn[i] <= q1_sgn[i];
-            q2_d2[i]  <= q1_d2[i];
-            q2_d1[i]  <= (TW'(q1_mag[i]) > tsel);
-        end
-    end
-
-    // ------------------------------------------------------------------ q3: third decision 1N/5N/10N/20N
-    logic [DW-1:0] q3_mag [0:NVALS-1];
-    logic          q3_sgn [0:NVALS-1];
-    logic [NVALS-1:0] q3_d2, q3_d1, q3_d0;
-    logic [3:0]    q3_cliprec;
-    logic [7:0]    q3_scale;
-    logic          q3_v;
-
-    always_ff @(posedge clk) begin
-        if (clr) q3_v <= 1'b0; else q3_v <= q2_v;
-        q3_scale <= q2_scale;
-        q3_cliprec <= q2_cliprec;
-        for (int i = 0; i < NVALS; i++) begin
-            logic [1:0] sel;
-            logic [TW-1:0] tsel;
-            sel = {q2_d2[i], q2_d1[i]};
-            case (sel)
-                2'b00: tsel = q2_thr[0];
-                2'b01: tsel = q2_thr[2];
-                2'b10: tsel = q2_thr[4];
-                default: tsel = q2_thr[6];
-            endcase
-            q3_mag[i] <= q2_mag[i];
-            q3_sgn[i] <= q2_sgn[i];
-            q3_d2[i]  <= q2_d2[i];
-            q3_d1[i]  <= q2_d1[i];
-            q3_d0[i]  <= (TW'(q2_mag[i]) > tsel);
-        end
-    end
-
-    // ------------------------------------------------------------------ q4: output register
-    logic [255:0] pay_c;
-    logic [63:0]  msk_c;
-
+    logic       nw_left_c, nw_big_c;
+    logic [5:0] nw_d_c, nw_dl_c;
     always_comb begin
-        pay_c = '0;
-        msk_c = '0;
-        for (int j = 0; j < 4; j++) begin
-            for (int r = 0; r < 16; r++) begin
-                int i;
-                i = j*16 + r;
-                pay_c[(j*64 + r*4) +: 4] = {q3_sgn[i], q3_d2[i], q3_d1[i], q3_d0[i]};
-                msk_c[j*16 + r] = (!q3_sgn[i]) && (q3_mag[i] != '0);
+        nw_left_c = s12_sft[6];
+        nw_d_c    = nw_left_c ? 6'd0 : s12_sft[5:0];
+        nw_dl_c   = 6'(-s12_sft);
+        nw_big_c  = |nw_dl_c[5:4];
+    end
+
+    // ------------------------------------------------------------------ 64 shared payload quantisers
+    payload_t pq [0:NVALS-1];
+    logic     pclip [0:NVALS-1], pnan [0:NVALS-1], pq_valid [0:NVALS-1];
+
+    genvar q;
+    generate
+        for (q = 0; q < NVALS; q++) begin : g_quant
+            payload_quant #(
+                .FMT(FMT), .STOCH(1'b0), .SHARE_THR(1'b1), .PRE_CTL(1'b1)
+            ) u_quant (
+                .clk(clk),
+                .in_valid(dly_v[RAWD-1]),
+                .en_sr(1'b0),
+                .sft(s12_sft),
+                .nw_left(nw_left_c), .nw_d(nw_d_c), .nw_dl(nw_dl_c), .nw_big(nw_big_c),
+                .mag(ACC_W'(dly_q[q*(DW+1) +: DW])),
+                .sign(dly_q[q*(DW+1) + DW]),
+                .code(s12_scale),
+                .thr_pack({thr_qdddd, thr_qddd, thr_qdd}),
+                .draw(16'd0),
+                .p(pq[q]),
+                .clip(pclip[q]),
+                .nan(pnan[q]),
+                .out_valid(pq_valid[q])
+            );
+        end
+    endgenerate
+
+    // The mask is "positive and not zero" and depends on the raw value, so delay it beside
+    // the quantisers. The same shift carries the tile scale. The quantiser output arrives five
+    // clocks after its input is sampled, and the mask and scale registers match that depth.
+    logic [NVALS-1:0] msk_in;
+    always_comb begin
+        for (int i = 0; i < NVALS; i++) begin
+            msk_in[i] = (!dly_q[i*(DW+1) + DW]) && (dly_q[i*(DW+1) +: DW] != '0);
+        end
+    end
+
+    logic [NVALS-1:0] msk_sr [0:5];
+    logic [7:0]       scale_sr [0:5];
+
+    always_ff @(posedge clk) begin
+        if (clr) begin
+            for (int d = 0; d < 6; d++) begin
+                msk_sr[d]   <= '0;
+                scale_sr[d] <= 8'd0;
+            end
+        end else begin
+            msk_sr[0]   <= msk_in;
+            scale_sr[0] <= s12_scale;
+            for (int d = 1; d < 6; d++) begin
+                msk_sr[d]   <= msk_sr[d-1];
+                scale_sr[d] <= scale_sr[d-1];
             end
         end
     end
 
-    always_ff @(posedge clk) begin
-        if (clr) out_valid <= 1'b0; else out_valid <= q3_v;
-        out_payload <= pay_c;
-        out_msk     <= msk_c;
-        out_scale   <= q3_scale;
-        out_clip    <= q3_cliprec;
+    // ------------------------------------------------------------------ output assembly
+    logic [255:0] pay_c;
+    logic [63:0]  msk_c;
+    logic [3:0]   clip_c;
+
+    always_comb begin
+        pay_c  = '0;
+        msk_c  = '0;
+        clip_c = '0;
+        for (int j = 0; j < 4; j++) begin
+            for (int r = 0; r < 16; r++) begin
+                pay_c[(j*64 + r*4) +: 4] = pq[j*16 + r];
+                msk_c[j*16 + r]          = msk_sr[5][j*16 + r];
+                clip_c[j]                = clip_c[j] | pclip[j*16 + r];
+            end
+        end
     end
+
+    assign out_payload = pay_c;
+    assign out_msk     = msk_c;
+    assign out_scale   = scale_sr[5];
+    assign out_clip    = clip_c;
+    assign out_valid   = pq_valid[0];
 
 endmodule

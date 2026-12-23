@@ -111,7 +111,7 @@ module tb_rate_tile_encode_wide
                  first_out - first_in);
 
         if (out_gaps == 0 && in_stalls == 0 && (last_out - first_out + 1) == NBEATS &&
-            out_beats == NBEATS && in_beats == NBEATS && (first_out - first_in) == 29)
+            out_beats == NBEATS && in_beats == NBEATS && (first_out - first_in) == 31)
             $display(" PASS: rate_tile_encode_wide 4 checks");
         else
             $display("FAIL: rate_tile_encode_wide gaps %0d stalls %0d span %0d lat %0d",
