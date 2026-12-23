@@ -350,6 +350,10 @@ module opt_compact
     logic [6:0]           r1_k_w [0:N-1];
     logic [6:0]           r1_thr_w [0:N-1];
     logic signed [EW-1:0] r1_fl_w [0:N-1];
+    logic                 r0d1_v, r0d1_nz;
+    logic [4:0]           r0d1_idx;
+    logic [6:0]           r0d1_k_w, r0d1_thr_w;
+    logic signed [EW-1:0] r0d1_fl_w;
     logic [63:0]          b1_mag_q;
     logic                 b1_v_q;
     logic                 i5p_v, i5p_lv;
@@ -894,6 +898,8 @@ module opt_compact
             bls_v <= 1'b0; bls_idx <= 5'd0; bls_sn <= 7'd0;
             v2q_v <= 1'b0; v2q_idx <= 5'd0; v2q_bl <= 7'd0;
             sh_md1 <= 64'd0; sh_md2 <= 64'd0; sh_md3 <= 64'd0; sh_md4 <= 64'd0; sh_md5 <= 64'd0;
+            r0d1_v <= 1'b0; r0d1_nz <= 1'b0; r0d1_idx <= 5'd0;
+            r0d1_k_w <= 7'd0; r0d1_thr_w <= 7'd0; r0d1_fl_w <= '0;
         end else begin
             done <= 1'b0;
 
@@ -1676,6 +1682,12 @@ module opt_compact
                     end
                 end
                 S_R0D: begin
+                    if (r0d1_v) begin
+                        r1_nz_w[r0d1_idx]  <= r0d1_nz;
+                        r1_k_w[r0d1_idx]   <= r0d1_k_w;
+                        r1_fl_w[r0d1_idx]  <= r0d1_fl_w;
+                        r1_thr_w[r0d1_idx] <= r0d1_thr_w;
+                    end
                     if (cnt < N) begin
                         logic nz;
                         logic [6:0] blv, kv, thr;
@@ -1685,12 +1697,18 @@ module opt_compact
                         kv  = (nz && (blv > 7'd0)) ? 7'(blv - 7'd1) : 7'd0;
                         flv = $signed(ve_a[ci]) + EW'(kv);
                         thr = (7'd62 > kv) ? 7'(7'd62 - kv) : 7'd0;
-                        r1_nz_w[ci]  <= nz;
-                        r1_k_w[ci]   <= kv;
-                        r1_fl_w[ci]  <= flv;
-                        r1_thr_w[ci] <= thr;
-            if (cnt == 5'(N-1)) begin cnt <= 0; st <= S_R1; end
+                        r0d1_nz    <= nz;
+                        r0d1_k_w   <= kv;
+                        r0d1_fl_w  <= flv;
+                        r0d1_thr_w <= thr;
+                        r0d1_idx   <= ci;
+                        r0d1_v     <= 1'b1;
+                        if (cnt == 5'(N-1)) cnt <= 5'(N);
                         else cnt <= cnt + 5'd1;
+                    end else if (r0d1_v) begin
+                        r0d1_v <= 1'b0;
+                        cnt <= 0;
+                        st  <= S_R1;
                     end
                 end
                 S_R1: begin
