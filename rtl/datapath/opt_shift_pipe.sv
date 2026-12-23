@@ -39,12 +39,10 @@ module opt_shift_pipe (
             in_tag_q   <= 4'd0;
         end else begin
             in_valid_q <= in_valid;
-            if (in_valid) begin
-                in_mode_q <= in_mode;
-                in_v_q    <= in_v;
-                in_s_q    <= in_s;
-                in_tag_q  <= in_tag;
-            end
+            in_mode_q  <= in_mode;
+            in_v_q     <= in_v;
+            in_s_q     <= in_s;
+            in_tag_q   <= in_tag;
         end
     end
 

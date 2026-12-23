@@ -1635,10 +1635,10 @@ module opt_compact
                 end
                 S_B2: begin
                     if (sh0_out_valid) begin
-                        logic [63:0] q0a, cap;
-                        q0a = abs64u(sh0_out_q);
-                        cap = (64'd1 << (MBITS-1)) - 64'd1;
-                        if (q0a > cap) over_r <= 1'b1;
+                        logic signed [63:0] cap_s;
+                        cap_s = $signed((64'd1 << (MBITS-1)) - 64'd1);
+                        if (($signed(sh0_out_q) > cap_s) || ($signed(sh0_out_q) < -cap_s))
+                            over_r <= 1'b1;
                     end
                     if (cnt == N && pend == 0) begin
                         s1b_r <= s0_r + (over_r ? 7'd1 : 7'd0);
