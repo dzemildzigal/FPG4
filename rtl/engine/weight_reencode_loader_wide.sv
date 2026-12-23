@@ -9,8 +9,8 @@
 // Each input beat is one full tile: sixteen 72-bit forward records in `in_tile[r*72 +: 72]`.
 // Output record r of tile (b, g) is feature f = g*16 + r, lane f mod LANES, supergroup sg = f / LANES.
 // Its window address is {sg[3:0], b[2:0]} in the low seven bits of the AW-bit window address.
-// For LANES >= 16 the sixteen records of one tile map to sixteen different lanes, so one tile writes
-// all sixteen lanes in parallel on the output clock.
+// LANES must be a power of two and at least 16. Then the sixteen records of one tile map to sixteen
+// different lanes: lane band = g mod (LANES/16), row r = lane mod 16. One tile writes one band.
 module weight_reencode_loader_wide
   import fpg4_pkg::*;
 #(
@@ -41,17 +41,19 @@ module weight_reencode_loader_wide
     output logic [31:0]             clips
 );
 
-    localparam int unsigned LSH = (LANES <= 1) ? 1 : $clog2(LANES);
+    localparam int unsigned BANDW  = (LANES <= 16) ? 0 : ($clog2(LANES) - 4);
+    localparam int unsigned GADDRW = BANDW + 4;
 
     typedef enum logic {S_IDLE, S_RUN} state_e;
     state_e st;
 
     logic signed [8:0] p_q;
     logic              up_q, tr_q;
-    logic [15:0]       n_ob_q, n_kb_q;
-    logic [31:0]       total_q;
-    logic [31:0]       in_cnt_q, out_cnt_q;
-    logic [15:0]       b_out_q, g_out_q;
+    logic [15:0]       n_kb_m1_q;
+    logic [31:0]       in_left_q, out_left_q, out_cnt_q;
+    logic [15:0]       g_left_q;
+    logic [GADDRW-1:0] g_addr_q;
+    logic [2:0]        b_addr_q;
     logic [31:0]       clips_q;
     logic              done_q;
 
@@ -72,83 +74,90 @@ module weight_reencode_loader_wide
     assign done        = done_q;
     assign tiles_done  = out_cnt_q;
     assign clips       = clips_q;
-    assign tr_in_valid = (st == S_RUN) && in_valid && (in_cnt_q < total_q);
-    assign in_ready    = (st == S_RUN) && tr_in_ready && (in_cnt_q < total_q);
+    assign tr_in_valid = (st == S_RUN) && in_valid && (in_left_q != 32'd0);
+    assign in_ready    = (st == S_RUN) && tr_in_ready && (in_left_q != 32'd0);
 
-    // Route all sixteen output records in parallel. For LANES >= 16 every record maps to a
-    // distinct lane. For smaller LANES the last matching record wins on the shared lane.
+    logic              out_fire;
+    logic [AW-1:0]     addr_shared_c;
+    assign out_fire = (st == S_RUN) && tr_out_valid;
+    // g_addr_q holds g mod 2^(BANDW+4): low BANDW bits choose the lane band,
+    // next four bits are sg[3:0], and b_addr_q holds b[2:0].
     always_comb begin
-        for (int l = 0; l < int'(LANES); l++) begin
-            wr_en[l]   = 1'b0;
-            wr_addr[l] = '0;
-            wr_data[l] = 72'd0;
-        end
-        if ((st == S_RUN) && tr_out_valid) begin
-            for (int r = 0; r < 16; r++) begin
-                int unsigned f_idx, lane_c, sg_c;
-                logic [AW-1:0] addr_c;
-                f_idx  = (int'(g_out_q) << 4) + r;
-                lane_c = f_idx & (LANES - 1);
-                sg_c   = f_idx >> LSH;
-                addr_c = AW'(((sg_c & 16'h000f) << 3) | (int'(b_out_q) & 16'h0007));
-                wr_en[lane_c]   = 1'b1;
-                wr_addr[lane_c] = addr_c;
-                wr_data[lane_c] = {tr_out_scale, tr_out_payload[r*64 +: 64]};
-            end
-        end
+        logic [3:0] sg_low;
+        sg_low = 4'(g_addr_q >> BANDW);
+        addr_shared_c = AW'({sg_low, b_addr_q});
     end
+
+    generate
+        for (genvar l = 0; l < int'(LANES); l++) begin : g_lane
+            localparam int unsigned ROW = l % 16;
+            localparam int unsigned BAND = l / 16;
+            if (BANDW == 0) begin : g_b0
+                assign wr_en[l] = out_fire;
+            end else begin : g_bn
+                assign wr_en[l] = out_fire && (BANDW'(g_addr_q) == BANDW'(BAND));
+            end
+            assign wr_addr[l] = addr_shared_c;
+            assign wr_data[l] = {tr_out_scale, tr_out_payload[ROW*64 +: 64]};
+        end
+    endgenerate
 
     always_ff @(posedge clk) begin
         if (clr) begin
-            st        <= S_IDLE;
-            p_q       <= '0;
-            up_q      <= 1'b0;
-            tr_q      <= 1'b0;
-            n_ob_q    <= 16'd0;
-            n_kb_q    <= 16'd0;
-            total_q   <= 32'd0;
-            in_cnt_q  <= 32'd0;
-            out_cnt_q <= 32'd0;
-            b_out_q   <= 16'd0;
-            g_out_q   <= 16'd0;
-            clips_q   <= 32'd0;
-            done_q    <= 1'b0;
+            st         <= S_IDLE;
+            p_q        <= '0;
+            up_q       <= 1'b0;
+            tr_q       <= 1'b0;
+            n_kb_m1_q  <= 16'd0;
+            in_left_q  <= 32'd0;
+            out_left_q <= 32'd0;
+            out_cnt_q  <= 32'd0;
+            g_left_q   <= 16'd0;
+            g_addr_q   <= '0;
+            b_addr_q   <= 3'd0;
+            clips_q    <= 32'd0;
+            done_q     <= 1'b0;
         end else begin
             done_q <= 1'b0;
             case (st)
                 S_IDLE: begin
                     if (start) begin
-                        p_q       <= p_exp;
-                        up_q      <= up;
-                        tr_q      <= transpose;
-                        n_ob_q    <= n_out_blocks;
-                        n_kb_q    <= n_kb;
-                        total_q   <= 32'(n_out_blocks) * 32'(n_kb);
-                        in_cnt_q  <= 32'd0;
-                        out_cnt_q <= 32'd0;
-                        b_out_q   <= 16'd0;
-                        g_out_q   <= 16'd0;
-                        clips_q   <= 32'd0;
+                        p_q        <= p_exp;
+                        up_q       <= up;
+                        tr_q       <= transpose;
+                        n_kb_m1_q  <= n_kb - 16'd1;
+                        clips_q    <= 32'd0;
+                        g_addr_q   <= '0;
+                        b_addr_q   <= 3'd0;
+                        out_cnt_q  <= 32'd0;
                         if ((n_out_blocks == 16'd0) || (n_kb == 16'd0)) begin
-                            done_q <= 1'b1;
+                            in_left_q  <= 32'd0;
+                            out_left_q <= 32'd0;
+                            done_q     <= 1'b1;
                         end else begin
-                            st <= S_RUN;
+                            in_left_q  <= 32'(n_out_blocks) * 32'(n_kb);
+                            out_left_q <= 32'(n_out_blocks) * 32'(n_kb);
+                            g_left_q   <= n_kb - 16'd1;
+                            st         <= S_RUN;
                         end
                     end
                 end
                 S_RUN: begin
                     if (tr_in_valid && tr_in_ready)
-                        in_cnt_q <= in_cnt_q + 32'd1;
+                        in_left_q <= in_left_q - 32'd1;
                     if (tr_out_valid) begin
-                        out_cnt_q <= out_cnt_q + 32'd1;
+                        out_cnt_q  <= out_cnt_q + 32'd1;
+                        out_left_q <= out_left_q - 32'd1;
                         if (tr_out_clip) clips_q <= clips_q + 32'd1;
-                        if (g_out_q + 16'd1 >= n_kb_q) begin
-                            g_out_q <= 16'd0;
-                            b_out_q <= b_out_q + 16'd1;
+                        if (g_left_q == 16'd0) begin
+                            g_left_q <= n_kb_m1_q;
+                            g_addr_q <= '0;
+                            b_addr_q <= b_addr_q + 3'd1;
                         end else begin
-                            g_out_q <= g_out_q + 16'd1;
+                            g_left_q <= g_left_q - 16'd1;
+                            g_addr_q <= g_addr_q + GADDRW'(1);
                         end
-                        if (out_cnt_q + 32'd1 >= total_q) begin
+                        if (out_left_q == 32'd1) begin
                             done_q <= 1'b1;
                             st     <= S_IDLE;
                         end
