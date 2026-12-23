@@ -43,6 +43,8 @@ A component passes the **general engine floor** when its internal stream reaches
 | `dma_fold_core` result writer (integrated HP1) | 64 bit | 8.000 B/clk | 8.000 | 2.000 | PASS: 1024 beats, span 1024, bubbles 0 in `stream_top` write phase; `tb_dma_fold` 926 checks | DDR port boundary | `tb_dma_fold`, `tb_stream_top` |
 | `log2_q24` scalar logarithm | 32 bit output | 4.000 B/clk | 4.000 | 1.000 | PASS line rate: 10000 beats, span 10000, gaps 0, fixed latency 7 clocks | **FAIL** floor | `tb_rate_exp2_log2`, `tb_log2` |
 | `exp2_neg_pipe` scalar exponential | 31 bit output | 3.875 B/clk | 3.875 | 0.969 | PASS line rate: 10000 beats, span 10000, gaps 0, exact match, fixed latency 10 clocks | **FAIL** floor | `tb_rate_exp2_log2`, `tb_exp2_neg_pipe` |
+| `payload_quant` scalar quantiser | 6 bit output | 0.750 B/clk | 0.750 | 0.188 | PASS line rate: 10000 beats, span 10000, gaps 0, value and flags exact, fixed latency 6 clocks | Scalar helper, replicated per block | `tb_rate_payload_quant` |
+| `scale_snap` scalar scale chooser | 8 bit output | 1.000 B/clk | 1.000 | 0.250 | PASS line rate: 10000 beats, span 10000, gaps 0, code exact, fixed latency 8 clocks | Scalar helper, shared per tile/block | `tb_rate_scale_snap` |
 
 `collector_row64` runs four `collector_pipe64` instances in parallel, one per 16-value block of a 64-lane row, and emits one 512-bit row vector every clock. Bits 0..291 hold four 73-bit block records: payload codes [63:0], scale [71:64], clip [72] at bit `b*73` for block `b`; bits 292..511 are zero. Measured: **10,000 beats, span 10,000, gaps 0, stalls 0, 64.000 B/clk = 16.000 GB/s at 250 MHz**, fixed latency **24 clocks** (`tb_rate_collector_row`). The row vector meets the 512-bit plan row and the 10 GB/s general floor.
 
@@ -133,7 +135,6 @@ The write-side phase also found that the bench memory model declared `awready` a
 These components need a Phase 1 bench and a ledger row:
 
 - `tile_encode` encode path (the wide re-encode path is covered by `tile_codec_wide`).
-- `payload_quant` and `scale_snap`.
 - `softmax_compact`.
 - `opt_shift_fast`, `opt_bitlen_fast`, `opt_mul_low4`, `opt_compact`.
 - `out_stream` block path and request overlap (the new `out_stream512` passes and is integrated in `engine_top_s2` for LANES=64; the old 64-bit `out_stream` stays on the narrow path).
