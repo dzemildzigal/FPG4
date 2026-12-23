@@ -20,11 +20,12 @@ A component passes the **general engine floor** when its internal stream reaches
 | `weight_merge3` aggregate | 192 bit | 24.000 B/clk | 24.000 data-span | 6.000 | PASS: 512 tuples, span 512, bubbles 0 | Below 10 GB/s | `tb_weight_rate` |
 | `stream_rd_arb2` | 64 bit | 8.000 B/clk | 8.000 data-span | 2.000 | PASS: handoff span 8, long span 512, bubbles 0 | Port wrapper | `tb_stream_rd_arb2` |
 | `axis_block_asm` beat assembler | 64 bit input | 8.000 B/clk | 8.000 input-span | 2.000 | PASS: continuous phase 85 beats, span 85, gaps 0, stalls 0; BEAT=4 gives 170/170 | DDR port boundary | `tb_axis_block_asm` |
-| `tile_reencode` forward tile codec | 72 bit | 9.000 B/clk | 0.240 | 0.060 | **FAIL**: 16 beats, span 601, gaps 585, stalls 270 | **FAIL** | `tb_rate_codec` |
+| `tile_reencode` legacy forward tile codec (superseded) | 72 bit | 9.000 B/clk | 0.240 | 0.060 | **FAIL**: 16 beats, span 601, gaps 585, stalls 270 | **FAIL** | `tb_rate_codec` |
 | `opt_vpow` request stream | 56 bit | 7.000 B/clk | 7.000 | 1.750 | PASS: 10000 beats, span 10000, gaps 0, fixed latency 8 clocks | **FAIL** | `tb_rate_vpow` |
 | `out_path64` block stream | 784 bit | 98.000 B/clk | 98.000 | 24.500 | PASS: 1024 beats, span 1024, gaps 0, one row every 4 clocks, fixed latency 2 clocks | PASS | `tb_rate_out_path64` |
 | `collector_pipe64` block stream | 73 bit | 9.125 B/clk | 9.125 | 2.281 | PASS: 1024 blocks, span 1024, gaps 0, block order exact, fixed latency 24 clocks | **FAIL** | `tb_rate_collector64` |
 | `collector_row64` four-block row stream (new) | 512 bit output | 64.000 B/clk | 64.000 | 16.000 | PASS: 10000 beats, span 10000, gaps 0, stalls 0, four 16-value blocks match references, fixed latency 24 clocks | **PASS** | `tb_rate_collector_row` |
+| `tile_codec_wide` streaming tile re-encode (new) | 1032 bit output (1024 payload + 8 scale) | 129.000 B/clk | 129.000 | 32.250 | PASS: 10000 beats, span 10000, gaps 0, stalls 0; 12 fixture tiles and 10 random tiles match legacy `tile_reencode`, fixed latency 34 clocks | **PASS** | `tb_rate_codec_wide`, `tb_tile_reencode_wide`, `tb_tile_reencode_wide_diff` |
 | `out_stream` 64-bit stream | 64 bit | 8.000 B/clk | 6.741 | 1.685 | **FAIL**: 8192 beats, span 9722, gaps 1530, internal stalls 0 | **FAIL** | `tb_rate_out_stream` |
 | `out_stream512` wide stream (new) | 512 bit | 64.000 B/clk | 64.000 | 16.000 | PASS: 1024 beats, span 1024, gaps 0, data and final marker exact, stalls 0; integrated in `engine_top_s2` for LANES=64 | PASS | `tb_rate_out_stream512`, `tb_stream_model_l64_s2` |
 | `out_stream_wide` 64-bit result port | 64 bit | 8.000 B/clk | 8.000 input-span | 2.000 | PASS: 2048 beats, span 2048, gaps 0, lane order exact, final marker once | DDR port boundary | `tb_out_stream_wide` |
@@ -62,6 +63,20 @@ The encoder path was retimed across several OOC syntheses of `collector_row64`:
 
 The current `tile_reencode` walks one scalar value per clock inside a serial state machine. It fails the line-rate test and the general engine floor. It needs a streaming tile codec design before integration.
 
+`tile_codec_wide` replaces the serial 0.060 GB/s `tile_reencode` with one full 16 by 16 TILE16 tile per clock. Each row has one scale code and eight possible magnitudes, so the codec builds an eight-entry decode table and an eight-entry encode map per row. It carries the tile maximum as a 13-bit `{P, norm}` key, uses one shared `scale_snap`, and converts each decision compare `m * 2^d > b` into `m > floor(b / 2^d)` or a capped `m > b * 2^(-d)`. Measured: **10,000 beats, span 10,000, gaps 0, stalls 0, 129.000 B/clk = 32.250 GB/s at 250 MHz**, fixed latency **34 clocks** (`tb_rate_codec_wide`). `tb_tile_reencode_wide` checks 12 tiles with 218 checks; `tb_tile_reencode_wide_diff` checks 10 random tiles with 200 checks against the legacy `tile_reencode`. Decoded values in the differential bench stay inside the signed 48-bit accumulator range.
+
+The wide codec was retimed across seven OOC syntheses:
+
+- `wide1`: **23,199 LUT, 9,098 FF, 0 DSP, 0 BRAM, 10.420 ns / 13 levels**.
+- `wide2`: **27,057 LUT, 11,692 FF, 9.395 ns / 11 levels**. Row decode split into six register stages.
+- `wide3`: **26,497 LUT, 11,963 FF, 6.563 ns / 8 levels**. Maximum tree split to one 13-bit key compare per clock.
+- `wide4`: **14,955 LUT, 14,900 FF, 5.570 ns / 8 levels**. Threshold-form compare replaced the 14/15-bit `mpas` comparator.
+- `wide5`: **15,961 LUT, 15,109 FF, 6.571 ns / 7 levels**. Shift-difference stage split into raw, clamp, and delta stages.
+- `wide6`: **15,339 LUT, 16,259 FF, 4.869 ns / 4 levels**. Maximum-code tree split into four levels; row shift metadata added.
+- final `wide7`: **14,449 LUT, 15,401 FF, 0 DSP, 0 BRAM, 3.749 ns / 3 levels**, which meets the 4.000 ns probe with **0.251 ns** margin. The rate stays at 32.250 GB/s with zero gaps and zero stalls.
+
+`tile_reencode_wide` is not yet connected to `stage2_core` or `weight_reencode_loader`; the legacy `tile_reencode` still serves those blocks until integration.
+
 `out_stream512` OOC synthesis at the 8.000 ns probe: **1,465 LUT, 4,753 FF, 0 DSP, 0 BRAM, 3.782 ns / 3 levels** (`os512r4`). The registered request decision, registered output beat and registered last-word flag cut the path from 4.674 ns / 4 levels to 3.782 ns / 3 levels, which closes the 4.000 ns target with 0.218 ns of positive slack.
 
 `log2_q24` now has **seven clocks** of latency. It splits the mantissa shift into a multiple-of-four stage and a 0..3 stage. Each 17 by 4 multiply runs as two 17 by 2 partial products in stage five; stage six joins each pair into the 21-bit `p_lo` and `p_hi` values. The final stage uses one carry-save level plus one 32-bit adder. `log2_pair_rom` returns the 17-bit table increment (range 47,320 to 94,364) and the first table entry in one lookup. All consumers move their valid pipelines to seven clocks. `tb_log2` passes **586 vectors, 0 failures**. OOC synthesis (`log2x`): **348 LUT, 324 FF, 0 DSP, 2 BRAM, 3.692 ns / 10 levels**. The worst path is the final join; it closes 4.000 ns with **0.308 ns** of positive slack.
@@ -95,7 +110,7 @@ The write-side phase also found that the bench memory model declared `awready` a
 
 These components need a Phase 1 bench and a ledger row:
 
-- `tile_reencode` decode path and `tile_encode` encode path.
+- `tile_encode` encode path (the wide re-encode path is covered by `tile_codec_wide`).
 - `payload_quant` and `scale_snap`.
 - `softmax_compact`.
 - `opt_shift_fast`, `opt_bitlen_fast`, `opt_mul_low4`, `opt_compact`.
