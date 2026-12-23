@@ -470,7 +470,7 @@ module opt_compact
     end
 
     // ---------------------------------------------------------------- shift metadata pipeline
-    logic [63:0] sh_md_in, sh_md1, sh_md2, sh_md3, sh_md4;
+    logic [63:0] sh_md_in, sh_md1, sh_md2, sh_md3, sh_md4, sh_md5;
 
     always_comb begin
         sh_md_in = 64'd0;
@@ -677,15 +677,16 @@ module opt_compact
             bnd_r <= '0; nbnd_r <= '0;
             hot_cnt <= '0; inj_cnt <= '0; clip_cnt <= '0; enc_clip_r <= 1'b0;
             i1_issued <= 1'b0;
-            sh_md1 <= 64'd0; sh_md2 <= 64'd0; sh_md3 <= 64'd0; sh_md4 <= 64'd0;
+            sh_md1 <= 64'd0; sh_md2 <= 64'd0; sh_md3 <= 64'd0; sh_md4 <= 64'd0; sh_md5 <= 64'd0;
         end else begin
             done <= 1'b0;
 
-            // metadata pipeline tracks the four-register shifter output valid
+            // metadata pipeline tracks the five-register shifter output valid
             sh_md1 <= sh_md_in;
             sh_md2 <= sh_md1;
             sh_md3 <= sh_md2;
             sh_md4 <= sh_md3;
+            sh_md5 <= sh_md4;
 
             // shared handshake counters
             if (is_mul_st) begin
@@ -761,8 +762,8 @@ module opt_compact
                 end
                 S_M3: begin
                     if (sh0_out_valid) begin
-                        S_w[sh0_out_tag] <= (sh_md4[0] ? 64'sd0 : sh0_out_q) +
-                                            (sh_md4[1] ? 64'sd0 : sh1_out_q);
+                        S_w[sh0_out_tag] <= (sh_md5[0] ? 64'sd0 : sh0_out_q) +
+                                            (sh_md5[1] ? 64'sd0 : sh1_out_q);
                     end
                     if (cnt == N && pend == 0) begin cnt <= 0; pend <= 0; st <= S_V1; end
                 end
@@ -788,14 +789,14 @@ module opt_compact
                 S_V5: begin
                     if (sh0_in_valid) e2_w[ci] <= v5_ec;
                     if (sh0_out_valid) begin
-                        P_w[sh0_out_tag] <= ((sh_md4[0] || sh_md4[1]) ? 64'sd0 : sh0_out_q) +
-                                            ((sh_md4[0] || sh_md4[2]) ? 64'sd0 : sh1_out_q);
+                        P_w[sh0_out_tag] <= ((sh_md5[0] || sh_md5[1]) ? 64'sd0 : sh0_out_q) +
+                                            ((sh_md5[0] || sh_md5[2]) ? 64'sd0 : sh1_out_q);
                     end
                     if (cnt == N && pend == 0) begin cnt <= 0; pend <= 0; st <= S_V6; end
                 end
                 S_V6: begin
                     if (sh0_out_valid) begin
-                        if (sh_md4[0]) begin
+                        if (sh_md5[0]) begin
                             vm_a[sh0_out_tag] <= '0;
                             ve_a[sh0_out_tag] <= '0;
                         end else begin
@@ -804,9 +805,9 @@ module opt_compact
                             logic signed [EW-1:0] ecv;
                             carry = (sh0_out_q >= V_ONE);
                             vmo = carry ? ($unsigned(sh0_out_q) >> 1) : $unsigned(sh0_out_q);
-                            ecv = $signed(sh_md4[18:8]);
+                            ecv = $signed(sh_md5[18:8]);
                             vm_a[sh0_out_tag] <= VW'(vmo);
-                            ve_a[sh0_out_tag] <= ecv + EW'(sh_md4[7:1]) - EW'(40) + EW'(carry);
+                            ve_a[sh0_out_tag] <= ecv + EW'(sh_md5[7:1]) - EW'(40) + EW'(carry);
                         end
                     end
                     if (cnt == N && pend == 0) begin cnt <= 0; pend <= 0; st <= S_A1; end
@@ -816,7 +817,7 @@ module opt_compact
                 S_A1: begin
                     if (sh0_in_valid) if (a1_hot) hot_cnt <= hot_cnt + 5'd1;
                     if (sh0_out_valid) begin
-                        W_w[sh0_out_tag] <= {21'd0, sh_md4[8], sh_md4[7], sh_md4[6:0], sh0_out_q[33:0]};
+                        W_w[sh0_out_tag] <= {21'd0, sh_md5[8], sh_md5[7], sh_md5[6:0], sh0_out_q[33:0]};
                     end
                     if (cnt == N && pend == 0) begin cnt <= 0; pend <= 0; st <= S_A2; end
                 end
@@ -839,7 +840,7 @@ module opt_compact
                     if (cnt == N && pend == 0) begin cnt <= 0; pend <= 0; st <= S_A5; end
                 end
                 S_A5: begin
-                    if (sh0_out_valid) P_w[sh0_out_tag] <= sh_md4[0] ? sh0_out_q : 64'sd0;
+                    if (sh0_out_valid) P_w[sh0_out_tag] <= sh_md5[0] ? sh0_out_q : 64'sd0;
                     if (cnt == N && pend == 0) begin cnt <= 0; pend <= 0; st <= S_A6; end
                 end
                 S_A6: begin
@@ -863,8 +864,8 @@ module opt_compact
                         logic signed [48:0] diff49;
                         logic signed [47:0] tgt;
                         logic [47:0] tm;
-                        dec48 = sh_md4[0] ? $signed(48'(-sh0_out_q)) : $signed(48'(sh0_out_q));
-                        diff49 = $signed({dec48[47], dec48}) - $signed({sh_md4[48], sh_md4[48:1]});
+                        dec48 = sh_md5[0] ? $signed(48'(-sh0_out_q)) : $signed(48'(sh0_out_q));
+                        diff49 = $signed({dec48[47], dec48}) - $signed({sh_md5[48], sh_md5[48:1]});
                         tgt = clamp49(diff49);
                         TGT_w[sh0_out_tag] <= tgt;
                         tm = mag48w(tgt);
@@ -890,8 +891,8 @@ module opt_compact
                         logic signed [47:0] dec48;
                         logic signed [48:0] diff49;
                         logic signed [47:0] errv;
-                        dec48 = sh_md4[0] ? $signed(48'(-sh0_out_q)) : $signed(48'(sh0_out_q));
-                        diff49 = $signed({sh_md4[48], sh_md4[48:1]}) -
+                        dec48 = sh_md5[0] ? $signed(48'(-sh0_out_q)) : $signed(48'(sh0_out_q));
+                        diff49 = $signed({sh_md5[48], sh_md5[48:1]}) -
                                  $signed({dec48[47], dec48});
                         errv = clamp49(diff49);
                         E_w[sh0_out_tag] <= sx48(errv);
@@ -916,7 +917,7 @@ module opt_compact
                 S_I2: begin
                     if (sh0_in_valid && i2_clip_inc) inj_cnt <= inj_cnt + 5'd1;
                     if (sh0_out_valid) begin
-                        W_w[sh0_out_tag] <= {26'd0, sh_md4[11], sh_md4[10:0], sh0_out_q[25:0]};
+                        W_w[sh0_out_tag] <= {26'd0, sh_md5[11], sh_md5[10:0], sh0_out_q[25:0]};
                     end
                     if (cnt == N && pend == 0) begin cnt <= 0; pend <= 0; st <= S_I3; end
                 end
@@ -975,8 +976,8 @@ module opt_compact
                 end
                 S_I6: begin
                     if (sh0_out_valid) begin
-                        S_w[sh0_out_tag] <= (sh_md4[0] ? 64'sd0 : sh0_out_q) +
-                                            (sh_md4[1] ? 64'sd0 : sh1_out_q);
+                        S_w[sh0_out_tag] <= (sh_md5[0] ? 64'sd0 : sh0_out_q) +
+                                            (sh_md5[1] ? 64'sd0 : sh1_out_q);
                     end
                     if (cnt == N && pend == 0) begin
                         ec_r <= ec2_r;
@@ -1038,9 +1039,9 @@ module opt_compact
                         logic [39:0] thr40;
                         logic gt;
                         logic signed [EW-1:0] flv, lv;
-                        vm_cur = sh_md4[51:12];
-                        if (sh_md4[0]) begin
-                            flv = $signed(sh_md4[11:1]);
+                        vm_cur = sh_md5[51:12];
+                        if (sh_md5[0]) begin
+                            flv = $signed(sh_md5[11:1]);
                             thr40 = sh0_out_q[39:0];
                             gt = (vm_cur > thr40); // 40'(thr), matching v_store_r6
                             lv = flv + EW'(gt);
