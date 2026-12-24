@@ -4,6 +4,8 @@ Read these in order. Everything else was removed because it repeated old build l
 
 | Document | What it holds |
 |-|-|
+| `project_pause_2026-12-24.md` | The working 100 MHz baseline, the current RTL state, and the resume point. |
+| `area_budget.md` | The measured block areas and the xc7z020 fit blocker. |
 | `vision.md` | The target, the phases P0 to P6, and what closes each phase. |
 | `engine.md` | What the engine is, the design rules, and the cost model. |
 | `spec.md` | The number format, exact integer datapath, and training rules. |

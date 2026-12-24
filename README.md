@@ -1,5 +1,7 @@
 # FPG4
 
+> **Paused 2026-12-24 for product and marketing work.** The working 100 MHz baseline and the resume point are in `docs/project_pause_2026-12-24.md`.
+
 FPG4 is a 4-bit floating-point format and an FPGA engine that computes with it.
 The engine runs inference and training with block-scaled FP4 numbers. The datapath uses logic only, with 0 DSP blocks.
 
