@@ -66,6 +66,7 @@ bottleneck and fails the audit.
 | `collector_pipe64` | 64-lane row capture, block split, pipelined max, encoder feed | 32 rows / 128 blocks at 4-clock row cadence, 2,304 checks | 8,061 LUT, 16,394 FF, 0 DSP, 0 BRAM; 6.677 ns / 6 levels at the 8 ns gate |
 | `out_path64` | 64 parallel add/saturate/ReLU outputs, one row per clock | 32 rows at one per clock, 2,080 checks | 4,609 LUT, 6,227 FF, 0 DSP, 0 BRAM |
 | `out_path_row64` | 64 bias-plus-accumulator sums in one clock, all 49-bit raw sums registered | `tb_rate_out_path_row64` 10,000 beats, 0 gaps, 0 stalls; all sums checked | 3,073 LUT, 3,146 FF, 0 DSP, 0 BRAM; 3.158 ns / 14 levels at 4 ns |
+| `softmax_row_stream` | one masked softmax row per clock: max tree, constant multiply, ten-lane `exp2_neg_pipe` bank, pipelined sum, 31-stage divider per class, two-logarithm loss | `tb_softmax_row_stream` 1,107 checks / 48 rows; `tb_softmax_row_stream_mask` 352 checks / 10 rows; `tb_rate_softmax_row_stream` 10,000 beats, gaps 0, stalls 0, 20.688 GB/s output, 15.000 GB/s input, latency 62 clocks | synthesis pending |
 | `bias_read64` | 4-bank bias store with 64-value parallel cache output | 192 checks, base switch reload proven | 44 LUT, 3,098 FF, 0 DSP, 4 BRAM; 3.737 ns / 3 levels |
 | `collector_pipe64` with requantisation | block-level requantisation in the 16-value pipeline (fwd_shell mux removed) | `tb_collector_pipe64`, stream models, auto controller, out_stream pass | 9,440 LUT, 16,515 FF, 0 DSP, 0 BRAM; 6.677 ns / 6 levels; direct row drain added afterwards removes the 6,144-bit row store |
 | `collector_pipe64` requant folded into magnitude/sign | mode/mask applied in `mag_rq`/`sgn_rq`; modes 0, 1, 2 bench added | `tb_collector_pipe64` 40 rows / 160 blocks / 2,880 checks, 0 failures | 6,765 LUT, 10,325 FF, 0 DSP, 0 BRAM; 6.685 ns / 6 levels |
@@ -299,3 +300,10 @@ and maximum-outstanding counters stay open and prune. Trimmed scheduler OOC (`sy
 `sched`): **907 LUT, 1,558 FF, 0 BRAM, 0 DSP, 5.783 ns / 5 levels**, 0 failing endpoints, worst
 slack **+2.210 ns** at 8.000 ns. The remaining area under the 53,200 LUT device limit after
 `int25` is 2,767 LUT; this scheduler block uses 907 LUT of it.
+
+## Integrated `stream_top` out-of-context synthesis (`st1`, 2026-12-24)
+
+`stream_top` with the current narrow `engine_top_s2` datapath, `dma_fold_core`, `rec_rd_dual`, and `stream_sched`, at the 4.000 ns probe and `-max_dsp 0`:
+**56,901 LUT (106.96 % of the xc7z020), 59,907 FF, 0 DSP, 130 BRAM (129.5 tiles, 92.50 %), worst path 7.898 ns / 18 levels, 500 failing endpoints in the report (worst slack -3.873 ns)**.
+The two worst paths sit in the existing sequential training core (`u_engine/u_train/u_core/st_reg[1]` to `bsum_q_reg[15][45]`, 7.898 ns) and the compact softmax divider (`u_engine/u_sm/u_tab/q_reg` to `div_q_q_reg[0]`, 7.721 ns).
+The wrapper already exceeds the device LUT limit by 3,701 LUT before the wide blocks or `opt_stream` enter. `tb_stream_top` passes 275 checks with four phases at line rate and zero bubbles on every active port.
