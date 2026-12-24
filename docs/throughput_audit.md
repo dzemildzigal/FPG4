@@ -371,6 +371,29 @@ slack **+2.210 ns** at 8.000 ns. The remaining area under the 53,200 LUT device 
 The two worst paths sit in the existing sequential training core (`u_engine/u_train/u_core/st_reg[1]` to `bsum_q_reg[15][45]`, 7.898 ns) and the compact softmax divider (`u_engine/u_sm/u_tab/q_reg` to `div_q_q_reg[0]`, 7.721 ns).
 The wrapper already exceeds the device LUT limit by 3,701 LUT before the wide blocks or `opt_stream` enter. `tb_stream_top` passes 275 checks with four phases at line rate and zero bubbles on every active port.
 
+## Stream scheduler 4.000 ns closure (`sch9`, 2026-12-24)
+
+The earlier scheduler measurement used the 8.000 ns probe. Re-running `stream_sched` at the 4.000 ns probe
+gave **5.783 ns / 5 levels, −1.790 ns WNS, 354 failing endpoints, 912 LUT, 1,558 FF** (`sch4`). The fixes:
+
+| Tag | Change | LUT | FF | Worst path | WNS | Failing |
+|---|---|---:|---:|---:|---:|---:|
+| `sch4` | 4.000 ns baseline | 912 | 1,558 | 5.783 ns / 5 | −1.790 ns | 354 |
+| `sch5` | Head beat counter and owner move out of the queue array | 421 | 1,290 | 5.492 ns / 10 | −1.467 ns | 86 |
+| `sch6` | Shift FIFO queue and pipelined monitor byte count | 783 | 1,671 | 4.372 ns / 4 | −0.625 ns | 500 (capped) |
+| `sch7` | Registered physical AR request; raw `arlen` queue storage; head-last flag | 722 | 1,768 | 4.445 ns / 5 | −0.452 ns | 306 |
+| `sch8` | Registered full and empty flags; pre-mux length-zero test | 736 | 1,772 | 4.158 ns / 4 | −0.165 ns | 2 |
+| **`sch9`** | **Empty and pop branches use `accept_empty`** | **724** | **1,772** | **3.686 ns / 3** | **+0.061 ns** | **0** |
+
+`stream_rd_arb2` now keeps the physical AR payload in registers and pushes a queue entry when it accepts
+a client request. Its response-order queue is a shift FIFO with raw AXI `arlen` entries, and the head
+last-beat flag is a register. `stream_mon` captures the request byte count in one clock and updates the
+32-bit counter in the next clock, so the arbiter mux does not sit in the carry path.
+
+Final evidence: `tb_stream_sched` 103 checks, `tb_stream_rd_arb2` 19 checks, `tb_stream_mon` 23 checks,
+`tb_stream_top` 275 checks with zero bubbles on every active port. Synthesis: **724 LUT, 1,772 FF,
+0 BRAM, 0 DSP, 3.686 ns / 3 levels, 0 failing endpoints, +0.061 ns WNS**.
+
 ## Full default gate after `strm26` (`full_gate_fix4`, 2026-12-24)
 
 The default gate now includes the new streaming optimizer benches. The remote full gate

@@ -75,64 +75,84 @@ module stream_rd_arb2 #(
     output logic                m_axi_rready
 );
 
-    localparam int unsigned QW  = $clog2(QDEPTH);
     localparam int unsigned QCW = $clog2(QDEPTH + 1);
 
-    // Response-order queue: one entry per accepted AR burst.
-    logic        q_client [0:QDEPTH-1];
-    logic [8:0]  q_left   [0:QDEPTH-1];
-    logic [QW-1:0] q_wp, q_rp;
+    // Registered physical AR request. Accepting a client request loads this register and
+    // pushes its queue entry on the same edge, so the physical AR payload comes directly
+    // from flip-flops and the arbiter select never fans out to the output pins.
+    logic                  out_valid_q;
+    logic [AXI_AW-1:0]     out_addr_q;
+    logic [7:0]            out_len_q;
+    logic [2:0]            out_size_q;
+    logic [1:0]            out_burst_q;
+    logic                  out_lock_q;
+    logic [3:0]            out_cache_q;
+    logic [2:0]            out_prot_q;
+    logic [3:0]            out_qos_q;
+    logic [3:0]            out_region_q;
+
+    // Response-order queue: one entry per accepted AR burst. Entry 0 is the head.
+    // Popping shifts the entries down, so the head beat count and owner are direct
+    // flip-flop outputs and never pass through an indexed array mux. q_len stores the
+    // AXI arlen value (beats minus one), so a value of zero marks the last beat.
+    logic          q_client [0:QDEPTH-1];
+    logic [7:0]    q_len    [0:QDEPTH-1];
     logic [QCW-1:0] q_count;
+    logic [QDEPTH:0] tail_oh;
+    logic [QDEPTH-1:0] push_oh;
+    logic          head_last_q;
 
     logic          rr_q;          // 0 selects A first, 1 selects B first
-    logic          ar_lock_q;
-    logic          ar_lock_b_q;
     logic          sel_b_c;
     logic          grant_valid_c;
-    logic          q_empty;
-    logic          q_full;
-    logic          can_issue;
+    logic          q_empty_q;
+    logic          q_full_q;
     logic          ar_fire;
     logic          r_fire;
     logic          r_pop;
+    logic          reg_free;
+    logic          accept;
+    logic          accept_empty;
+    logic [7:0]    len_sel;
+    logic          len_zero_a, len_zero_b, len_zero_sel;
 
-    assign q_empty = (q_count == '0);
-    assign q_full  = (q_count == QCW'(QDEPTH));
+    assign push_oh = r_pop ? tail_oh[QDEPTH:1] : tail_oh[QDEPTH-1:0];
 
     always_comb begin
-        if (ar_lock_q) begin
-            sel_b_c      = ar_lock_b_q;
-            grant_valid_c = ar_lock_b_q ? b_arvalid : a_arvalid;
+        if (a_arvalid && b_arvalid) begin
+            sel_b_c = rr_q;
         end else begin
-            if (a_arvalid && b_arvalid) begin
-                sel_b_c = rr_q;
-            end else begin
-                sel_b_c = b_arvalid;
-            end
-            grant_valid_c = a_arvalid || b_arvalid;
+            sel_b_c = b_arvalid;
         end
+        grant_valid_c = a_arvalid || b_arvalid;
     end
 
-    assign can_issue = grant_valid_c && !q_full;
+    assign m_axi_arvalid = out_valid_q;
+    assign m_axi_araddr  = out_addr_q;
+    assign m_axi_arlen   = out_len_q;
+    assign m_axi_arsize  = out_size_q;
+    assign m_axi_arburst = out_burst_q;
+    assign m_axi_arlock  = out_lock_q;
+    assign m_axi_arcache = out_cache_q;
+    assign m_axi_arprot  = out_prot_q;
+    assign m_axi_arqos   = out_qos_q;
+    assign m_axi_arregion = out_region_q;
 
-    assign m_axi_arvalid  = can_issue;
-    assign m_axi_araddr   = sel_b_c ? b_araddr   : a_araddr;
-    assign m_axi_arlen    = sel_b_c ? b_arlen    : a_arlen;
-    assign m_axi_arsize   = sel_b_c ? b_arsize   : a_arsize;
-    assign m_axi_arburst  = sel_b_c ? b_arburst  : a_arburst;
-    assign m_axi_arlock   = sel_b_c ? b_arlock   : a_arlock;
-    assign m_axi_arcache  = sel_b_c ? b_arcache  : a_arcache;
-    assign m_axi_arprot   = sel_b_c ? b_arprot   : a_arprot;
-    assign m_axi_arqos    = sel_b_c ? b_arqos    : a_arqos;
-    assign m_axi_arregion = sel_b_c ? b_arregion : a_arregion;
+    assign ar_fire  = out_valid_q && m_axi_arready;
+    assign reg_free = !out_valid_q || ar_fire;
+    assign accept   = grant_valid_c && (!q_full_q || r_pop) && reg_free;
+    assign accept_empty = grant_valid_c && reg_free;
+    assign len_sel  = sel_b_c ? b_arlen : a_arlen;
+    assign len_zero_a = (a_arlen == 8'd0);
+    assign len_zero_b = (b_arlen == 8'd0);
+    assign len_zero_sel = sel_b_c ? len_zero_b : len_zero_a;
 
-    assign a_arready = m_axi_arready && can_issue && !sel_b_c;
-    assign b_arready = m_axi_arready && can_issue &&  sel_b_c;
-    assign ar_fire   = m_axi_arvalid && m_axi_arready;
+    assign a_arready = accept && !sel_b_c;
+    assign b_arready = accept &&  sel_b_c;
 
-    // ---- R channel routing by response-order queue head
-    assign a_rvalid = m_axi_rvalid && !q_empty && !q_client[q_rp];
-    assign b_rvalid = m_axi_rvalid && !q_empty &&  q_client[q_rp];
+    // ---- R channel routing by the queue head
+    assign a_rvalid = m_axi_rvalid && !q_empty_q && !q_client[0];
+    assign b_rvalid = m_axi_rvalid && !q_empty_q &&  q_client[0];
     assign a_rdata  = m_axi_rdata;
     assign b_rdata  = m_axi_rdata;
     assign a_rresp  = m_axi_rresp;
@@ -140,41 +160,87 @@ module stream_rd_arb2 #(
     assign a_rlast  = m_axi_rlast;
     assign b_rlast  = m_axi_rlast;
 
-    assign m_axi_rready = q_empty ? 1'b0 : (q_client[q_rp] ? b_rready : a_rready);
+    assign m_axi_rready = q_empty_q ? 1'b0 : (q_client[0] ? b_rready : a_rready);
     assign r_fire = m_axi_rvalid && m_axi_rready;
-    assign r_pop  = r_fire && (q_left[q_rp] == 9'd1);
+    assign r_pop  = r_fire && head_last_q;
 
     always_ff @(posedge clk) begin
         if (clr) begin
-            q_wp        <= '0;
-            q_rp        <= '0;
             q_count     <= '0;
+            q_empty_q   <= 1'b1;
+            q_full_q    <= 1'b0;
             rr_q        <= 1'b0;
-            ar_lock_q   <= 1'b0;
-            ar_lock_b_q <= 1'b0;
+            tail_oh     <= {{QDEPTH{1'b0}}, 1'b1};
+            head_last_q <= 1'b0;
+            out_valid_q <= 1'b0;
+            out_addr_q  <= '0;
+            out_len_q   <= '0;
+            out_size_q  <= '0;
+            out_burst_q <= '0;
+            out_lock_q  <= 1'b0;
+            out_cache_q <= '0;
+            out_prot_q  <= '0;
+            out_qos_q   <= '0;
+            out_region_q <= '0;
         end else begin
-            if (ar_fire) begin
-                q_client[q_wp] <= sel_b_c;
-                q_left[q_wp]   <= 9'(m_axi_arlen) + 9'd1;
-                q_wp           <= q_wp + (QW)'(1);
-                rr_q           <= ~sel_b_c;
-                ar_lock_q      <= 1'b0;
-            end else if (m_axi_arvalid && !m_axi_arready && !ar_lock_q) begin
-                ar_lock_q   <= 1'b1;
-                ar_lock_b_q <= sel_b_c;
+            if (accept) begin
+                out_valid_q  <= 1'b1;
+                out_addr_q   <= sel_b_c ? b_araddr   : a_araddr;
+                out_len_q    <= sel_b_c ? b_arlen    : a_arlen;
+                out_size_q   <= sel_b_c ? b_arsize   : a_arsize;
+                out_burst_q  <= sel_b_c ? b_arburst  : a_arburst;
+                out_lock_q   <= sel_b_c ? b_arlock   : a_arlock;
+                out_cache_q  <= sel_b_c ? b_arcache  : a_arcache;
+                out_prot_q   <= sel_b_c ? b_arprot   : a_arprot;
+                out_qos_q    <= sel_b_c ? b_arqos    : a_arqos;
+                out_region_q <= sel_b_c ? b_arregion : a_arregion;
+                rr_q         <= ~sel_b_c;
+            end else if (ar_fire) begin
+                out_valid_q <= 1'b0;
             end
 
-            if (r_fire) begin
-                if (q_left[q_rp] == 9'd1) begin
-                    q_rp <= q_rp + (QW)'(1);
+            if (r_pop) begin
+                for (int i = 0; i < QDEPTH-1; i++) begin
+                    q_client[i] <= q_client[i+1];
+                    q_len[i]    <= q_len[i+1];
+                end
+                if (q_count > QCW'(1)) begin
+                    head_last_q <= (q_len[1] == 8'd0);
+                end else if (accept_empty) begin
+                    head_last_q <= len_zero_sel;
                 end else begin
-                    q_left[q_rp] <= q_left[q_rp] - 9'd1;
+                    head_last_q <= 1'b0;
+                end
+            end else if (r_fire) begin
+                q_len[0]    <= q_len[0] - 8'd1;
+                head_last_q <= (q_len[0] == 8'd1);
+            end else if (q_empty_q) begin
+                if (accept_empty) head_last_q <= len_zero_sel;
+                else              head_last_q <= 1'b0;
+            end
+
+            if (accept) begin
+                for (int i = 0; i < QDEPTH; i++) begin
+                    if (push_oh[i]) begin
+                        q_client[i] <= sel_b_c;
+                        q_len[i]    <= len_sel;
+                    end
                 end
             end
 
-            case ({ar_fire, r_pop})
-                2'b10: q_count <= q_count + (QCW)'(1);
-                2'b01: q_count <= q_count - (QCW)'(1);
+            case ({accept, r_pop})
+                2'b10: begin
+                    q_count   <= q_count + (QCW)'(1);
+                    q_empty_q <= 1'b0;
+                    if (q_count == QCW'(QDEPTH-1)) q_full_q <= 1'b1;
+                    tail_oh   <= {tail_oh[QDEPTH-1:0], 1'b0};
+                end
+                2'b01: begin
+                    q_count   <= q_count - (QCW)'(1);
+                    q_full_q  <= 1'b0;
+                    if (q_count == QCW'(1)) q_empty_q <= 1'b1;
+                    tail_oh   <= {1'b0, tail_oh[QDEPTH:1]};
+                end
                 default: ;
             endcase
         end

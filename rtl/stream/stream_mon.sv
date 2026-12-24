@@ -54,6 +54,8 @@ module stream_mon #(
     wire [31:0] ar_bytes = (32'(arlen) + 32'd1) << 3;
     wire [31:0] aw_bytes = (32'(awlen) + 32'd1) << 3;
 
+    logic [31:0] ar_bytes_q, aw_bytes_q;
+    logic        ar_hs_q, aw_hs_q;
     logic [31:0] rd_out_q, rd_max_q, wr_out_q, wr_max_q;
     logic [31:0] rd_out_n, wr_out_n;
 
@@ -66,6 +68,10 @@ module stream_mon #(
 
     always_ff @(posedge clk) begin
         if (clr || start) begin
+            ar_bytes_q           <= 32'd0;
+            aw_bytes_q           <= 32'd0;
+            ar_hs_q              <= 1'b0;
+            aw_hs_q              <= 1'b0;
             rd_bytes_req         <= 32'd0;
             rd_bytes_got         <= 32'd0;
             wr_bytes_req         <= 32'd0;
@@ -82,10 +88,14 @@ module stream_mon #(
             wr_out_q             <= 32'd0;
             wr_max_q             <= 32'd0;
         end else begin
-            if (ar_hs) rd_bytes_req <= rd_bytes_req + ar_bytes;
-            if (r_hs)  rd_bytes_got <= rd_bytes_got + 32'd8;
-            if (aw_hs) wr_bytes_req <= wr_bytes_req + aw_bytes;
-            if (w_hs)  wr_bytes_got <= wr_bytes_got + 32'd8;
+            ar_hs_q <= ar_hs;
+            aw_hs_q <= aw_hs;
+            if (ar_hs) ar_bytes_q <= ar_bytes;
+            if (aw_hs) aw_bytes_q <= aw_bytes;
+            if (ar_hs_q) rd_bytes_req <= rd_bytes_req + ar_bytes_q;
+            if (r_hs)    rd_bytes_got <= rd_bytes_got + 32'd8;
+            if (aw_hs_q) wr_bytes_req <= wr_bytes_req + aw_bytes_q;
+            if (w_hs)    wr_bytes_got <= wr_bytes_got + 32'd8;
 
             if (arvalid || rvalid) rd_busy_cycles <= rd_busy_cycles + 32'd1;
             if (awvalid || wvalid || bvalid) wr_busy_cycles <= wr_busy_cycles + 32'd1;

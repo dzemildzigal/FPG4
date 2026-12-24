@@ -11,7 +11,7 @@ A component passes the **general engine floor** when its internal stream reaches
 
 | Component | Interface width | Line rate at 100 % | Measured bytes per clock | Measured GB/s at 250 MHz | Line-rate result | General floor | Evidence |
 | --- | ---: | ---: | ---: | ---: | --- | --- | --- |
-| `stream_sched` HP read/write | 64 bit | 8.000 B/clk | 8.000 | 2.000 per port | PASS in standalone bench: 7 active ports, `wasted 0`, `bubbles 0` | External HP port | `tb_stream_sched`, `tb_stream_mon` |
+| `stream_sched` HP read/write | 64 bit | 8.000 B/clk | 8.000 | 2.000 per port | PASS in standalone bench: 7 active ports, `wasted 0`, `bubbles 0`; OOC `sch9` 3.686 ns / 3 levels, +0.061 ns WNS, 0 failing, 724 LUT, 1,772 FF, 0 BRAM, 0 DSP | External HP port | `tb_stream_sched`, `tb_stream_mon` |
 | `rec_axi_wr` | 64 bit | 8.000 B/clk | 8.000 data-span | 2.000 | PASS: 1536 beats, span 1536, bubbles 0 | Port wrapper | `tb_rec_stream_rate` |
 | `rec_axi_rd` | 64 bit | 8.000 B/clk | 8.000 data-span | 2.000 | PASS: 2048 beats, span 2048, bubbles 0, consumer gaps 0 | Port wrapper | `tb_rec_stream_rate` |
 | `rec_wr_dual` aggregate | 128 bit | 16.000 B/clk | 16.000 data-span | 4.000 | PASS: both spans 1536, bubbles 0, producer stalls 0 | DDR port boundary: two 64-bit HP ports = 4.000 GB/s aggregate (2.000 per port) | `tb_rec_wr_dual` |
