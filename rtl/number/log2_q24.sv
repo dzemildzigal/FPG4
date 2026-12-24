@@ -132,7 +132,7 @@ module log2_q24 #(
     // ------------------------------------------------------------------ stage two: the mantissa, split in two
     // The variable shift was the worst path (7.101 ns): b_q fed a six-bit barrel shift and the
     // ROM address. This version splits the shift into a multiple-of-four stage and a 0..3
-    // stage; the multiply uses two pipeline stages, so the latency is seven clocks.
+    // stage; the multiply uses two pipeline stages, so the default latency is eight clocks.
     logic        left_c;
     logic [5:0]  mag_c;
     logic [63:0] x_mid_c;

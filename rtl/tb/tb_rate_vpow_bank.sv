@@ -213,7 +213,7 @@ module tb_rate_vpow_bank;
 
         $display("RATE opt_vpow_bank width_bits %0d beats %0d span %0d gaps %0d bpc %0.3f gbps %0.3f stalls 0",
                  LANES * 84, out_beats, span, gaps, bpc, gbps);
-        $display("NOTE opt_vpow_bank: lanes %0d fixed pipeline latency %0d clocks", LANES, first_out_cyc - 3);
+        $display("NOTE opt_vpow_bank: lanes %0d fixed pipeline latency %0d clocks", LANES, first_out_cyc - 4);
 
         if (fails == 0)
             $display(" PASS: rate_vpow_bank %0d checks", checks);

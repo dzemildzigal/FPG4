@@ -31,8 +31,8 @@
 // because a stored mantissa lies in [2^39, 2^40). The reference records that leaving the thirty nine out made the clamp
 // fire on every element. The fixture never fires it, so the bench drives it directly.
 //
-// ELEVEN CLOCKS: nine for the `v_pow_half` inside, one to stage `comb` and `e2`, one to take the block's exponent and
-// shift down onto it.
+// TEN CLOCKS: nine for the `v_pow_half` inside, then one clock that takes the block's exponent and shifts the
+// staged values down onto it.
 
 module adam_delta
   import fpg4_pkg::*;
@@ -53,7 +53,7 @@ module adam_delta
     input  logic signed [EW-1:0]    ve[N],
     input  logic signed [SW-1:0]    S[N],        // the wide sum from m_ema
 
-    // ELEVEN CLOCKS LATER
+    // TEN CLOCKS LATER
     output logic signed [SW-1:0]    Sd[N],
     output logic signed [EW-1:0]    eb,
     output logic [4:0]              hot_n,       // how many rows hit the eps clamp, this block
@@ -61,7 +61,7 @@ module adam_delta
     output logic                    valid
 );
 
-    localparam int unsigned LAT = 9;             // `v_pow_half`'s own pipeline
+    localparam int unsigned LAT = 8;             // clocks that hold the side inputs until `v_pow_half` answers
     localparam logic signed [EW-1:0] E2_MIN = -11'sd96;
     localparam logic signed [EW-1:0] E2_MAX =  11'sd80;
 

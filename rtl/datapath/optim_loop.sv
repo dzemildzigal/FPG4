@@ -73,6 +73,23 @@ module optim_loop
     typedef enum logic [3:0] {S_IDLE, S_MV, S_TAKE, S_ADAM, S_STEP, S_STORE, S_INJ, S_BFR, S_VST, S_DONE} state_e;
     state_e st;
 
+    // ONE-CYCLE START PULSES. `adam_delta` and `inject` hold a free-running pipeline behind a level enable. A level
+    // held until `valid` feeds the same block into the pipeline on every clock and leaves residual valid pulses for
+    // the next call to read. The flag sends one pulse on the first clock of the state, so one block enters the
+    // pipeline and the pipeline is empty when the next block starts.
+    logic adam_sent, inj_sent;
+    always_ff @(posedge clk) begin
+        if (clr) begin
+            adam_sent <= 1'b0;
+            inj_sent  <= 1'b0;
+        end else begin
+            if (st != S_ADAM) adam_sent <= 1'b0;
+            else if (!adam_sent) adam_sent <= 1'b1;
+            if (st != S_INJ) inj_sent <= 1'b0;
+            else if (!inj_sent) inj_sent <= 1'b1;
+        end
+    end
+
     logic [PW-1:0]        P_q, pg_q;
     logic signed [AW-1:0] ct_q, at_q;
     logic [WW-1:0]        ws_q;
@@ -107,7 +124,7 @@ module optim_loop
     logic                  adam_valid;
 
     adam_delta #(.N(N), .VW(VW), .EW(EW)) u_adam (
-        .clk(clk), .clr(clr), .blk_en(st == S_ADAM), .ec(ec_q), .ct(40'(ct_q)),
+        .clk(clk), .clr(clr), .blk_en(st == S_ADAM && !adam_sent), .ec(ec_q), .ct(40'(ct_q)),
         .vm(vm_q), .ve(ve_q), .S(S_q), .Sd(Sd), .eb(ed), .hot_n(hot_n), .clip_n(clip_n), .valid(adam_valid));
 
     // ---------------------------------------------------------------- the step, at the point
@@ -140,7 +157,7 @@ module optim_loop
     for (genvar i = 0; i < N; i++) assign ws_b[i] = ws_new;
 
     inject #(.N(N), .VW(VW), .EW(EW), .PW(PW), .WW(WW), .AW(AW)) u_inj (
-        .clk(clk), .clr(clr), .blk_en(st == S_INJ), .P(P_q), .at(at_q), .ws(ws_b),
+        .clk(clk), .clr(clr), .blk_en(st == S_INJ && !inj_sent), .P(P_q), .at(at_q), .ws(ws_b),
         .ec(ec_q), .S(S_q), .err(err), .vm(vm_q), .ve(ve_q),
         .S2(S2), .ec2(ec2), .clip_n(inj_n), .valid(inj_valid));
 

@@ -52,9 +52,9 @@ module tb_adam_delta
 
     int checks = 0, fails = 0, clocks = 0, blocks = 0, want_blocks = 0, hot_sum = 0, dir_blocks = 0;
 
-    // THE ANSWER ARRIVES SEVEN CLOCKS AFTER THE BLOCK. `v_pow_half` raises its valid seven clocks after its own
-    // `vec_en`, and this block registers `Sd`, `eb` and `valid` on that same clock. Nine was the guess and it read the
-    // clock after the pulse.
+    // THE ANSWER ARRIVES TEN CLOCKS AFTER THE BLOCK. `v_pow_half` raises its valid nine clocks after its own
+    // `vec_en`, and this block registers `Sd`, `eb` and `valid` on the following clock. The bench measures the count
+    // dynamically; the exact constant is not part of any external contract.
     task automatic drain_and_check(input int call, input int b, input int col, input int ncol);
         checks += 1 + 1 + N;
         if (valid !== 1'b1) begin

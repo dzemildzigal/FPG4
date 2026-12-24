@@ -22,9 +22,9 @@
 //     e2   = (P - 68) + sn + se + 4
 //     S2, ec2 = wide_sum([(S, ec), (p2, e2)])       the same rule `m_ema` uses: the unit sits 60 bits under the top
 //
-// TWELVE CLOCKS measured by the bench: nine for the half power inside (eight for the logarithm and one output register),
-// one for the staged product, one to align into the wide sum, and one more at the output register. The bench measures
-// the count dynamically; the exact constant is not part of any external contract.
+// ELEVEN CLOCKS measured by the bench: nine for the half power inside (eight for the logarithm and one output
+// register), one for the staged product, and one more at the output register. The bench measures the count
+// dynamically; the exact constant is not part of any external contract.
 
 module inject
   import fpg4_pkg::*;
@@ -59,7 +59,7 @@ module inject
     output logic                  valid
 );
 
-    localparam int unsigned LAT = 9;
+    localparam int unsigned LAT = 8;
     localparam logic signed [EW-1:0] NEG = -11'sd512;   // the exponent of a zero term, below every real one
 
     // ---------------------------------------------------------------- stage nought: the guard, the cut, the count

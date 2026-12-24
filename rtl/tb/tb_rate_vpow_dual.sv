@@ -143,7 +143,7 @@ module tb_rate_vpow_dual;
 
         $display("RATE opt_vpow_dual width_bits 84 beats %0d span %0d gaps %0d bpc %0.3f gbps %0.3f stalls 0",
                  out_beats, span, gaps, bpc, gbps);
-        $display("NOTE opt_vpow_dual: fixed pipeline latency %0d clocks", first_out_cyc - 3);
+        $display("NOTE opt_vpow_dual: fixed pipeline latency %0d clocks", first_out_cyc - 4);
 
         if (fails == 0)
             $display(" PASS: rate_vpow_dual %0d checks", checks);
