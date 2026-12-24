@@ -332,10 +332,19 @@ Full stream gate result:
 
 ## Port monitor and scheduler bench (2026-12-23)
 
-`stream_mon` OOC (`syn_mon`, tag `mon`): **162 LUT, 468 FF, 0 BRAM, 0 DSP, 7.782 ns /
-13 levels**. One monitor holds fifteen 32-bit counters. Four full copies cost 648 LUT and 1,872 FF.
-The final top level keeps only the counter outputs that the board proof needs; unused outputs
-prune during synthesis.
+`stream_mon` OOC at the 4.000 ns probe (`mon6`): **107 LUT, 424 FF, 0 BRAM, 0 DSP, 3.287 ns /
+3 levels, 0 failing endpoints, +0.460 ns WNS**. One monitor holds fifteen 32-bit counters.
+Four full copies cost 428 LUT and 1,696 FF. The final top level keeps only the counter outputs
+that the board proof needs; unused outputs prune during synthesis.
+
+The monitor closure trail: `mon4` measured 173 LUT, 488 FF, 8.006 ns / 13 levels, 188 failing
+endpoints at 4.000 ns. The failures were the 32-bit outstanding add/sub and the 32-bit maximum
+compare in one clock. `mon5` narrowed internal outstanding counters to 16 bits, kept the 32-bit
+port outputs by zero extension, split the update into one increment or decrement, and moved the
+maximum compare to the registered count; it measured 119 LUT, 424 FF, 4.428 ns / 6 levels,
+24 failing endpoints. `mon6` removed the zero test from the count update because legal AXI
+returns one R last beat and one B response for every accepted request; it closes at 3.287 ns
+with 0 failing endpoints.
 
 The first stream scheduler block (`rtl/stream/stream_sched.sv`) maps six logical read masters
 and three logical write masters onto the four HP ports. HP0 shares its read channel between the

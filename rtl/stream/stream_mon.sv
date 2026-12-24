@@ -56,14 +56,29 @@ module stream_mon #(
 
     logic [31:0] ar_bytes_q, aw_bytes_q;
     logic        ar_hs_q, aw_hs_q;
-    logic [31:0] rd_out_q, rd_max_q, wr_out_q, wr_max_q;
-    logic [31:0] rd_out_n, wr_out_n;
+    // Outstanding burst counts are bounded by the small AXI read/write queues in this design.
+    // Sixteen tracked bits cover 65535 bursts and keep the update and max compare out of the
+    // 32-bit carry chain. The port outputs keep the full 32-bit counter width.
+    logic [15:0] rd_out_q, rd_max_q, wr_out_q, wr_max_q;
+    logic [15:0] rd_out_n, wr_out_n;
 
+    // Legal AXI returns one R last beat and one B response for each accepted request,
+    // so the count never goes below zero. Keeping the zero test out of this equation
+    // removes it from the carry select path.
     always_comb begin
-        rd_out_n = rd_out_q + (ar_hs ? 32'd1 : 32'd0) -
-                   ((r_last_hs && (rd_out_q != 32'd0)) ? 32'd1 : 32'd0);
-        wr_out_n = wr_out_q + (aw_hs ? 32'd1 : 32'd0) -
-                   ((b_hs && (wr_out_q != 32'd0)) ? 32'd1 : 32'd0);
+        if (ar_hs && !r_last_hs)
+            rd_out_n = rd_out_q + 16'd1;
+        else if (!ar_hs && r_last_hs)
+            rd_out_n = rd_out_q - 16'd1;
+        else
+            rd_out_n = rd_out_q;
+
+        if (aw_hs && !b_hs)
+            wr_out_n = wr_out_q + 16'd1;
+        else if (!aw_hs && b_hs)
+            wr_out_n = wr_out_q - 16'd1;
+        else
+            wr_out_n = wr_out_q;
     end
 
     always_ff @(posedge clk) begin
@@ -83,10 +98,10 @@ module stream_mon #(
             r_master_stall_cycles<= 32'd0;
             w_master_stall_cycles<= 32'd0;
             b_stall_cycles       <= 32'd0;
-            rd_out_q             <= 32'd0;
-            rd_max_q             <= 32'd0;
-            wr_out_q             <= 32'd0;
-            wr_max_q             <= 32'd0;
+            rd_out_q             <= 16'd0;
+            rd_max_q             <= 16'd0;
+            wr_out_q             <= 16'd0;
+            wr_max_q             <= 16'd0;
         end else begin
             ar_hs_q <= ar_hs;
             aw_hs_q <= aw_hs;
@@ -107,14 +122,14 @@ module stream_mon #(
 
             rd_out_q <= rd_out_n;
             wr_out_q <= wr_out_n;
-            if (rd_out_n > rd_max_q) rd_max_q <= rd_out_n;
-            if (wr_out_n > wr_max_q) wr_max_q <= wr_out_n;
+            if (rd_out_q > rd_max_q) rd_max_q <= rd_out_q;
+            if (wr_out_q > wr_max_q) wr_max_q <= wr_out_q;
         end
     end
 
-    assign rd_outstanding     = rd_out_q;
-    assign rd_max_outstanding = rd_max_q;
-    assign wr_outstanding     = wr_out_q;
-    assign wr_max_outstanding = wr_max_q;
+    assign rd_outstanding     = {16'd0, rd_out_q};
+    assign rd_max_outstanding = {16'd0, rd_max_q};
+    assign wr_outstanding     = {16'd0, wr_out_q};
+    assign wr_max_outstanding = {16'd0, wr_max_q};
 
 endmodule
