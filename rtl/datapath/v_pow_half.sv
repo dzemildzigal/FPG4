@@ -42,13 +42,13 @@ module v_pow_half
     input  logic        [VW-1:0]    vm[N],
     input  logic signed [EW-1:0]    ve[N],
 
-    // SEVEN CLOCKS AFTER `vec_en`
+    // NINE CLOCKS AFTER `vec_en`
     output logic        [30:0]      mant[N],        // Q30
     output logic signed [EW-1:0]    re[N],
     output logic                    valid
 );
 
-    localparam int unsigned LOG_LAT = 7;            // `log2_q24` answers seven clocks after its input
+    localparam int unsigned LOG_LAT = 8;            // `log2_q24` answers eight clocks after its input
 
     // THE INPUT TO THE LOGARITHM. A stored mantissa of nought is replaced by one, which is `np.maximum(vm, 1)`.
     logic [63:0] x[N];
@@ -64,7 +64,7 @@ module v_pow_half
         end
     endgenerate
 
-    // THE SEVEN CLOCKS OF PIPELINE: the exponent, the sign and the valid must arrive with the logarithm.
+    // THE EIGHT CLOCKS OF PIPELINE: the exponent, the sign and the valid must arrive with the logarithm.
     logic signed [EW-1:0] ve_d[LOG_LAT][N];
     logic                 sg_d[LOG_LAT];
     logic                 v_d[LOG_LAT];

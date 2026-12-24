@@ -6,12 +6,14 @@
 //
 // Pipeline:
 //   input register one clock
-//   log2_q24       seven clocks
+//   log2_q24       eight clocks
 //   Q24 log + exp  one clock
 //   half-power log one clock
 //   exp2 key + re  one clock
 //   exp2_neg_pipe  ten clocks
+// Total fixed latency: twenty two clocks.
 // The result exponent, tag, and valid flag shift beside the exponential.
+// `in_vm` must be non-zero. The caller maps a zero value to 1 before the request.
 
 module opt_vpow_pipe
   import fpg4_pkg::*;
@@ -29,7 +31,7 @@ module opt_vpow_pipe
     output logic [3:0]               out_tag
 );
 
-    localparam int unsigned LOG_LAT = 7;
+    localparam int unsigned LOG_LAT = 8;
     localparam int unsigned EXP_LAT = 10;
 
     logic               in_valid_q;
@@ -51,7 +53,7 @@ module opt_vpow_pipe
             in_sign_q  <= in_sign;
             in_ve_q    <= in_ve;
             in_tag_q   <= in_tag;
-            x_q        <= (in_vm == '0) ? 64'd1 : 64'(in_vm);
+            x_q        <= {24'd0, 40'(in_vm)};
         end
     end
 

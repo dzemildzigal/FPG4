@@ -7,7 +7,8 @@
 // units in parallel. Both outputs match two opt_vpow instances with sign 0 and sign 1 exactly.
 //
 // Pipeline (fixed latency, one request every clock):
-//   log2_q24           seven clocks
+//   input copy          one clock
+//   log2_q24 (PIPE12)   twelve clocks
 //   Q24 log + exp       one clock
 //   half-power log      one clock
 //   exp2 key + re       one clock
@@ -31,14 +32,38 @@ module opt_vpow_dual
     output logic [3:0]               out_tag
 );
 
-    localparam int unsigned LOG_LAT = 7;
+    localparam int unsigned LOG_LAT = 12;
     localparam int unsigned EXP_LAT = 10;
+
+    // Input copy register: keeps the context fanout off the logarithm input logic.
+    logic [39:0]        in_vm_q;
+    logic signed [10:0] in_ve_q;
+    logic [3:0]         in_tag_q;
+    logic               in_valid_q;
+    always_ff @(posedge clk) begin
+        if (clr) begin
+            in_vm_q    <= 40'd0;
+            in_ve_q    <= 11'sd0;
+            in_tag_q   <= 4'd0;
+            in_valid_q <= 1'b0;
+        end else begin
+            in_vm_q    <= in_vm;
+            in_ve_q    <= in_ve;
+            in_tag_q   <= in_tag;
+            in_valid_q <= in_valid;
+        end
+    end
 
     logic [63:0] x;
     logic [31:0] L0;
-    always_comb x = (in_vm == '0) ? 64'd1 : 64'(in_vm);
+    logic [39:0] xw;
+    always_comb begin
+        xw = in_vm_q;
+        if (!(|in_vm_q)) xw[0] = 1'b1;
+    end
+    always_comb x = {24'd0, xw};
 
-    log2_q24 u_log (.clk(clk), .x(x), .y(L0));
+    log2_q24 #(.PIPE12(1'b1)) u_log (.clk(clk), .x(x), .y(L0));
 
     logic               v_d   [0:LOG_LAT-1];
     logic signed [10:0] ve_d  [0:LOG_LAT-1];
@@ -52,9 +77,9 @@ module opt_vpow_dual
                 tag_d[k] <= 4'd0;
             end
         end else begin
-            v_d[0]   <= in_valid;
-            ve_d[0]  <= in_ve;
-            tag_d[0] <= in_tag;
+            v_d[0]   <= in_valid_q;
+            ve_d[0]  <= in_ve_q;
+            tag_d[0] <= in_tag_q;
             for (int k = 1; k < LOG_LAT; k++) begin
                 v_d[k]   <= v_d[k-1];
                 ve_d[k]  <= ve_d[k-1];

@@ -29,7 +29,7 @@ module tb_log2;
     // THE UNIT'S LATENCY, IN CLOCKS: cascade, shifter, table, subtract, product. THE BENCH MUST COUNT IT, and a bench that
     // counts one too few compares the previous vector's answer: that failure prints as every line being one place out,
     // which looks like a file fault and is a harness fault.
-    localparam int LAT = 7;
+    localparam int LAT = 8;
 
     task automatic one(input logic [63:0] xx, input logic [31:0] wy);
         x = xx;

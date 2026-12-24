@@ -436,46 +436,42 @@ module softmax_row
                 // exponential, then the difference times ln 2. One logarithm unit serves both, which is why they are
                 // two clocks and not one.
                 S_LOSS: begin
-                    // TWO CLOCKS PER LOGARITHM, because the unit is pipelined: the input is taken on the edge of the
-                    // clock that drives it and the answer arrives two clocks later. `l_s_q` is therefore latched at
-                    // `c == 2` and `l_e_q` at `c == 3`.
-                    // THE UNIT IS THREE CLOCKS DEEP: the cascade registers, the shifter registers, then the table and
-                    // the interpolation. The answer for an input taken on the edge of clock `k` is on the wire during
-                    // clock `k + 2`, so the two logarithms are latched at `c == 2` and `c == 3`.
-                    // THE UNIT IS SEVEN CLOCKS DEEP. An input taken on the edge of clock `k` is on `log2_y` during
-                    // clock `k + 7`, so the two logarithms are latched at `c == 7` and `c == 8`.
-                    if (c < 7) begin
+                    // THE UNIT IS EIGHT CLOCKS DEEP. An input taken on the edge of clock `k` is on `log2_y` during
+                    // clock `k + 7` (eight register hops from input to output). The row sum enters on the first
+                    // S_LOSS clock (c == 0), and the true-class exponential enters on the next clock (c == 1).
+                    // The two logarithms are therefore latched at `c == 8` and `c == 9`.
+                    if (c < 8) begin
                         c <= c + 1;
-                    end else if (c == 7) begin
-                        l_s_q <= log2_y;
-                        c <= 8;
                     end else if (c == 8) begin
-                        l_e_q <= log2_y;
+                        l_s_q <= log2_y;
                         c <= 9;
                     end else if (c == 9) begin
+                        l_e_q <= log2_y;
+                        c <= 10;
+                    end else if (c == 10) begin
                         // THE DIFFERENCE GETS ITS OWN CLOCK, so the subtract is not in series with the shift-add of the
                         // loss below it.
                         diff_q <= l_s_q - l_e_q;
-                        c <= 10;
-                    end else if (c == 10) begin
+                        c <= 11;
+                    end else if (c == 11) begin
                         // THE FIRST LEVEL OF THE TREE: four pair sums and the one lone term.
                         mul_s0 <= sh(diff_q, 24) + sh(diff_q, 17);
                         mul_s1 <= sh(diff_q,  9) + sh(diff_q,  5);
                         mul_s2 <= sh(diff_q, 22) + sh(diff_q, 20);
                         mul_s3 <= sh(diff_q, 15) + sh(diff_q, 12);
                         mul_s4 <= sh(diff_q,  3);
-                        c <= 11;
-                    end else if (c == 11) begin
+                        c <= 12;
+                    end else if (c == 12) begin
                         // THE SECOND LEVEL, then the product. `loss_calc` is the tree's answer shifted back by twenty four.
                         mul_t0 <= mul_s0 + mul_s1;
                         mul_t1 <= mul_s2 + mul_s3 + mul_s4;
-                        c <= 12;
-                    end else if (c == 12) begin
+                        c <= 13;
+                    end else if (c == 13) begin
                         // SHIFT IN THE FULL WIDTH, THEN CUT. `32'(mul_t0 - mul_t1) >> 24` cuts the fifty six bit
                         // product down to thirty two bits FIRST and then shifts twenty four of those away, which keeps
                         // the low byte and throws the number away. A cast is not a place to widen a shift.
                         loss_prod <= 32'((mul_t0 - mul_t1) >> 24);
-                        c <= 13;
+                        c <= 14;
                     // THE STEP COUNTER WALKS FORWARD AND EXITS ONCE. Twice in this stage a branch was copied with its
                     // old target still in it, so the counter walked backwards and the row never finished.
                     end else begin

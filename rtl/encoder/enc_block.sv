@@ -66,13 +66,16 @@ module enc_block
 );
 
     localparam int unsigned STEPS = LANES / QUNITS;   // clocks of quantising
+    localparam int unsigned QM   = (FMT == SCALE_UE6M2) ? 2 : 3;
+    localparam logic signed [11:0] QSH0 = (FMT == SCALE_UE6M2) ? 12'sd33 : 12'sd18;
 
     typedef enum logic [2:0] {
         IDLE  = 3'd0,
         WAITM = 3'd1,   // until the block's maximum arrives from the collector
         SNAP  = 3'd2,   // one clock to ask for the scale
         WAITS = 3'd3,   // until the scale answers, three clocks
-        QSH   = 3'd6,   // one clock to turn the registered scale into the registered shift
+        QSH   = 3'd6,   // first shift stage: quant_shift carries and clamp
+        QSH2  = 3'd7,   // second shift stage: register the shift
         QUANT = 3'd4,   // LANES/QUNITS clocks, QUNITS values each
         DONE  = 3'd5
     } state_e;
@@ -91,7 +94,8 @@ module enc_block
     // nothing else, so both quantisers would compute the same value. `sft_c` is the combinational answer from
     // `quant_shift`, and `sft_q` is written on the SAME clock as `scale_q`, which keeps the two in step without any
     // extra stage and without delaying the walk.
-    logic signed [6:0]       sft_c;
+    logic signed [11:0]      sh_base;
+    logic signed [11:0]      sh_c;
     logic signed [6:0]       sft_q;
     logic                    clip_q;
     payload_t                p_q[LANES];
@@ -165,8 +169,9 @@ module enc_block
     // `scale_snap` plus the adder plus the clamp, 16 levels, and the build came out at **-0.172 ns**. Reading
     // `scale_q` puts a register between the two blocks and the walk pays one clock for it. The read out offers 24
     // clocks and the encoder now uses 20, so the clock is free.
-    quant_shift #(.FMT(FMT)) u_qsh (
-        .p_exp(p_exp), .code(scale_q), .sft(sft_c));
+    always_comb begin
+        sh_c = sh_base - $signed({{3{p_exp[8]}}, p_exp});
+    end
 
     // ONE QUANTISER PER VALUE PER CLOCK. Each answers one payload, pipelined, with its own valid.
     payload_t pq[QUNITS];
@@ -215,6 +220,7 @@ module enc_block
             amax_q    <= '0;
             amax_take <= 1'b0;
             scale_q   <= '0;
+            sh_base   <= 12'sd0;
             sft_q     <= '0;
             clip_q    <= 1'b0;
             done      <= 1'b0;
@@ -272,7 +278,11 @@ module enc_block
                 // THE SHIFT NEEDS ITS OWN CLOCK BECAUSE THE SCALE ANSWERS COMBINATIONALLY. One clock is enough: the
                 // adder and the clamp are three carry chains and nothing else follows them.
                 QSH: begin
-                    sft_q <= sft_c;
+                    sh_base <= $signed({6'd0, (12'(scale_q) >> QM)}) + QSH0;
+                    st      <= QSH2;
+                end
+                QSH2: begin
+                    sft_q <= (sh_c > 12'sd63) ? 7'sd63 : ((sh_c < -12'sd63) ? -7'sd63 : 7'(sh_c));
                     st    <= QUANT;
                 end
                 QUANT: begin

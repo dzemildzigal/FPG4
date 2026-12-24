@@ -596,7 +596,7 @@ module opt_serial
                     st <= S_A_LOGW;
                 end
                 S_A_LOGW: begin
-                    if (waitc == 4'd7) st <= S_VPH_L24;
+                    if (waitc == 4'd8) st <= S_VPH_L24;
                     else waitc <= waitc + 4'd1;
                 end
                 S_VPH_L24: begin
@@ -870,7 +870,7 @@ module opt_serial
                     st <= S_INJ_LOGW;
                 end
                 S_INJ_LOGW: begin
-                    if (waitc == 4'd7) st <= S_VPH_L24;
+                    if (waitc == 4'd8) st <= S_VPH_L24;
                     else waitc <= waitc + 4'd1;
                 end
                 S_INJ_MUL1: begin

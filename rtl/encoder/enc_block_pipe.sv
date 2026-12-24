@@ -116,13 +116,16 @@ module enc_block_pipe
 
     logic signed [11:0] sh_raw_q;
     logic signed [6:0]  sft_c;
-    assign sft_c = (sh_raw_q > 12'sd63) ? 7'sd63 : (sh_raw_q < -12'sd63) ? -7'sd63 : 7'(sh_raw_q);
+    logic sh_pos, sh_neg;
+    assign sh_pos = (sh_raw_q > 12'sd63);
+    assign sh_neg = (sh_raw_q < -12'sd63);
+    assign sft_c  = sh_pos ? 7'sd63 : sh_neg ? -7'sd63 : 7'(sh_raw_q);
 
     logic       nw_left_c, nw_big_c;
     logic [5:0] nw_d_c, nw_dl_c;
-    assign nw_left_c = sft_c[6];
-    assign nw_d_c    = nw_left_c ? 6'd0 : sft_c[5:0];
-    assign nw_dl_c   = 6'(-sft_c);
+    assign nw_left_c = sh_raw_q[11];
+    assign nw_d_c    = nw_left_c ? 6'd0 : (sh_pos ? 6'd63 : sh_raw_q[5:0]);
+    assign nw_dl_c   = sh_pos ? 6'd1 : sh_neg ? 6'd63 : 6'(~sh_raw_q[5:0] + 6'd1);
     assign nw_big_c  = |nw_dl_c[5:4];
 
     logic       nw_left, nw_big;

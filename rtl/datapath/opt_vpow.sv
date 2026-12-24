@@ -22,7 +22,7 @@ module opt_vpow
     output logic [3:0]               out_tag
 );
 
-    localparam int unsigned LOG_LAT = 7;
+    localparam int unsigned LOG_LAT = 8;
 
     logic [63:0] x;
     logic [31:0] L0;

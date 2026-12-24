@@ -15,7 +15,7 @@
 //   4  a record of zeros gives a defined answer of the same range, because `max(vm, 1)` is what the reference feeds the
 //      logarithm and a dead element must not produce a garbage exponent that a caller's mask then fails to catch
 //
-// THE LATENCY IS EIGHT CLOCKS, and it is counted from the state machine: `log2_q24` answers seven clocks after its input,
+// THE LATENCY IS NINE CLOCKS, and it is counted from the state machine: `log2_q24` answers eight clocks after its input,
 // and the last stage registers one more. The bench reads the answer on the clock `valid` is high, not after it
 // (fault 127).
 
@@ -80,7 +80,7 @@ module tb_v_pow_half
                     @(negedge clk);
                     vec_en = 1'b0;
                     clocks++; recs++;
-                    repeat (7) @(negedge clk);
+                    repeat (8) @(negedge clk);
                     checks++;
                     if (valid !== 1'b1) begin
                         fails++;
@@ -123,7 +123,7 @@ module tb_v_pow_half
             @(negedge clk);
             vec_en = 1'b0;
             clocks++;
-            repeat (7) @(negedge clk);
+            repeat (8) @(negedge clk);
             checks += 1 + N;
             if (valid !== 1'b1) begin fails++; $display("FAIL: the record of zeros gave no valid"); end
             for (int i = 0; i < N; i++)

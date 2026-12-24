@@ -241,6 +241,34 @@ module norm_window
         hi12_m = s_hi1 | hi2_m;
     end
 
+    // High flag computed from the pre-register signals, so the post-register
+    // path is just the saturation mux (fixes the r_hi12 -> r_win setup path).
+    logic hi3_p0, hi3_p1, hi3_p2, hi3_p3, hi3_pre;
+    logic ov2_pre;
+    logic high_r_pre, high_l_pre, high_pre;
+    logic b_high;
+    assign hi3_p0 = or_above_w4(w4_m, W);
+    assign hi3_p1 = or_above_w4(w4_m, W + 1);
+    assign hi3_p2 = or_above_w4(w4_m, W + 2);
+    assign hi3_p3 = or_above_w4(w4_m, W + 3);
+    always_comb begin
+        case (s_dlo[1:0])
+            2'd0: hi3_pre = hi3_p0;
+            2'd1: hi3_pre = hi3_p1;
+            2'd2: hi3_pre = hi3_p2;
+            default: hi3_pre = hi3_p3;
+        endcase
+        case (s_dl[1:0])
+            2'd0: ov2_pre = 1'b0;
+            2'd1: ov2_pre = lmid_m[W-1];
+            2'd2: ov2_pre = |lmid_m[W-1:W-2];
+            default: ov2_pre = |lmid_m[W-1:W-3];
+        endcase
+    end
+    assign high_r_pre = hi12_m | hi3_pre;
+    assign high_l_pre = s_big ? s_any : (s_hitop | ov1_m | ov2_pre);
+    assign high_pre   = s_left ? high_l_pre : high_r_pre;
+
     // ---------------------------------------------------------------- optional stage B register
     logic [W4-1:0] b_w4;
     logic          b_st12, b_hi12;
@@ -253,6 +281,7 @@ module norm_window
         if (PIPE >= 2) begin : g_pipe2
             logic [W4-1:0] r_w4;
             logic          r_st12, r_hi12;
+            logic          r_high;
             logic [1:0]    r_dlo, r_dl;
             logic          r_left, r_big, r_hitop, r_any;
             logic [W-1:0]  r_lmid;
@@ -261,6 +290,7 @@ module norm_window
                 r_w4    <= w4_m;
                 r_st12  <= st12_m;
                 r_hi12  <= hi12_m;
+                r_high  <= high_pre;
                 r_dlo   <= s_dlo[1:0];
                 r_dl    <= s_dl[1:0];
                 r_left  <= s_left;
@@ -273,6 +303,7 @@ module norm_window
             assign b_w4    = r_w4;
             assign b_st12  = r_st12;
             assign b_hi12  = r_hi12;
+            assign b_high  = r_high;
             assign b_dlo   = r_dlo;
             assign b_dl    = r_dl;
             assign b_left  = r_left;
@@ -285,6 +316,7 @@ module norm_window
             assign b_w4    = w4_m;
             assign b_st12  = st12_m;
             assign b_hi12  = hi12_m;
+            assign b_high  = high_pre;
             assign b_dlo   = s_dlo[1:0];
             assign b_dl    = s_dl[1:0];
             assign b_left  = s_left;
@@ -361,6 +393,6 @@ module norm_window
         end
     endgenerate
     assign sticky = b_left ? 1'b0 : sticky_r;
-    assign high   = b_left ? high_l : high_r;
+    assign high   = b_high;
 
 endmodule

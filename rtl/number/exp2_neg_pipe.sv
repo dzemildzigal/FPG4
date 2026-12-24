@@ -17,37 +17,31 @@ module exp2_neg_pipe
     output logic [30:0] e       // 2^(-k/65536) in Q30, zero below the limit; ten clocks after k
 );
 
-    // ------------------------------------------------------------------ stage 1: ROM and fields
-    // The ROM stage has one output register and one fabric copy stage; the 33-bit subtract has
-    // two stages. The total latency is ten clocks.
+    // ------------------------------------------------------------------ stage 1: ROM address and ROM read
+    // The block ROM samples the address directly. The address increment and the small
+    // sideband registers share one clock; the ROM output then passes through one fabric
+    // register before the subtractor. The total latency remains ten clocks.
     logic [8:0] hi0, hi1;
     assign hi0 = {1'b0, k[15:8]};
     assign hi1 = {1'b0, k[15:8]} + 9'd1;
 
-    logic [30:0] t0_c, t1_c;
-    exp2_rom u_lo (.i(hi0), .q(t0_c));
-    exp2_rom u_hi (.i(hi1), .q(t1_c));
-
-    logic [30:0] t0_q, t1_q;
-    logic [7:0]  w_q;
-    logic [15:0] whole_q;
+    logic [7:0]  w_1;
+    logic [15:0] whole_1;
     always_ff @(posedge clk) begin
         if (clr) begin
-            t0_q    <= 31'd0;
-            t1_q    <= 31'd0;
-            w_q     <= 8'd0;
-            whole_q <= 16'd0;
+            w_1     <= 8'd0;
+            whole_1 <= 16'd0;
         end else begin
-            t0_q    <= t0_c;
-            t1_q    <= t1_c;
-            w_q     <= k[7:0];
-            whole_q <= k[31:16];
+            w_1     <= k[7:0];
+            whole_1 <= k[31:16];
         end
     end
 
-    // ------------------------------------------------------------------ stage 2: fabric copy
-    // The ROM outputs are registered inside the block RAM. A second register moves the rest of
-    // the pipeline into the logic fabric so the subtract does not start from a block RAM pin.
+    logic [30:0] t0_c, t1_c;
+    exp2_rom_sync u_lo (.clk(clk), .i(hi0), .q(t0_c));
+    exp2_rom_sync u_hi (.clk(clk), .i(hi1), .q(t1_c));
+
+    // ------------------------------------------------------------------ stage 2: ROM output register
     logic [30:0] t0_s, t1_s;
     logic [7:0]  w_s;
     logic [15:0] whole_s;
@@ -58,10 +52,10 @@ module exp2_neg_pipe
             w_s     <= 8'd0;
             whole_s <= 16'd0;
         end else begin
-            t0_s    <= t0_q;
-            t1_s    <= t1_q;
-            w_s     <= w_q;
-            whole_s <= whole_q;
+            t0_s    <= t0_c;
+            t1_s    <= t1_c;
+            w_s     <= w_1;
+            whole_s <= whole_1;
         end
     end
 

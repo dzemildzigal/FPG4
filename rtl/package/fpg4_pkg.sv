@@ -240,7 +240,8 @@ package fpg4_pkg;
   // and a saturation here would mean the block top was wrong. The bench compares against the reference and would see it.
   function automatic logic signed [63:0] shift_rn64(input logic signed [63:0] v,
                                                     input logic signed [8:0]  s);
-      logic signed [63:0] mag, half;
+      logic        [63:0] mag, half;
+      logic        [64:0] sum;
       logic        [6:0]  n;
       int unsigned        su;
       if (s >= 0) begin
@@ -249,10 +250,11 @@ package fpg4_pkg;
       end else begin
           su   = (-s > 63) ? 32'd62 : ((s == -9'sd63) ? 32'd62 : int'(-s));
           n    = 7'(su);
-          mag  = (v < 0) ? -v : v;
+          mag  = v[63] ? (~64'(v) + 64'd1) : 64'(v);
           half = (n == 7'd0) ? 64'd0 : (64'd1 << (n - 7'd1));
-          mag  = (mag + half) >>> n;
-          shift_rn64 = (v < 0) ? -mag : mag;
+          sum  = {1'b0, mag} + {1'b0, half};
+          mag  = 64'(sum >> n);
+          shift_rn64 = v[63] ? -$signed(mag) : $signed(mag);
       end
   endfunction
 

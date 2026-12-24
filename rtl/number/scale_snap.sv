@@ -62,56 +62,79 @@ module scale_snap
     localparam int signed  SH0   = (FMT == SCALE_UE6M2) ? 35 : 20;   // off - bias - M
     localparam int signed  G     = (FMT == SCALE_UE6M2) ? 4 : 5;     // floor(log2(6 * 2^M))
 
+    // Four-bit highest set bit inside one twelve-bit chunk (0..11), two LUT levels from bits.
+    function automatic logic [3:0] pos12(input logic [11:0] v);
+        logic [2:0]  nz;
+        logic [2:0]  bp1, bp0;
+        logic [3:0]  nib;
+        logic [1:0]  idx;
+        logic        sel1, sel0;
+        for (int j = 0; j < 3; j++) begin
+            nib = v[4*j +: 4];
+            nz[j]  = |nib;
+            bp1[j] = nib[3] | nib[2];
+            bp0[j] = nib[3] | (~nib[2] & nib[1]);
+        end
+        idx[1] = nz[2];
+        idx[0] = ~nz[2] & nz[1];
+        sel1 = nz[2] ? bp1[2] : (nz[1] ? bp1[1] : bp1[0]);
+        sel0 = nz[2] ? bp0[2] : (nz[1] ? bp0[1] : bp0[0]);
+        pos12 = {idx[1], idx[0], sel1, sel0};
+    endfunction
+
     // ================================================================== stage zero: input register
     // The encoder shares its amax input with an external source through a mux. Register the
     // input here so that mux and the octave tree sit in different clocks.
+    // The chunk position bits are also precomputed here (two LUT levels from amax), leaving
+    // only the four-chunk merge in stage one.
     logic [ACC_W-1:0]  r_amax0;
     logic signed [8:0] r_pe0;
     logic              r_up0, r_v0;
+    logic [3:0]        r_cpos [0:3];
+    logic [3:0]        r_cnz;
+    logic [11:0]       ch0, ch1, ch2, ch3;
+    logic [3:0]        cp0, cp1, cp2, cp3;
+    assign ch0 = amax[11:0];
+    assign ch1 = amax[23:12];
+    assign ch2 = amax[35:24];
+    assign ch3 = amax[47:36];
+    assign cp0 = pos12(ch0);
+    assign cp1 = pos12(ch1);
+    assign cp2 = pos12(ch2);
+    assign cp3 = pos12(ch3);
 
     always_ff @(posedge clk) begin
         r_amax0 <= amax;
         r_pe0   <= p_exp;
         r_up0   <= up;
         r_v0    <= in_valid;
+        r_cpos[0] <= cp0;
+        r_cpos[1] <= cp1;
+        r_cpos[2] <= cp2;
+        r_cpos[3] <= cp3;
+        r_cnz[0] <= |ch0;
+        r_cnz[1] <= |ch1;
+        r_cnz[2] <= |ch2;
+        r_cnz[3] <= |ch3;
     end
 
     // ================================================================== stage one: the octave of amax
-    // A balanced tree, not a chain. The chain over forty eight bits was fifteen levels deep on its own.
-    logic [2:0]  gor;                       // gor[i] is one when the sixteen bits of group i are not all zero
-    logic [2:0]  gsel;                      // the highest non zero group, named gsel because g3 is a rung below
-    logic [15:0] gwin;
-    logic [7:0]  w8;
-    logic [3:0]  w4;
-    logic [1:0]  w2;
-    logic [3:0]  o8, o4, o2, o1;            // four bits each, because eight does not fit in three
-
-    assign gor[0] = |r_amax0[15:0];
-    assign gor[1] = |r_amax0[31:16];
-    assign gor[2] = |r_amax0[47:32];
-
+    // Merge the four twelve-bit chunk positions.
+    logic [1:0]  ci;
+    logic [3:0]  cpos_sel;
+    logic [5:0]  cbase;
+    logic [5:0]  b;
+    assign ci[1] = r_cnz[3] | r_cnz[2];
+    assign ci[0] = r_cnz[3] | (~r_cnz[2] & r_cnz[1]);
     always_comb begin
-        if (gor[2])      begin gsel = 3'd2; gwin = r_amax0[47:32]; end
-        else if (gor[1]) begin gsel = 3'd1; gwin = r_amax0[31:16]; end
-        else             begin gsel = 3'd0; gwin = r_amax0[15:0];  end
+        case (ci)
+            2'd0: begin cpos_sel = r_cpos[0]; cbase = 6'd0;  end
+            2'd1: begin cpos_sel = r_cpos[1]; cbase = 6'd12; end
+            2'd2: begin cpos_sel = r_cpos[2]; cbase = 6'd24; end
+            default: begin cpos_sel = r_cpos[3]; cbase = 6'd36; end
+        endcase
     end
-
-    always_comb begin
-        if (|gwin[15:8]) begin w8 = gwin[15:8]; o8 = 4'd8; end
-        else             begin w8 = gwin[7:0];  o8 = 4'd0; end
-    end
-    always_comb begin
-        if (|w8[7:4]) begin w4 = w8[7:4]; o4 = 4'd4; end
-        else          begin w4 = w8[3:0]; o4 = 4'd0; end
-    end
-    always_comb begin
-        if (|w4[3:2]) begin w2 = w4[3:2]; o2 = 4'd2; end
-        else          begin w2 = w4[1:0]; o2 = 4'd0; end
-    end
-    assign o1 = w2[1] ? 4'd1 : 4'd0;
-
-    logic [5:0] b;
-    assign b = 6'((6'(gsel) << 4) + 6'(o8) + 6'(o4) + 6'(o2) + 6'(o1));   // 0 to 47
+    assign b = cbase + {2'b00, cpos_sel};
 
     // ---------------------------------------------------------------- the register after stage one
     logic        [ACC_W-1:0] r_amax;
@@ -119,7 +142,7 @@ module scale_snap
     logic signed [8:0]       r_pe, r_pe2;
     (* shreg_extract = "no" *) logic signed [8:0] r_pe3;
     logic                    r_up, r_v1;
-    logic                    r_z2;          // an all zero block, carried down the pipeline beside its own value
+    logic                    r_z1, r_z2;   // an all zero block, carried down the pipeline beside its own value
 
     always_ff @(posedge clk) begin
         r_amax <= r_amax0;
@@ -127,6 +150,7 @@ module scale_snap
         r_pe   <= r_pe0;
         r_up   <= r_up0;
         r_v1   <= r_v0;
+        r_z1   <= (r_amax0 == '0);
     end
 
     // ================================================================== stage two: the window with two room bits
@@ -163,7 +187,7 @@ module scale_snap
         m_pe <= r_pe;
         m_up <= r_up;
         m_v  <= r_v1;
-        m_z  <= (r_amax == '0);
+        m_z  <= r_z1;
     end
     always_ff @(posedge clk) begin
         r_fw   <= fw;
@@ -269,7 +293,7 @@ module scale_snap
     always_ff @(posedge clk) begin
         r_man   <= man_w;
         r_carry <= carry_w;
-        r_sh3   <= r_sh;
+        r_sh3   <= r_sh + (carry_w ? 7'sd1 : 7'sd0);
         r_pe3   <= r_pe2;
         r_v3    <= r_v2;
         r_z3    <= r_z2;
@@ -279,16 +303,31 @@ module scale_snap
     // The exponent sum and the final code arithmetic each have their own register. The old path
     // ran from r_pe3 through two adders, the clamp and the encoder input mux in one clock.
     logic signed [10:0] e;
-    assign e = 11'(r_sh3) - 11'(SH0) + 11'(r_pe3) + 11'(r_carry);
+    assign e = 11'(r_sh3) - 11'(SH0) + 11'(r_pe3);
+
+    localparam int unsigned E_MAX  = (254 >> M);
+    localparam int unsigned MAXMAN = (254 & (NCOD - 1));
+    localparam int unsigned ELOW   = 8 - M;
 
     logic signed [10:0] r_e;
     logic [2:0]         r_man4;
     logic               r_z4, r_v4;
+    logic               r_zero5, r_sat5;
+    logic               e_neg, e_hi_nz, e_hi_eqmax, man_over, sat_w, zero_w;
+    assign e_neg     = e[10];
+    assign e_hi_nz   = |e[9:ELOW];
+    assign e_hi_eqmax = !e_neg && !e_hi_nz && (&e[ELOW-1:0]);
+    assign man_over  = (r_man > 3'(MAXMAN));
+    assign zero_w    = r_z3 | e_neg;
+    assign sat_w     = !e_neg && (e_hi_nz | (e_hi_eqmax && man_over));
+
     always_ff @(posedge clk) begin
         r_e    <= e;
         r_man4 <= r_man;
         r_z4   <= r_z3;
         r_v4   <= r_v3;
+        r_zero5 <= zero_w;
+        r_sat5  <= sat_w;
     end
 
     logic        carry;
@@ -306,16 +345,14 @@ module scale_snap
     // sixteen steps up. Measured on the encoder bench, block 41: code 0x10 where the model says 0x00.
     // It matters because `layer_point` SKIPS blocks whose code is zero, so a dead block with a live code drags the
     // point of the whole layer with it.
-    // The mantissa fits exactly M bits (0..NCOD-1), so the low M bits of r_e << M are
-    // zero and the mantissa occupies them. The sum is an OR and needs no carry chain.
-    logic [14:0] raw;
-    assign raw = (r_z4 || r_e[10]) ? 15'd0
-                                   : ((15'(r_e) << M) | 15'(r_man4[M-1:0]));
+    logic [7:0] cand8;
+    assign cand8 = {r_e[ELOW-1:0], r_man4[M-1:0]};
 
     logic [7:0] code_w;
     always_comb begin
-        if (raw > 15'd254) code_w = 8'd254;
-        else               code_w = 8'(raw);
+        if (r_zero5)      code_w = 8'd0;
+        else if (r_sat5)  code_w = 8'd254;
+        else              code_w = cand8;
     end
 
     // ---------------------------------------------------------------- stage five: the code register

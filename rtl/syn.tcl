@@ -41,6 +41,37 @@ foreach _d {package number datapath encoder engine memory stream registers top} 
   }
 }
 read_verilog -sv $_src
+# THE CLOCK CONSTRAINT MUST BE LOADED BEFORE `synth_design`, because Vivado synthesis is timing-driven
+# only when it sees the clock during synthesis. A constraint created after `synth_design` only changes
+# the report and leaves the netlist unoptimized. An XDC file does not support `if`, so this script
+# finds the top module port list and writes the one constraint that matches the block.
+set _has_clk 0
+foreach _f $_src {
+  set _fh3 [open $_f r]
+  set _txt [read $_fh3]
+  close $_fh3
+  set _pos [regexp -indices -inline "module\\s+${TOP}\\M" $_txt]
+  if {[llength $_pos] > 0} {
+    set _rest [string range $_txt [lindex [lindex $_pos 0] 1] end]
+    set _semi [string first ");" $_rest]
+    if {$_semi >= 0} {
+      set _hdr [string range $_rest 0 [expr {$_semi + 1}]]
+    } else {
+      set _hdr $_rest
+    }
+    if {[regexp {\mclk\M} $_hdr]} { set _has_clk 1 }
+    break
+  }
+}
+set _xdc [file normalize "$OUT/timing_$TOP$TAG.xdc"]
+set _fh [open $_xdc w]
+if {$_has_clk} {
+  puts $_fh {create_clock -period 4.000 -name clk [get_ports clk]}
+} else {
+  puts $_fh {set_max_delay 4.000 -from [all_inputs] -to [all_outputs]}
+}
+close $_fh
+read_xdc $_xdc
 # THE PARAMETERS GO IN ON `synth_design`, because a parameter decides which logic is built at all. `chparam` is a
 # Vitis HLS command and Vivado answers `invalid command name "chparam"`, so the pairs become the `-generic` list.
 set _gen {}
@@ -56,24 +87,23 @@ puts "SYN GENERICS $TOP $_gen"
 set _dir {}
 if {$DIRECTIVE ne ""} { set _dir [list -directive $DIRECTIVE]; puts "SYN DIRECTIVE $DIRECTIVE" }
 if {[llength $_gen] > 0} {
-  synth_design -top $TOP -part $PART -mode out_of_context -flatten_hierarchy full -max_dsp 0 -generic $_gen {*}$_dir
+  synth_design -top $TOP -part $PART -mode out_of_context -flatten_hierarchy full -max_dsp 0 -global_retiming off -generic $_gen {*}$_dir
 } else {
-  synth_design -top $TOP -part $PART -mode out_of_context -flatten_hierarchy full -max_dsp 0 {*}$_dir
+  synth_design -top $TOP -part $PART -mode out_of_context -flatten_hierarchy full -max_dsp 0 -global_retiming off {*}$_dir
 }
-# A block with no clock has no clock port. Create one only if the port exists.
-set clk_port [get_ports -quiet clk]
-if {[llength $clk_port] > 0} {
-  create_clock -period 8.000 -name clk $clk_port
+# The clock or input-to-output constraint is already loaded before synthesis. Print the clocks so
+# the log shows that the timing-driven synthesis run saw them.
+set _clks [get_clocks -quiet]
+if {[llength $_clks] > 0} {
+  puts "SYN CLOCKS $TOP $_clks"
 } else {
-  # One combinatorial path from every input to every output, held to the 8 ns of the 125 MHz target.
-  set_max_delay 8.000 -from [all_inputs] -to [all_outputs]
-  puts "SYN NOTE $TOP has no clock port, so no clock constraint was applied"
+  puts "SYN NOTE $TOP has no clock port, so only the input-to-output constraint was used"
 }
 report_utilization -file $OUT/util_$TOP$TAG.rpt
 report_utilization -hierarchical -file $OUT/hier_$TOP$TAG.rpt
 report_timing_summary -file $OUT/timing_$TOP$TAG.rpt -delay_type max
 # ALL FAILING ENDPOINTS, ONE PATH EACH, so the next worst path is named without a second run.
-report_timing -delay_type max -slack_lesser_than 0.0 -max_paths 40 -nworst 1 -file $OUT/fail_$TOP$TAG.rpt
+report_timing -delay_type max -slack_lesser_than 0.0 -max_paths 500 -nworst 1 -file $OUT/fail_$TOP$TAG.rpt
 # THE COUNTS COME FROM VIVADO'S OWN UTILIZATION REPORT, not from counting primitives. Counting LUT
 # primitives over-counts any block that contains a carry chain, because the sum logic of a CARRY4 is counted
 # twice. Measured on acc48: the primitive count said 146 and this report says 98. The report is the truth.
@@ -102,11 +132,12 @@ puts $fh "dsp  $dsp"
 puts $fh "bram $bram"
 close $fh
 # A block with no clock still has a path. Ask for it as one combinatorial path from every input to every
-# output, constrained to the 8 ns of the 125 MHz target, then print the delay and the logic levels.
+# output, constrained to the 4 ns of the 250 MHz target, then print the delay and the logic levels.
 set _p [get_timing_paths -delay_type max -max_paths 1]
 if {[llength $_p] > 0} {
     puts "SYN PATH $TOP [format %.3f [get_property DATAPATH_DELAY $_p]] ns levels [get_property LOGIC_LEVELS $_p]"
 }
 
+write_checkpoint -force $OUT/$TOP$TAG.dcp
 puts "SYN AREA $TOP$TAG lut $lut ff $ff dsp $dsp bram $bram"
 puts "SYN DONE $TOP$TAG"
