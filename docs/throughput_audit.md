@@ -156,6 +156,38 @@ The two write channels remove the single-write-port floor: each channel accepts 
 Port direction plan for zero idle clocks: each PS HP port carries independent read and write channels. HP2 carries record write 0 on AW/W/B and record read 0 on AR/R at the same time. HP3 carries record write 1 on AW/W/B and a weight read or record read 1 on AR/R. HP0 and HP1 carry weight reads, and `stream_rd_arb2` lets a record read share one of those read channels with zero R bubbles at the handoff. The scheduler must start the next queued stream on the port on the clock after the last beat of the current stream; a clock is wasted when a descriptor is queued with available data and the port moves no beat.
 
 
+## Streaming optimizer out-of-context synthesis (`strm26`, 2026-12-24)
+
+`opt_stream` (N8 = 2, PHW = 3, weight and bias) closes the 4.000 ns OOC probe at
+**52,972 LUT, 106,307 FF, 13 RAMB36 + 12 RAMB18 (25 blocks, 19 tiles), 0 DSP**. The worst path is **3.958 ns / 5 levels**,
+with **0 failing endpoints** out of 133,643 and **+0.035 ns WNS** (TNS 0.000). The fixed
+latency is **363 clocks** for both instances, and the rate bench passes **10,000 weight beats
+and 10,000 bias beats** with 0 gaps and 0 stalls. LUT is 228 under the 53,200 limit and FF
+is 93 under the 106,400 limit.
+
+`strm21` repeated `strm20` after the shared `exp2_neg_pipe` octave-limit decision moved to a
+register. The `strm20` timing closure is the result of twenty rounds: the multiplier was
+rebuilt as a nibble-limb pipeline with kept operand copy registers, the 55-state
+`opt_compact` controller was removed, every long arithmetic stage was split into a fixed
+register stage, and the reduction path uses streaming `opt_blk_core` reductions.
+
+The differential bench then found a real bug in the final clamp: `p_fr6` indexed one bit of
+the block `cap` scalar (`x.cap[i]`) instead of comparing against the full scalar. `strm22`
+fixed the compare and failed timing by 0.195 ns on `p1r.cap` (5 endpoints). `strm23` moved the
+`cap` pre-computation into the existing `p1rr` register stage and narrowed `Lq` to the 11 low
+bits actually used by the final `ve_o` output; timing returned to 3.958 ns / +0.035 ns with
+106,308 FF, but LUT was 53,397. `strm24` narrowed `cap` to 12 bits and `Lq` to 11 bits
+(53,334 LUT, 106,059 FF). `strm25` tested narrowing `ec_m`, `s1w`, `q`, `fl` and `L`; it saved
+only 22 LUT and moved five failing endpoints onto the `fr1`/`fr2` shift path, so that round
+was reverted. `strm26` replaced the 455-bit × 24-clock `a0c_d16` shift-register delay line
+(910 SRL LUTs) with a block-RAM delay line at the same 24-clock latency, giving
+**52,972 LUT** and **106,307 FF** while keeping 3.958 ns / 5 levels / +0.035 ns WNS.
+
+The final exactness evidence is `tb_opt_stream` (24 rows / 2,882 checks),
+`tb_opt_stream_diff` (20 Python-generated rows, 7 hot, 7 clip, 1 injection, 4,260 checks
+against both `opt_compact` and the fixture), and `tb_rate_opt_stream` (10,000 weight and
+10,000 bias beats checked against the fixture with 0 gaps, 0 stalls and 363-clock latency).
+
 ## Streaming masked softmax out-of-context synthesis (`smstr7`, 2026-12-24)
 
 `softmax_row_stream` closes the 4.000 ns OOC probe at **26,851 LUT, 32,547 FF, 24 BRAM, 0 DSP**.

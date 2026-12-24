@@ -1,10 +1,12 @@
 `timescale 1ns/1ps
 
-// tb_rate_opt_stream: continuous beat-rate check of the streaming optimizer.
-// One beat per clock, eight elements per beat, two beats per 16-element block.
-// Both the weight (MW=16, BIAS=0) and bias (MW=40, BIAS=1) instances run at
-// the same time. The bench checks output beat count, fixed output order,
-// zero gaps and a stable store result.
+// tb_rate_opt_stream: continuous beat-rate and value check of the streaming optimizer.
+// One beat per clock, two elements per beat, eight beats per 16-element block.
+// Both the weight (MW=16, BIAS=0) and bias (MW=40, BIAS=1) instances run at the same time.
+// The input is the 24-row optimizer fixture repeated continuously, so every output beat is
+// checked against the fixture while the port stays at one beat per clock.
+// For BIAS=0 (weight) ws_o/wc_o are the store encoder scale and codes.
+// For BIAS=1 (bias) ws_o/wc_o echo the input scale and codes.
 
 module tb_rate_opt_stream
   import fpg4_pkg::*;
@@ -20,6 +22,8 @@ module tb_rate_opt_stream
     localparam int WW = 8;
     localparam int AW = 48;
     localparam int N  = 10000;
+    localparam int B  = 16;
+    localparam int MAXR = 64;
 
     logic clk = 1'b0;
     always #2 clk = ~clk;
@@ -94,6 +98,25 @@ module tb_rate_opt_stream
         .wc_o(b_wc_o), .dw_o(b_dw_o), .err_o(b_err_o),
         .hot_o(b_hot_o), .clip_o(b_clip_o), .inj_o(b_inj_o), .enc_clip_o(b_eclip_o));
 
+    // Fixture rows, same format as tb_opt_stream.
+    int r_isb [0:MAXR-1], r_P [0:MAXR-1], r_eg [0:MAXR-1], r_ct [0:MAXR-1];
+    int r_at [0:MAXR-1], r_me [0:MAXR-1], r_ws [0:MAXR-1];
+    int r_me_o [0:MAXR-1], r_ws_o [0:MAXR-1];
+    longint r_mm [0:MAXR-1][0:B-1];
+    longint r_vm [0:MAXR-1][0:B-1];
+    longint r_ve [0:MAXR-1][0:B-1];
+    longint r_g  [0:MAXR-1][0:B-1];
+    longint r_wc [0:MAXR-1][0:B-1];
+    longint r_mm_o [0:MAXR-1][0:B-1];
+    longint r_vm_o [0:MAXR-1][0:B-1];
+    longint r_ve_o [0:MAXR-1][0:B-1];
+    longint r_wc_o [0:MAXR-1][0:B-1];
+    longint r_dw [0:MAXR-1][0:B-1];
+    longint r_err [0:MAXR-1][0:B-1];
+    int w_row_idx [0:MAXR-1];
+    int b_row_idx [0:MAXR-1];
+    int nw = 0, nb = 0;
+
     int checks = 0, fails = 0;
     task automatic chk(input logic c, input string msg);
         checks++;
@@ -109,43 +132,125 @@ module tb_rate_opt_stream
     int w_beats = 0, b_beats = 0;
     int w_first = -1, w_last = -1, b_first = -1, b_last = -1;
     int w_val_err = 0, b_val_err = 0;
+    int w_cnt_err = 0, b_cnt_err = 0;
     int w_ph_err = 0, b_ph_err = 0;
+    int w_clips = 0, b_clips = 0;
+
+    task automatic w_bad(input string what, input longint got, input longint want);
+        w_val_err++;
+        if (w_val_err <= 8) $display("FAIL: weight beat %0d %s got %0d want %0d",
+                                     w_beats, what, got, want);
+    endtask
+    task automatic b_bad(input string what, input longint got, input longint want);
+        b_val_err++;
+        if (b_val_err <= 8) $display("FAIL: bias beat %0d %s got %0d want %0d",
+                                     b_beats, what, got, want);
+    endtask
 
     always @(posedge clk) begin : p_w_rate
+        int r, h, base, l;
+        longint v;
         if (!clr && w_out_valid) begin
             if (w_beats == 0) w_first <= cyc;
             w_last <= cyc;
             if (w_out_ph !== PHW'(w_beats & (NB - 1))) w_ph_err <= w_ph_err + 1;
+            r = w_row_idx[(w_beats / NB) % nw];
+            h = w_beats % NB;
+            base = h * N8;
+            if (longint'(w_me_o) !== longint'(r_me_o[r]))
+                w_bad("me", longint'(w_me_o), longint'(r_me_o[r]));
+            if (longint'(w_ws_o) !== longint'(r_ws_o[r]))
+                w_bad("ws", longint'(w_ws_o), longint'(r_ws_o[r]));
+            if (w_hot_o !== 0 || w_clip_o !== 0 || w_inj_o !== 0)
+                w_cnt_err <= w_cnt_err + 1;
+            if (h == 0) w_clips <= w_clips + int'(w_eclip_o);
+            for (l = 0; l < N8; l++) begin
+                v = longint'(w_mm_o[l]);
+                if (v !== r_mm_o[r][base+l]) w_bad("mm", v, r_mm_o[r][base+l]);
+                v = longint'(w_vm_o[l]);
+                if (v !== r_vm_o[r][base+l]) w_bad("vm", v, r_vm_o[r][base+l]);
+                v = longint'(w_ve_o[l]);
+                if (v !== r_ve_o[r][base+l]) w_bad("ve", v, r_ve_o[r][base+l]);
+                v = longint'(w_wc_o[l]);
+                if (v !== r_wc_o[r][base+l]) w_bad("wc", v, r_wc_o[r][base+l]);
+                v = longint'(w_dw_o[l]);
+                if (v !== r_dw[r][base+l]) w_bad("dw", v, r_dw[r][base+l]);
+                v = longint'(w_err_o[l]);
+                if (v !== r_err[r][base+l]) w_bad("err", v, r_err[r][base+l]);
+            end
             w_beats <= w_beats + 1;
         end
     end
 
     always @(posedge clk) begin : p_b_rate
+        int r, h, base, l;
+        longint v;
         if (!clr && b_out_valid) begin
             if (b_beats == 0) b_first <= cyc;
             b_last <= cyc;
             if (b_out_ph !== PHW'(b_beats & (NB - 1))) b_ph_err <= b_ph_err + 1;
+            r = b_row_idx[(b_beats / NB) % nb];
+            h = b_beats % NB;
+            base = h * N8;
+            if (longint'(b_me_o) !== longint'(r_me_o[r]))
+                b_bad("me", longint'(b_me_o), longint'(r_me_o[r]));
+            if (longint'(b_ws_o) !== longint'(r_ws_o[r]))
+                b_bad("ws", longint'(b_ws_o), longint'(r_ws_o[r]));
+            if (b_hot_o !== 0 || b_clip_o !== 0 || b_inj_o !== 0)
+                b_cnt_err <= b_cnt_err + 1;
+            if (h == 0) b_clips <= b_clips + int'(b_eclip_o);
+            for (l = 0; l < N8; l++) begin
+                v = longint'(b_mm_o[l]);
+                if (v !== r_mm_o[r][base+l]) b_bad("mm", v, r_mm_o[r][base+l]);
+                v = longint'(b_vm_o[l]);
+                if (v !== r_vm_o[r][base+l]) b_bad("vm", v, r_vm_o[r][base+l]);
+                v = longint'(b_ve_o[l]);
+                if (v !== r_ve_o[r][base+l]) b_bad("ve", v, r_ve_o[r][base+l]);
+                v = longint'(b_wc_o[l]);
+                if (v !== r_wc_o[r][base+l]) b_bad("wc", v, r_wc_o[r][base+l]);
+                v = longint'(b_dw_o[l]);
+                if (v !== r_dw[r][base+l]) b_bad("dw", v, r_dw[r][base+l]);
+            end
             b_beats <= b_beats + 1;
         end
     end
 
     initial begin : p_main
+        int fd, k, nrow, r, l;
         int sent;
         int span_w, span_b, gaps_w, gaps_b;
         real bw_w, bw_b, bpc_w, bpc_b, gbps_w, gbps_b;
 
-        for (int l = 0; l < N8; l++) begin
-            w_mm[l]   = 16'sd0;
-            w_vm_i[l] = 40'h8000000000;
-            w_ve_i[l] = -11'sd40;
-            w_g[l]    = 48'sd0;
-            w_wc[l]   = 4'd2;
-            b_mm[l]   = 40'sd0;
-            b_vm_i[l] = 40'h8000000000;
-            b_ve_i[l] = -11'sd40;
-            b_g[l]    = 48'sd0;
-            b_wc[l]   = 4'd2;
+        fd = $fopen("tb/vec_optim_loop.txt", "r");
+        if (fd == 0) begin
+            $display("FAIL: cannot open tb/vec_optim_loop.txt");
+            $fatal;
         end
+        k = $fscanf(fd, "%d\n", nrow);
+        for (r = 0; r < nrow; r++) begin
+            int isb, Pv, egv, ctv, atv, mev, wsv, me_o, ws_o;
+            k = $fscanf(fd, "%d %d %d %d %d %d\n", isb, Pv, egv, ctv, atv, mev);
+            k = $fscanf(fd, "%d\n", wsv);
+            r_isb[r] = isb; r_P[r] = Pv; r_eg[r] = egv; r_ct[r] = ctv; r_at[r] = atv;
+            r_me[r] = mev; r_ws[r] = wsv;
+            for (l = 0; l < B; l++) k = $fscanf(fd, "%h", r_mm[r][l]);
+            for (l = 0; l < B; l++) k = $fscanf(fd, "%h", r_vm[r][l]);
+            for (l = 0; l < B; l++) k = $fscanf(fd, "%h", r_ve[r][l]);
+            for (l = 0; l < B; l++) k = $fscanf(fd, "%h", r_g[r][l]);
+            for (l = 0; l < B; l++) k = $fscanf(fd, "%h", r_wc[r][l]);
+            k = $fscanf(fd, "%d\n", me_o);
+            k = $fscanf(fd, "%d\n", ws_o);
+            r_me_o[r] = me_o; r_ws_o[r] = ws_o;
+            for (l = 0; l < B; l++) k = $fscanf(fd, "%h", r_mm_o[r][l]);
+            for (l = 0; l < B; l++) k = $fscanf(fd, "%h", r_vm_o[r][l]);
+            for (l = 0; l < B; l++) k = $fscanf(fd, "%h", r_ve_o[r][l]);
+            for (l = 0; l < B; l++) k = $fscanf(fd, "%h", r_wc_o[r][l]);
+            for (l = 0; l < B; l++) k = $fscanf(fd, "%h", r_dw[r][l]);
+            for (l = 0; l < B; l++) k = $fscanf(fd, "%h", r_err[r][l]);
+            if (isb == 1) begin b_row_idx[nb] = r; nb++; end
+            else begin w_row_idx[nw] = r; nw++; end
+        end
+        $fclose(fd);
 
         repeat (3) @(posedge clk);
         @(negedge clk);
@@ -154,10 +259,41 @@ module tb_rate_opt_stream
 
         sent = 0;
         while (sent < N) begin
+            int rw, rb, hw, hb, bw, bb;
+            rw = w_row_idx[(sent / NB) % nw];
+            rb = b_row_idx[(sent / NB) % nb];
+            hw = sent % NB;
+            hb = sent % NB;
+            bw = hw * N8;
+            bb = hb * N8;
+            w_P  = PW'(r_P[rw]);
+            w_pg = PW'(r_eg[rw] + 68);
+            w_ct = AW'(r_ct[rw]);
+            w_at = AW'(r_at[rw]);
+            w_me = EW'(r_me[rw]);
+            w_ws = WW'(r_ws[rw]);
+            b_P  = PW'(r_P[rb]);
+            b_pg = PW'(r_eg[rb] + 68);
+            b_ct = AW'(r_ct[rb]);
+            b_at = AW'(r_at[rb]);
+            b_me = EW'(r_me[rb]);
+            b_ws = WW'(r_ws[rb]);
+            for (l = 0; l < N8; l++) begin
+                w_mm[l]   = 16'(r_mm[rw][bw+l]);
+                w_vm_i[l] = VW'(r_vm[rw][bw+l]);
+                w_ve_i[l] = EW'(r_ve[rw][bw+l]);
+                w_g[l]    = GW'(r_g[rw][bw+l]);
+                w_wc[l]   = 4'(r_wc[rw][bw+l]);
+                b_mm[l]   = 40'(r_mm[rb][bb+l]);
+                b_vm_i[l] = VW'(r_vm[rb][bb+l]);
+                b_ve_i[l] = EW'(r_ve[rb][bb+l]);
+                b_g[l]    = GW'(r_g[rb][bb+l]);
+                b_wc[l]   = 4'(r_wc[rb][bb+l]);
+            end
             w_in_valid = 1'b1;
             b_in_valid = 1'b1;
-            w_in_ph = PHW'(sent & (NB - 1));
-            b_in_ph = PHW'(sent & (NB - 1));
+            w_in_ph = PHW'(hw);
+            b_in_ph = PHW'(hb);
             @(negedge clk);
             sent++;
         end
@@ -178,6 +314,10 @@ module tb_rate_opt_stream
         chk(b_beats == N, $sformatf("bias output beats %0d want %0d", b_beats, N));
         chk(w_ph_err == 0, $sformatf("weight phase errors %0d", w_ph_err));
         chk(b_ph_err == 0, $sformatf("bias phase errors %0d", b_ph_err));
+        chk(w_val_err == 0, $sformatf("weight value errors %0d (ws, wc, outputs)", w_val_err));
+        chk(b_val_err == 0, $sformatf("bias value errors %0d (ws, wc, outputs)", b_val_err));
+        chk(w_cnt_err == 0, $sformatf("weight hot/clip/inj counter errors %0d", w_cnt_err));
+        chk(b_cnt_err == 0, $sformatf("bias hot/clip/inj counter errors %0d", b_cnt_err));
 
         span_w = w_last - w_first + 1;
         span_b = b_last - b_first + 1;
@@ -204,7 +344,8 @@ module tb_rate_opt_stream
                  N8, w_first - 5, b_first - 5);
 
         if (fails == 0)
-            $display(" PASS: rate_opt_stream %0d checks, weight %0d beats, bias %0d beats", checks, w_beats, b_beats);
+            $display(" PASS: rate_opt_stream %0d checks, weight %0d beats, bias %0d beats, clips %0d",
+                     checks, w_beats, b_beats, w_clips + b_clips);
         else
             $display("FAIL: rate_opt_stream %0d failures of %0d checks", fails, checks);
         $finish;

@@ -1,5 +1,31 @@
 `timescale 1ns/1ps
 
+// Block-RAM fixed delay line. Latency L clocks, one transfer per clock.
+// The block RAM read address points L-1 samples behind the write pointer.
+// The block-RAM output register adds the final clock.
+module opt_dly_bram #(
+    parameter int unsigned W = 1,
+    parameter int unsigned L = 3
+)(
+    input  logic         clk,
+    input  logic         clr,
+    input  logic [W-1:0] din,
+    output logic [W-1:0] dout
+);
+    localparam int unsigned AW = 10;
+    localparam logic [AW-1:0] OFF = AW'(L - 1);
+    (* ram_style = "block" *) logic [W-1:0] mem [0:(1<<AW)-1];
+    logic [AW-1:0] wptr;
+    always_ff @(posedge clk) begin
+        if (clr) wptr <= '0;
+        else     wptr <= wptr + 1'b1;
+    end
+    always_ff @(posedge clk) begin
+        mem[wptr] <= din;
+        dout <= mem[wptr - OFF];
+    end
+endmodule
+
 // opt_stream: streaming, fixed-latency optimizer chain.
 // Two elements per beat, eight beats per sixteen-element block.
 // Every arithmetic stage is pipelined. The block is feed-forward with no stall.
@@ -1953,7 +1979,7 @@ module opt_stream
         logic [N8-1:0][3:0]          wc;
         logic [7:0]                  ws;
         logic signed [27:0]          ct2;
-        logic signed [16:0]          cap;
+        logic signed [11:0]          cap;
         logic [N8-1:0]               live, hot;
         logic [N8-1:0]               vm_nz, vehot;
     } s3_t;
@@ -1967,7 +1993,7 @@ module opt_stream
         logic [7:0]                  ws;
         logic [N8-1:0][39:0]         vm;
         logic [N8-1:0][10:0]         ve;
-        logic signed [16:0]          cap;
+        logic signed [11:0]          cap;
         logic signed [27:0]          ct2;
         logic [N8-1:0][63:0]         m1x, m2x;
         logic signed [N8-1:0][8:0]   sh1, sh2;
@@ -1983,7 +2009,7 @@ module opt_stream
         logic [7:0]                  ws;
         logic [N8-1:0][39:0]         vm;
         logic [N8-1:0][10:0]         ve;
-        logic signed [16:0]          cap;
+        logic signed [11:0]          cap;
         logic signed [27:0]          ct2;
         logic signed [N8-1:0][63:0]  m1x, m2x;
         logic signed [N8-1:0][13:0]  d1, d2;
@@ -2001,7 +2027,7 @@ module opt_stream
         logic signed [47:0]          at;
         logic [N8-1:0][3:0]          wc;
         logic [7:0]                  ws;
-        logic signed [16:0]          cap;
+        logic signed [11:0]          cap;
         logic [N8-1:0][63:0]         comb;
         logic [N8-1:0]               live;
         logic [N8-1:0][7:0]          e2;
@@ -2021,7 +2047,7 @@ module opt_stream
         logic signed [47:0]          at;
         logic [N8-1:0][3:0]          wc;
         logic [7:0]                  ws;
-        logic signed [16:0]          cap;
+        logic signed [11:0]          cap;
         logic [N8-1:0][63:0]         dw;
         logic [4:0]                  hot_cnt;
         logic [5:0]                  clip_cnt;
@@ -2040,7 +2066,7 @@ module opt_stream
         logic signed [47:0]          at;
         logic [N8-1:0][3:0]          wc;
         logic [7:0]                  ws;
-        logic signed [16:0]          cap;
+        logic signed [11:0]          cap;
         logic [4:0]                  hot_cnt;
         logic [5:0]                  clip_cnt;
     } a2c_t;
@@ -2062,7 +2088,7 @@ module opt_stream
         logic signed [47:0]          at;
         logic [N8-1:0][3:0]          wcn;
         logic [7:0]                  wsn;
-        logic signed [16:0]          cap;
+        logic signed [11:0]          cap;
         logic [N8-1:0][63:0]         dw;
         logic [N8-1:0][63:0]         err;
         logic [4:0]                  hot_cnt;
@@ -2080,7 +2106,7 @@ module opt_stream
         logic [N8-1:0][10:0]         ve;
         logic [N8-1:0][3:0]          wcn;
         logic [7:0]                  wsn;
-        logic signed [16:0]          cap;
+        logic signed [11:0]          cap;
         logic [N8-1:0][63:0]         dw;
         logic [N8-1:0][63:0]         err;
         logic [4:0]                  hot_cnt;
@@ -2100,7 +2126,7 @@ module opt_stream
         logic [N8-1:0][10:0]         ve;
         logic [N8-1:0][3:0]          wcn;
         logic [7:0]                  wsn;
-        logic signed [16:0]          cap;
+        logic signed [11:0]          cap;
         logic [N8-1:0][63:0]         dw;
         logic [N8-1:0][63:0]         err;
         logic [4:0]                  hot_cnt;
@@ -2117,7 +2143,7 @@ module opt_stream
         logic [N8-1:0][10:0]         ve;
         logic [N8-1:0][3:0]          wcn;
         logic [7:0]                  wsn;
-        logic signed [16:0]          cap;
+        logic signed [11:0]          cap;
         logic [N8-1:0][63:0]         dw;
         logic [N8-1:0][63:0]         err;
         logic [4:0]                  hot_cnt;
@@ -2173,7 +2199,7 @@ module opt_stream
     typedef struct packed {
         logic signed [12:0]          top_minus;
         logic                        top_isneg;
-        logic signed [16:0]          cap;
+        logic signed [11:0]          cap;
     } p1r_t;
 
     p1a_t p1a;
@@ -2318,30 +2344,26 @@ module opt_stream
     // Capture the block-core reduction outputs first so the arithmetic only meets a plain flop.
     typedef struct packed {
         logic signed [12:0] top_red;
-        logic signed [11:0] fl_red;
+        logic signed [11:0] cap;
     } p1rr_t;
     p1rr_t p1rr;
     always_ff @(posedge clk) begin : p_p1rr
+        logic [11:0] flr;
         if (clr) p1rr <= '0;
         else begin
+            flr = p1_fl_red;
             p1rr.top_red <= $signed(p1_top_red);
-            p1rr.fl_red  <= $signed(p1_fl_red);
+            p1rr.cap     <= 12'sd62 + $signed({flr[11:1], 1'b0});
         end
     end
     p1r_t p1r;
     always_ff @(posedge clk) begin : p_p1r
-        logic signed [15:0] twoe16;
         if (clr) begin
             p1r <= '0;
         end else begin
             p1r.top_minus <= $signed(p1rr.top_red) - 13'sd60;
             p1r.top_isneg <= ($signed(p1rr.top_red) == NEG13);
-            if ($signed(p1rr.fl_red) == 12'sd2047) begin
-                p1r.cap <= 17'sd32767;
-            end else begin
-                twoe16 = -$signed({{4{p1rr.fl_red[11]}}, p1rr.fl_red[11:1], 1'b0});
-                p1r.cap <= 17'sd62 - $signed({{1{twoe16[15]}}, twoe16});
-            end
+            p1r.cap <= p1rr.cap;
         end
     end
 
@@ -2598,7 +2620,7 @@ module opt_stream
         logic signed [47:0]          at;
         logic [N8-1:0][3:0]          wc;
         logic [7:0]                  ws;
-        logic signed [16:0]          cap;
+        logic signed [11:0]          cap;
         logic signed [27:0]          ct2;
         logic [N8-1:0]               live;
         logic [N8-1:0]               hot_lane;
@@ -2617,7 +2639,7 @@ module opt_stream
         logic signed [47:0]          at;
         logic [N8-1:0][3:0]          wc;
         logic [7:0]                  ws;
-        logic signed [16:0]          cap;
+        logic signed [11:0]          cap;
         logic signed [27:0]          ct2;
         logic [N8-1:0]               live;
         logic [N8-1:0]               hot_lane;
@@ -2639,7 +2661,7 @@ module opt_stream
         logic signed [47:0]          at;
         logic [N8-1:0][3:0]          wc;
         logic [7:0]                  ws;
-        logic signed [16:0]          cap;
+        logic signed [11:0]          cap;
         logic signed [27:0]          ct2;
         logic [N8-1:0]               live;
         logic [N8-1:0]               hot_lane;
@@ -2660,7 +2682,7 @@ module opt_stream
         logic signed [47:0]          at;
         logic [N8-1:0][3:0]          wc;
         logic [7:0]                  ws;
-        logic signed [16:0]          cap;
+        logic signed [11:0]          cap;
         logic signed [27:0]          ct2;
         logic [N8-1:0]               live;
         logic [N8-1:0]               hot_lane;
@@ -2682,7 +2704,7 @@ module opt_stream
         logic signed [47:0]          at;
         logic [N8-1:0][3:0]          wc;
         logic [7:0]                  ws;
-        logic signed [16:0]          cap;
+        logic signed [11:0]          cap;
         logic signed [27:0]          ct2;
         logic [N8-1:0]               live;
         logic [N8-1:0]               hot_lane;
@@ -2704,7 +2726,7 @@ module opt_stream
         logic signed [47:0]          at;
         logic [N8-1:0][3:0]          wc;
         logic [7:0]                  ws;
-        logic signed [16:0]          cap;
+        logic signed [11:0]          cap;
         logic [N8-1:0]               live;
         logic [N8-1:0]               hot_lane;
         logic [N8-1:0]               clip_lane;
@@ -2915,7 +2937,7 @@ module opt_stream
         logic signed [47:0]          at;
         logic [N8-1:0][3:0]          wc;
         logic [7:0]                  ws;
-        logic signed [16:0]          cap;
+        logic signed [11:0]          cap;
         logic signed [27:0]          ct2;
         logic [N8-1:0]               live;
         logic [N8-1:0]               hot_lane;
@@ -2976,7 +2998,7 @@ module opt_stream
         logic signed [47:0]          at;
         logic [N8-1:0][3:0]          wc;
         logic [7:0]                  ws;
-        logic signed [16:0]          cap;
+        logic signed [11:0]          cap;
         logic signed [27:0]          ct2;
         logic [N8-1:0]               live;
         logic [N8-1:0]               hot_lane;
@@ -3097,7 +3119,7 @@ module opt_stream
     end
     opt_dly #(.W(28), .L(L_MUL)) u_dly_a0c8 (.clk(clk), .din(a0c_ctx.ct2), .dout(a0c_ct2_d8));
     opt_vld_dly #(.L(L_MUL)) u_vd_a0c8 (.clk(clk), .clr(clr), .din(a0c_v), .dout(a0c_v8));
-    opt_dly #(.W($bits(a0cd_t)), .L(2*L_MUL)) u_dly_a0c16 (.clk(clk), .din(a0c_din), .dout(a0c_d16));
+    opt_dly_bram #(.W($bits(a0cd_t)), .L(2*L_MUL)) u_dly_a0c16 (.clk(clk), .clr(clr), .din(a0c_din), .dout(a0c_d16));
     opt_vld_dly #(.L(2*L_MUL)) u_vd_a0c16 (.clk(clk), .clr(clr), .din(a0c_v), .dout(a0c_v16));
 
     logic signed [63:0] a0_comb [N8];
@@ -3216,7 +3238,7 @@ module opt_stream
         logic signed [47:0]          at;
         logic [N8-1:0][3:0]          wc;
         logic [7:0]                  ws;
-        logic signed [16:0]          cap;
+        logic signed [11:0]          cap;
         logic [4:0]                  hot_cnt;
         logic [5:0]                  clip_cnt;
         logic [N8-1:0]               live;
@@ -3237,7 +3259,7 @@ module opt_stream
         logic signed [47:0]          at;
         logic [N8-1:0][3:0]          wc;
         logic [7:0]                  ws;
-        logic signed [16:0]          cap;
+        logic signed [11:0]          cap;
         logic [4:0]                  hot_cnt;
         logic [5:0]                  clip_cnt;
         logic [N8-1:0]               live;
@@ -3340,7 +3362,7 @@ module opt_stream
         logic signed [47:0]          at;
         logic [N8-1:0][3:0]          wc;
         logic [7:0]                  ws;
-        logic signed [16:0]          cap;
+        logic signed [11:0]          cap;
         logic [4:0]                  hot_cnt;
         logic [5:0]                  clip_cnt;
     } a1c_t;
@@ -3457,7 +3479,7 @@ module opt_stream
         logic signed [47:0]          at;
         logic [N8-1:0][3:0]          wc;
         logic [7:0]                  ws;
-        logic signed [16:0]          cap;
+        logic signed [11:0]          cap;
         logic [4:0]                  hot_cnt;
         logic [5:0]                  clip_cnt;
         logic [N8-1:0][63:0]         dw;
@@ -3721,7 +3743,7 @@ module opt_stream
         logic [N8-1:0][10:0]         sqe;
         logic [7:0]                  P;
         logic signed [47:0]          at;
-        logic signed [16:0]          cap;
+        logic signed [11:0]          cap;
         logic [4:0]                  hot_cnt;
         logic [5:0]                  clip_cnt;
         logic [N8-1:0][3:0]          wcn;
@@ -3916,7 +3938,7 @@ module opt_stream
         logic signed [47:0]          at;
         logic [N8-1:0][3:0]          wcn;
         logic [7:0]                  wsn;
-        logic signed [16:0]          cap;
+        logic signed [11:0]          cap;
         logic [N8-1:0][63:0]         dw, err;
         logic [4:0]                  hot_cnt;
         logic [5:0]                  clip_cnt;
@@ -3946,7 +3968,7 @@ module opt_stream
         logic signed [47:0]          at;
         logic [N8-1:0][3:0]          wcn;
         logic [7:0]                  wsn;
-        logic signed [16:0]          cap;
+        logic signed [11:0]          cap;
         logic [N8-1:0][63:0]         dw, err;
         logic [4:0]                  hot_cnt;
         logic [5:0]                  clip_cnt;
@@ -3960,7 +3982,7 @@ module opt_stream
         logic signed [31:0]          ec_m;
         logic [N8-1:0][39:0]         vm;
         logic [N8-1:0][10:0]         ve;
-        logic signed [16:0]          cap;
+        logic signed [11:0]          cap;
         logic [N8-1:0][3:0]          wcn;
         logic [7:0]                  wsn;
         logic [N8-1:0][63:0]         dw, err;
@@ -3979,7 +4001,7 @@ module opt_stream
         logic signed [31:0]          ec_m;
         logic [N8-1:0][39:0]         vm;
         logic [N8-1:0][10:0]         ve;
-        logic signed [16:0]          cap;
+        logic signed [11:0]          cap;
         logic [N8-1:0][3:0]          wcn;
         logic [7:0]                  wsn;
         logic [N8-1:0][63:0]         dw, err;
@@ -4869,7 +4891,7 @@ module opt_stream
         logic [N8-1:0][10:0]         ve;
         logic [N8-1:0][3:0]          wcn;
         logic [7:0]                  wsn;
-        logic signed [16:0]          cap;
+        logic signed [11:0]          cap;
         logic [N8-1:0][63:0]         dw, err;
         logic [4:0]                  hot_cnt;
         logic [5:0]                  clip_cnt;
@@ -4886,7 +4908,7 @@ module opt_stream
         logic [N8-1:0][10:0]         ve;
         logic [N8-1:0][3:0]          wcn;
         logic [7:0]                  wsn;
-        logic signed [16:0]          cap;
+        logic signed [11:0]          cap;
         logic [N8-1:0][63:0]         dw, err;
         logic [4:0]                  hot_cnt;
         logic [5:0]                  clip_cnt;
@@ -4903,7 +4925,7 @@ module opt_stream
         logic [N8-1:0][10:0]         ve;
         logic [N8-1:0][3:0]          wcn;
         logic [7:0]                  wsn;
-        logic signed [16:0]          cap;
+        logic signed [11:0]          cap;
         logic [N8-1:0][63:0]         dw, err;
         logic [4:0]                  hot_cnt;
         logic [5:0]                  clip_cnt;
@@ -4946,7 +4968,7 @@ module opt_stream
         logic [N8-1:0][10:0]         ve;
         logic [N8-1:0][3:0]          wcn;
         logic [7:0]                  wsn;
-        logic signed [16:0]          cap;
+        logic signed [11:0]          cap;
         logic [N8-1:0][63:0]         dw, err;
         logic [4:0]                  hot_cnt;
         logic [5:0]                  clip_cnt;
@@ -5247,7 +5269,7 @@ module opt_stream
         logic [N8-1:0][10:0]         ve;
         logic [N8-1:0][3:0]          wcn;
         logic [7:0]                  wsn;
-        logic signed [16:0]          cap;
+        logic signed [11:0]          cap;
         logic [N8-1:0][63:0]         dw, err;
         logic [4:0]                  hot_cnt;
         logic [5:0]                  clip_cnt;
@@ -5314,7 +5336,7 @@ module opt_stream
         logic [N8-1:0][10:0]         ve;
         logic [N8-1:0][3:0]          wcn;
         logic [7:0]                  wsn;
-        logic signed [16:0]          cap;
+        logic signed [11:0]          cap;
         logic [N8-1:0][63:0]         dw, err;
         logic [4:0]                  hot_cnt;
         logic [5:0]                  clip_cnt;
@@ -5425,7 +5447,7 @@ module opt_stream
         logic [N8-1:0][10:0]         ve;
         logic [N8-1:0][3:0]          wcn;
         logic [7:0]                  wsn;
-        logic signed [16:0]          cap;
+        logic signed [11:0]          cap;
         logic [N8-1:0][63:0]         dw, err;
         logic [4:0]                  hot_cnt;
         logic [5:0]                  clip_cnt;
@@ -5440,7 +5462,7 @@ module opt_stream
         logic [N8-1:0][6:0]          blv7;
         logic [N8-1:0][6:0]          sh7;
         logic signed [N8-1:0][15:0]  fl, L;
-        logic signed [N8-1:0][63:0]  Lq;
+        logic signed [N8-1:0][10:0]  Lq;
         logic [N8-1:0][63:0]         thr;
         logic [N8-1:0]               inc;
     } fin_t;
@@ -5453,7 +5475,7 @@ module opt_stream
         logic [N8-1:0][10:0]         ve;
         logic [N8-1:0][3:0]          wcn;
         logic [7:0]                  wsn;
-        logic signed [16:0]          cap;
+        logic signed [11:0]          cap;
         logic [N8-1:0][63:0]         dw, err;
         logic [4:0]                  hot_cnt;
         logic [5:0]                  clip_cnt;
@@ -5480,7 +5502,7 @@ module opt_stream
         logic signed [31:0]          s1w;
         logic [N8-1:0][63:0]         q;
         logic [N8-1:0]               nz;
-        logic signed [N8-1:0][63:0]  Lq;
+        logic signed [N8-1:0][10:0]  Lq;
     } fqs_t;
 
     fin_t f1_ctx;
@@ -5644,8 +5666,8 @@ module opt_stream
             x = fr5; c = x;
             for (int i = 0; i < N8; i++) begin
                 lqv = $signed({{1{x.L[i][15]}}, x.L[i]});
-                if (lqv > $signed(x.cap[i])) lqv = $signed(x.cap[i]);
-                c.Lq[i] = {{47{lqv[16]}}, lqv};
+                if (lqv > $signed(x.cap)) lqv = $signed(x.cap);
+                c.Lq[i] = lqv[10:0];
             end
             fr6 <= c;
         end
@@ -5751,7 +5773,7 @@ module opt_stream
                         ve_o[i] <= EW'($signed(x.ve[i]));
                     end else begin
                         vm_o[i] <= x.nz[i] ? (VW'(40'd1 << 39)) : VW'(40'd0);
-                        ve_o[i] <= x.nz[i] ? EW'(x.Lq[i] - 64'sd39) : EW'(11'sd0);
+                        ve_o[i] <= x.nz[i] ? EW'(x.Lq[i] - 11'sd39) : EW'(11'sd0);
                     end
                 end
             end
