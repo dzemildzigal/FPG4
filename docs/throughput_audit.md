@@ -66,7 +66,7 @@ bottleneck and fails the audit.
 | `collector_pipe64` | 64-lane row capture, block split, pipelined max, encoder feed | 32 rows / 128 blocks at 4-clock row cadence, 2,304 checks | 8,061 LUT, 16,394 FF, 0 DSP, 0 BRAM; 6.677 ns / 6 levels at the 8 ns gate |
 | `out_path64` | 64 parallel add/saturate/ReLU outputs, one row per clock | 32 rows at one per clock, 2,080 checks | 4,609 LUT, 6,227 FF, 0 DSP, 0 BRAM |
 | `out_path_row64` | 64 bias-plus-accumulator sums in one clock, all 49-bit raw sums registered | `tb_rate_out_path_row64` 10,000 beats, 0 gaps, 0 stalls; all sums checked | 3,073 LUT, 3,146 FF, 0 DSP, 0 BRAM; 3.158 ns / 14 levels at 4 ns |
-| `softmax_row_stream` | one masked softmax row per clock: max tree, constant multiply, ten-lane `exp2_neg_pipe` bank, pipelined sum, 31-stage divider per class, two-logarithm loss | `tb_softmax_row_stream` 1,107 checks / 48 rows; `tb_softmax_row_stream_mask` 352 checks / 10 rows; `tb_rate_softmax_row_stream` 10,000 beats, gaps 0, stalls 0, 20.688 GB/s output, 15.000 GB/s input, latency 62 clocks | synthesis pending |
+| `softmax_row_stream` | one masked softmax row per clock: max tree, constant multiply, ten-lane `exp2_neg_pipe` bank, pipelined sum, 31-stage divider per class, two-logarithm loss | `tb_softmax_row_stream` 1,107 checks / 48 rows; `tb_softmax_row_stream_mask` 352 checks / 10 rows; `tb_rate_softmax_row_stream` 10,000 beats, gaps 0, stalls 0, 20.688 GB/s output, 15.000 GB/s input, latency 62 clocks | `smstr7`: 26,851 LUT, 32,547 FF, 24 BRAM, 0 DSP; 3.974 ns / 4 levels; 0 failing endpoints, +0.019 ns WNS at 4.000 ns |
 | `bias_read64` | 4-bank bias store with 64-value parallel cache output | 192 checks, base switch reload proven | 44 LUT, 3,098 FF, 0 DSP, 4 BRAM; 3.737 ns / 3 levels |
 | `collector_pipe64` with requantisation | block-level requantisation in the 16-value pipeline (fwd_shell mux removed) | `tb_collector_pipe64`, stream models, auto controller, out_stream pass | 9,440 LUT, 16,515 FF, 0 DSP, 0 BRAM; 6.677 ns / 6 levels; direct row drain added afterwards removes the 6,144-bit row store |
 | `collector_pipe64` requant folded into magnitude/sign | mode/mask applied in `mag_rq`/`sgn_rq`; modes 0, 1, 2 bench added | `tb_collector_pipe64` 40 rows / 160 blocks / 2,880 checks, 0 failures | 6,765 LUT, 10,325 FF, 0 DSP, 0 BRAM; 6.685 ns / 6 levels |
@@ -155,6 +155,37 @@ The two write channels remove the single-write-port floor: each channel accepts 
 
 Port direction plan for zero idle clocks: each PS HP port carries independent read and write channels. HP2 carries record write 0 on AW/W/B and record read 0 on AR/R at the same time. HP3 carries record write 1 on AW/W/B and a weight read or record read 1 on AR/R. HP0 and HP1 carry weight reads, and `stream_rd_arb2` lets a record read share one of those read channels with zero R bubbles at the handoff. The scheduler must start the next queued stream on the port on the clock after the last beat of the current stream; a clock is wasted when a descriptor is queued with available data and the port moves no beat.
 
+
+## Streaming masked softmax out-of-context synthesis (`smstr7`, 2026-12-24)
+
+`softmax_row_stream` closes the 4.000 ns OOC probe at **26,851 LUT, 32,547 FF, 24 BRAM, 0 DSP**.
+The worst path is **3.974 ns / 4 levels**, with **0 failing endpoints** out of 38,354 and **+0.019 ns WNS**
+(TNS 0.000). The fixed latency is **62 clocks** and the rate bench still reports 20.688 GB/s output,
+15.000 GB/s input, 0 gaps and 0 stalls.
+
+The timing trail:
+
+| Run | LUT | FF | BRAM | Worst path | WNS | Failing |
+|---|---:|---:|---:|---:|---:|---:|
+| `smstr1` | 36,409 | 31,199 | 24 | 6.207 ns / 11 | −2.998 ns | 500 (capped) |
+| `smstr2` | 36,407 | 31,725 | 24 | 4.678 ns / 8 | −0.685 ns | 500 (capped) |
+| `smstr3` | 36,336 | 31,571 | 24 | 4.996 ns / 12 | −1.786 ns | 500 (capped) |
+| `smstr4` | 26,343 | 31,710 | 24 | 4.265 ns / 12 | −0.393 ns | 325 |
+| `smstr5` | 26,041 | 32,010 | 24 | 4.159 ns / 4 | −0.166 ns | 40 |
+| `smstr6` | 27,076 | 31,671 | 24 | 4.013 ns / 10 | −0.020 ns | 196 |
+| **`smstr7`** | **26,851** | **32,547** | **24** | **3.974 ns / 4** | **+0.019 ns** | **0** |
+
+Key changes:
+- The divider was rewritten as a **non-restoring signed-remainder divider**. The quotient bit is the sign
+  bit of the new remainder, which removed the result mux and its 36-load borrow net. The LUT count fell from
+  36,336 to 26,343 and the remaining divider paths closed. Quotient bits are stored in inverted polarity and
+  inverted once at the probability output stage, so the adder sign bit feeds the shift register directly.
+- The final 65-bit multiply add is split into three kept 33-bit adders per lane (low, high carry 0, high
+  carry 1). The partial sums are registered at stage 8 and selected at stage 9 together with the `frac`
+  shift, so the select mux is off the adder carry path.
+- The saturation OR is split into two registered partial ORs at stage 12 and combined at stage 13.
+- `exp2_neg_pipe` registers the octave-limit decision (`lim_ok_q`) at stage 9, so stage 10 uses one registered
+  bit instead of a live 16-bit compare driving 31 register reset pins. `tb_exp2_neg_pipe` passes 10,000 checks.
 
 ## Masked softmax replacement sweep (2026-12-23)
 

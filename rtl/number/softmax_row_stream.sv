@@ -42,8 +42,9 @@ module softmax_row_stream
 );
 
     localparam int NP   = 16;
-    localparam int S_W  = 36;
+    localparam int S_W  = 31 + $clog2(N);
     localparam int M_W  = S_W + 1;
+    localparam int NR_W = S_W + 2;
     localparam int MDL  = 64;
     localparam int LAST = 60;
 
@@ -70,15 +71,7 @@ module softmax_row_stream
     logic signed [ZW-1:0] mx2 [0:3];
     logic signed [ZW-1:0] mx3 [0:1];
     logic signed [ZW-1:0] mx4;
-
-    logic [NP-1:0] valid0_ext;
-    logic signed [ZW-1:0] val0 [0:NP-1];
-    always_comb begin
-        valid0_ext = '0;
-        for (int i = 0; i < N; i++) valid0_ext[i] = md[0].valid[i];
-        for (int i = 0; i < NP; i++)
-            val0[i] = valid0_ext[i] ? z_s[0][i] : ZMIN;
-    end
+    logic signed [ZW-1:0] leaf_q [0:NP-1];
 
     // ------------------------------------------------------------------ step 2: k
     logic [ZW-1:0] d_q [0:N-1];
@@ -88,9 +81,31 @@ module softmax_row_stream
     logic [64:0]   sh1_q [0:N-1];
     logic [64:0]   sh2_q [0:N-1];
     logic [64:0]   sh3_q [0:N-1];
-    logic          k_over [0:N-1];
+    logic          k_hi_a [0:N-1];
+    logic          k_hi_b [0:N-1];
     logic [31:0]   k_low [0:N-1];
     logic [31:0]   k_q [0:N-1];
+    logic [32:0]   prod_lo [0:N-1];
+    logic [32:0]   prod_h0 [0:N-1];
+    logic [32:0]   prod_h1 [0:N-1];
+    logic [64:0]   prod_c [0:N-1];
+    logic [32:0]   lo_c [0:N-1];
+    logic [32:0]   hi0_c [0:N-1];
+    logic [32:0]   hi1_c [0:N-1];
+    for (genvar i = 0; i < N; i++) begin : g_kadd
+        (* DONT_TOUCH = "TRUE" *) softmax_add33 u_lo (
+            .a({1'b0, k_s2[0][i][31:0]}), .b({1'b0, k_s2[1][i][31:0]}),
+            .cin(1'b0), .s(lo_c[i]));
+        (* DONT_TOUCH = "TRUE" *) softmax_add33 u_h0 (
+            .a(k_s2[0][i][64:32]), .b(k_s2[1][i][64:32]),
+            .cin(1'b0), .s(hi0_c[i]));
+        (* DONT_TOUCH = "TRUE" *) softmax_add33 u_h1 (
+            .a(k_s2[0][i][64:32]), .b(k_s2[1][i][64:32]),
+            .cin(1'b1), .s(hi1_c[i]));
+    end
+    always_comb
+        for (int i = 0; i < N; i++)
+            prod_c[i] = {prod_lo[i][32] ? prod_h1[i] : prod_h0[i], prod_lo[i][31:0]};
 
     logic [64:0] d65 [0:N-1];
     always_comb for (int i = 0; i < N; i++) d65[i] = {17'd0, d_q[i]};
@@ -137,32 +152,31 @@ module softmax_row_stream
     logic [S_W-1:0] s_q;
 
     logic [30:0] div_e [0:N-1];
-    logic [M_W-1:0] rem_d [0:30][0:N-1];
+    logic signed [NR_W-1:0] rem_d [0:30][0:N-1];
     logic [30:0]    q_d   [0:30][0:N-1];
     logic [M_W-1:0] den_d [0:30];
 
-    function automatic logic [M_W:0] div_step(
-        input logic [M_W-1:0] r,
-        input logic           bi,
-        input logic [M_W-1:0] d);
-        logic [M_W-1:0] sh;
-        logic [M_W:0]   df;
-        begin
-            sh = {r[M_W-2:0], bi};
-            df = {1'b0, sh} - {1'b0, d};
-            if (df[M_W]) div_step = {1'b0, sh};
-            else         div_step = {1'b1, df[M_W-1:0]};
-        end
-    endfunction
-
-    logic [M_W:0] ds0 [0:N-1];
-    logic [M_W:0] ds  [1:30][0:N-1];
+    // Non-restoring division step. The signed remainder stays inside (-den, den).
+    // The next step adds or subtracts den from the shifted remainder according to the
+    // sign of the current remainder. The quotient bit is the sign of the new remainder.
+    logic signed [NR_W-1:0] nr0 [0:N-1];
+    logic signed [NR_W-1:0] nr  [1:30][0:N-1];
     always_comb begin
-        for (int i = 0; i < N; i++)
-            ds0[i] = div_step({7'd0, div_e[i][30:1]}, div_e[i][0], den_d[0]);
-        for (int d = 1; d <= 30; d++)
-            for (int i = 0; i < N; i++)
-                ds[d][i] = div_step(rem_d[d-1][i], 1'b0, den_d[d]);
+        for (int i = 0; i < N; i++) begin
+            nr0[i] = $signed({{(NR_W-31){1'b0}}, div_e[i]})
+                   - $signed({{(NR_W-M_W){1'b0}}, den_d[0]});
+        end
+        for (int d = 1; d <= 30; d++) begin
+            for (int i = 0; i < N; i++) begin
+                logic signed [NR_W-1:0] sh, ds;
+                sh = $signed({rem_d[d-1][i][NR_W-2:0], 1'b0});
+                ds = $signed({{(NR_W-M_W){1'b0}}, den_d[d]});
+                if (rem_d[d-1][i][NR_W-1] == 1'b0)
+                    nr[d][i] = sh - ds;
+                else
+                    nr[d][i] = sh + ds;
+            end
+        end
     end
 
     // ------------------------------------------------------------------ step 6: loss
@@ -198,7 +212,7 @@ module softmax_row_stream
 
     always_comb begin
         for (int i = 0; i < N; i++) begin
-            p_next[i] = dead_v[59] ? '0 : q_d[30][i][Q:0];
+            p_next[i] = dead_v[59] ? '0 : ~q_d[30][i][Q:0];
             pdz_next[i] = $signed({1'b0, p_next[i]});
             if (md[59].target == 8'(i))
                 pdz_next[i] = pdz_next[i] - $signed((Q+2)'(1 << Q));
@@ -207,9 +221,15 @@ module softmax_row_stream
 
     // ------------------------------------------------------------------ data pipeline, updated every clock
     always_ff @(posedge clk) begin
-        // stage 0: input capture
-        for (int i = 0; i < N; i++) z_s[0][i] <= z[i];
-        for (int i = N; i < NP; i++) z_s[0][i] <= ZMIN;
+        // stage 0: input capture and valid-masked maximum leaves
+        for (int i = 0; i < N; i++) begin
+            z_s[0][i] <= z[i];
+            leaf_q[i] <= valid[i] ? z[i] : ZMIN;
+        end
+        for (int i = N; i < NP; i++) begin
+            z_s[0][i] <= ZMIN;
+            leaf_q[i] <= ZMIN;
+        end
         for (int i = 0; i < NP; i++) begin
             z_s[1][i] <= z_s[0][i];
             z_s[2][i] <= z_s[1][i];
@@ -218,7 +238,7 @@ module softmax_row_stream
         end
         // stage 1: pair maximum over valid leaves
         for (int k = 0; k < 8; k++)
-            mx1[k] <= (val0[2*k] > val0[2*k+1]) ? val0[2*k] : val0[2*k+1];
+            mx1[k] <= (leaf_q[2*k] > leaf_q[2*k+1]) ? leaf_q[2*k] : leaf_q[2*k+1];
         // stage 2
         for (int k = 0; k < 4; k++)
             mx2[k] <= (mx1[2*k] > mx1[2*k+1]) ? mx1[2*k] : mx1[2*k+1];
@@ -244,22 +264,27 @@ module softmax_row_stream
             k_s2[0][i] <= k_s1[0][i] + k_s1[1][i];
             k_s2[1][i] <= k_s1[2][i] + k_s1[3][i];
         end
-        // stage 8
-        for (int i = 0; i < N; i++) prod_q[i] <= k_s2[0][i] + k_s2[1][i];
+        // stage 8: carry-select partial sums
+        for (int i = 0; i < N; i++) begin
+            prod_lo[i] <= lo_c[i];
+            prod_h0[i] <= hi0_c[i];
+            prod_h1[i] <= hi1_c[i];
+        end
 
-        // stage 9..11: right shift by frac (0..31 split into three small stages)
-        for (int i = 0; i < N; i++) sh1_q[i] <= prod_q[i] >> md[8].frac[1:0];
+        // stage 9..11: combine and right shift by frac (0..31 split into three small stages)
+        for (int i = 0; i < N; i++) sh1_q[i] <= prod_c[i] >> md[8].frac[1:0];
         for (int i = 0; i < N; i++) sh2_q[i] <= sh1_q[i] >> {md[9].frac[3:2], 2'b00};
         for (int i = 0; i < N; i++) sh3_q[i] <= sh2_q[i] >> (md[10].frac[4] ? 6'd16 : 6'd0);
 
-        // stage 12: saturation decision in parallel with the low bits
+        // stage 12: saturation decision (two partial ORs) and the low bits
         for (int i = 0; i < N; i++) begin
-            k_over[i] <= (|sh3_q[i][64:23]) || (sh3_q[i][22] && (|sh3_q[i][21:0]));
+            k_hi_a[i] <= |sh3_q[i][42:22];
+            k_hi_b[i] <= |sh3_q[i][64:43];
             k_low[i]  <= sh3_q[i][31:0];
         end
         // stage 13: saturation select
         for (int i = 0; i < N; i++)
-            k_q[i] <= k_over[i] ? 32'd4194304 : k_low[i];
+            k_q[i] <= (k_hi_a[i] | k_hi_b[i]) ? 32'd4194304 : k_low[i];
 
         // stages 24..27: valid-masked e, row sum, raw target value, zero flags
         for (int i = 0; i < N; i++) begin
@@ -282,21 +307,21 @@ module softmax_row_stream
         etgt27 <= etgt26;
 
         // stage 28: registered logarithm inputs and divider pre-stage
-        log_s_in <= (s_q == '0) ? 64'd1 : 64'(s_q);
-        log_e_in <= (etgt27 == '0) ? 64'd1 : 64'(etgt27);
+        log_s_in <= {{(64-S_W){1'b0}}, s_q[S_W-1:1], s_q[0] | ~(|s_q)};
+        log_e_in <= {33'd0, etgt27[30:1], etgt27[0] | ~(|etgt27)};
         for (int i = 0; i < N; i++) div_e[i] <= em27[i];
         den_d[0] <= {1'b0, s_q};
         for (int d = 1; d <= 30; d++) den_d[d] <= den_d[d-1];
 
-        // stage 29..59: restoring division, 31 quotient bits per class
+        // stage 29..59: non-restoring division, 31 quotient bits per class
         for (int i = 0; i < N; i++) begin
-            rem_d[0][i] <= ds0[i][M_W-1:0];
-            q_d[0][i]   <= {30'd0, ds0[i][M_W]};
+            rem_d[0][i] <= nr0[i];
+            q_d[0][i]   <= {30'd0, nr0[i][NR_W-1]};
         end
         for (int d = 1; d <= 30; d++)
             for (int i = 0; i < N; i++) begin
-                rem_d[d][i] <= ds[d][i][M_W-1:0];
-                q_d[d][i]   <= {q_d[d-1][i][29:0], ds[d][i][M_W]};
+                rem_d[d][i] <= nr[d][i];
+                q_d[d][i]   <= {q_d[d-1][i][29:0], nr[d][i][NR_W-1]};
             end
 
         // stage 37..40: loss difference, shift-add product, truncation
@@ -395,4 +420,14 @@ module softmax_row_stream
     assign dead_rows = dead_rows_q;
     assign tiny_rows = tiny_rows_q;
 
+endmodule
+
+// 33-bit pipelined adder leaf for the 65-bit carry-select product sum.
+module softmax_add33(
+    input  logic [32:0] a,
+    input  logic [32:0] b,
+    input  logic        cin,
+    output logic [32:0] s
+);
+    assign s = a + b + {32'd0, cin};
 endmodule

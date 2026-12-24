@@ -214,13 +214,16 @@ module exp2_neg_pipe
 
     logic [30:0] interp_q;
     logic [15:0] whole_8;
+    logic        lim_ok_q;
     always_ff @(posedge clk) begin
         if (clr) begin
             interp_q <= 31'd0;
             whole_8  <= 16'd0;
+            lim_ok_q <= 1'b1;
         end else begin
             interp_q <= t0_7 + interp_s[30:0];
             whole_8  <= whole_7;
+            lim_ok_q <= (whole_7 <= OCTAVE_LIMIT[15:0]);
         end
     end
 
@@ -232,7 +235,7 @@ module exp2_neg_pipe
 
     always_ff @(posedge clk) begin
         if (clr) e <= 31'd0;
-        else if (whole_8 > OCTAVE_LIMIT[15:0]) e <= 31'd0;
+        else if (!lim_ok_q) e <= 31'd0;
         else e <= shifted_c[30:0];
     end
 
