@@ -370,3 +370,17 @@ slack **+2.210 ns** at 8.000 ns. The remaining area under the 53,200 LUT device 
 **56,901 LUT (106.96 % of the xc7z020), 59,907 FF, 0 DSP, 130 BRAM (129.5 tiles, 92.50 %), worst path 7.898 ns / 18 levels, 500 failing endpoints in the report (worst slack -3.873 ns)**.
 The two worst paths sit in the existing sequential training core (`u_engine/u_train/u_core/st_reg[1]` to `bsum_q_reg[15][45]`, 7.898 ns) and the compact softmax divider (`u_engine/u_sm/u_tab/q_reg` to `div_q_q_reg[0]`, 7.721 ns).
 The wrapper already exceeds the device LUT limit by 3,701 LUT before the wide blocks or `opt_stream` enter. `tb_stream_top` passes 275 checks with four phases at line rate and zero bubbles on every active port.
+
+## Full default gate after `strm26` (`full_gate_fix4`, 2026-12-24)
+
+The default gate now includes the new streaming optimizer benches. The remote full gate
+passes 162 benches with 0 failures and ends with `GATES DONE.`:
+
+- `opt_stream` passes 2,882 checks (24 rows, 96 weight beats, 96 bias beats).
+- `opt_stream_diff` passes 4,260 checks on 20 Python-generated rows (7 hot, 7 clip, 1 injection).
+- `rate_opt_stream` passes 6 checks over 10,000 weight beats and 10,000 bias beats,
+  with 0 gaps, 0 stalls, 13.656 GB/s weight output, 15.156 GB/s bias output, and
+  363-clock fixed latency.
+- `stream_top` passes 275 checks across four phases with zero bubbles on every active port.
+- `softmax_row_stream` and its mask fixture pass 1,107 and 352 checks; the rate bench
+  passes 200,004 checks.
